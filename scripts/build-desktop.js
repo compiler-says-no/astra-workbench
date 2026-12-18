@@ -200,7 +200,15 @@ async function buildWin() {
     console.log('▶ 生成 Windows 安装向导（NSIS）…');
     rmrf(setupExe);
     const relOut = '../dist/' + path.basename(setupExe);
-    run(makensis, ['-INPUTCHARSET', 'UTF8', `-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
+    // NSIS 脚本里避免出现中文路径：先复制到纯 ASCII 的暂存目录再打包
+    const stageDir = path.join(DIST, 'win-stage');
+    rmrf(stageDir);
+    fs.cpSync(outDir, stageDir, { recursive: true });
+    try {
+      run(makensis, ['-INPUTCHARSET', 'UTF8', `-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, '-DAPPDIR=../dist/win-stage', path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
+    } finally {
+      rmrf(stageDir);
+    }
     if (fs.existsSync(setupExe)) {
       const smb = (fs.statSync(setupExe).size / 1024 / 1024).toFixed(1);
       console.log(`✅ Windows 安装包：${setupExe}（${smb} MB）`);
