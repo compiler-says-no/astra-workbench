@@ -1,0 +1,853 @@
+/*
+ * Astra 工作台 · 首次启动设置向导
+ * 结构参照 Freefall：欢迎 → 模型（Agent）→ 权限 → 语音 → 屏幕范围 → 完成
+ * 依赖 app.js 的全局：state / save / allProfiles / activeProfile / postJson / toast / esc
+ * 依赖 preload 的 astraDesktop.skydive：permissionStatus / requestScreenPermission / requestMicPermission /
+ *   openPermission / relaunch / stt / minimizeMain / onboardingState / completeOnboarding / setVoiceStandby
+ */
+(function () {
+  const PREF_KEY = 'astra_onboard_prefs';
+  const STEPS = ['欢迎', '模型', '权限', '语音', '屏幕范围', '试一试', '完成'];
+  const prefs = { privateMode: false, speak: true, standby: true, preview: false };
+  let cur = 0;
+  let ollama = null; // { ok, models:[{name,size}], error }
+  let testing = false;
+  let pollTimer = null;
+  let el = {};
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+  function dsk() {
+    return (window.astraDesktop && window.astraDesktop.skydive) || null;
+  }
+  function loadPrefs() {
+    try {
+      const raw = localStorage.getItem(PREF_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (p && typeof p === 'object') {
+        prefs.privateMode = Boolean(p.privateMode);
+        prefs.speak = p.speak !== false;
+        prefs.standby = p.standby !== false;
+        prefs.preview = Boolean(p.preview);
+      }
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  function savePrefs() {
+    try {
+      localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  // 把向导里的选择同步到 Skydive 面板的开关上
+  function applyPrefs() {
+    const pc = $('sdPrivateChk');
+    const sc = $('sdSpeakChk');
+    if (pc) pc.checked = prefs.privateMode;
+    if (sc) sc.checked = prefs.speak;
+    const dc = $('sdDryChk');
+    if (dc) dc.checked = prefs.preview;
+    if (dsk()) dsk().setVoiceStandby(prefs.standby);
+  }
+
+  function fmtSize(bytes) {
+    if (!bytes) return '';
+    return (bytes / 1024 / 1024 / 1024).toFixed(1) + ' GB';
+  }
+
+  function profileHint(p) {
+    if (!p) return '';
+    const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
+    if (local) return '本机服务，无需 Key';
+    if (p.apiKey) return '已配置 Key';
+    return '未配置 Key';
+  }
+
+  /* ------------------------------ 渲染骨架 ------------------------------ */
+  function ensureShell() {
+    let mask = $('ob');
+    if (mask) return mask;
+    mask = document.createElement('div');
+    mask.id = 'ob';
+    mask.className = 'ob-mask hidden';
+    mask.innerHTML =
+      '<div class="ob">' +
+      '  <div class="ob-brand"><img src="/icon-192.png" alt="Astra" /><span>Astra 工作台</span></div>' +
+      '  <div id="obSteps" class="ob-steps"></div>' +
+      '  <div id="obBody" class="ob-body"></div>' +
+      '  <div class="ob-foot">' +
+      '    <button id="obBack" class="btn ob-ghost">返回</button>' +
+      '    <div class="ob-foot-right"><button id="obSkip" class="btn ob-ghost">跳过</button><button id="obNext" class="btn primary">继续</button></div>' +
+      '  </div>' +
+      '</div>';
+    document.body.appendChild(mask);
+    el = { mask, steps: $('obSteps'), body: $('obBody'), back: $('obBack'), skip: $('obSkip'), next: $('obNext') };
+    el.back.addEventListener('click', () => go(cur - 1));
+    el.next.addEventListener('click', onNext);
+    el.skip.addEventListener('click', () => finish(true));
+    return mask;
+  }
+
+  function renderSteps() {
+    el.steps.innerHTML = STEPS.map((name, i) => {
+      const cls = i === cur ? 'ob-step active' : i < cur ? 'ob-step done' : 'ob-step';
+      const label = i < cur ? '✓ ' + name : i + 1 + ' · ' + name;
+      return '<div class="' + cls + '">' + label + '</div>';
+    }).join('');
+    const last = cur >= STEPS.length - 1;
+    el.back.classList.toggle('hidden', cur === 0 || last);
+    el.skip.classList.toggle('hidden', cur === 0 || last);
+    el.next.classList.toggle('hidden', last);
+    el.next.textContent = cur === STEPS.length - 2 ? '完成设置' : '继续';
+  }
+
+  function go(i) {
+    if (i < 0 || i >= STEPS.length) return;
+    cur = i;
+    stopPolling();
+    renderSteps();
+    if (cur === 0) renderWelcome();
+    else if (cur === 1) renderModel();
+    else if (cur === 2) renderPerms();
+    else if (cur === 3) renderVoice();
+    else if (cur === 4) renderScreen();
+    else if (cur === 5) renderTry();
+    else renderDone();
+  }
+
+  async function onNext() {
+    if (cur === STEPS.length - 2) return finish(false);
+    go(cur + 1);
+  }
+
+  /* ------------------------------ 第 0 步：欢迎 ------------------------------ */
+  function renderWelcome() {
+    el.body.innerHTML =
+      '<h1 class="ob-title">欢迎使用 Astra 工作台</h1>' +
+      '<p class="ob-sub">一个运行在你 Mac 上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。</p>' +
+      '<div class="ob-cards">' +
+      '  <div class="ob-card"><div class="ob-card-ico">🧠</div><div class="ob-card-t">选一个模型</div><div class="ob-card-d">DeepSeek、通义千问、Kimi、Claude，或本机 Ollama，都行。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">🔐</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">🎙</div><div class="ob-card-t">开语音待命</div><div class="ob-card-d">完成后收进顶部小图标，随时用语音唤起，也可以随时打开完整面板。</div></div>' +
+      '</div>' +
+      '<div class="ob-note">Astra 完全在本机运行。只有当你让它执行任务时，屏幕截图才会发送给<b>你自己选择的模型</b>；API Key 和对话记录都只保存在这台 Mac 上。</div>';
+  }
+
+  /* ------------------------------ 第 1 步：模型 ------------------------------ */
+  function renderModel() {
+    const list = allProfiles();
+    const active = activeProfile();
+    el.body.innerHTML =
+      '<h1 class="ob-title">选择你的 Agent</h1>' +
+      '<p class="ob-sub">Astra 用哪个模型来理解屏幕、决定下一步。选好之后填入 API Key；有 Ollama 的话也可以完全离线。</p>' +
+      '<div id="obProfiles" class="ob-grid"></div>' +
+      '<div id="obEditor"></div>' +
+      '<div class="ob-sec"><div class="ob-sec-t">本机 Ollama（可选，完全离线）</div><div id="obOllama" class="ob-ollama"><span class="ob-muted">正在检测本机 Ollama…</span></div></div>';
+    renderProfiles(list, active);
+    renderEditor(active ? active.id : '');
+    loadOllama();
+  }
+
+  function renderProfiles(list, active) {
+    const box = $('obProfiles');
+    if (!box) return;
+    box.innerHTML = list
+      .map((p) => {
+        const on = active && p.id === active.id;
+        const cls = 'ob-pcard' + (on ? ' on' : '');
+        return (
+          '<div class="' + cls + '" data-pid="' + esc(p.id) + '">' +
+          '  <div class="ob-pcard-n">' + esc(p.name) + '</div>' +
+          '  <div class="ob-pcard-m">' + esc(p.model || '未填模型') + '</div>' +
+          '  <div class="ob-pcard-s">' + esc(profileHint(p)) + '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+    box.querySelectorAll('.ob-pcard').forEach((node) => {
+      node.addEventListener('click', () => {
+        state.activeProfileId = node.dataset.pid;
+        save();
+        renderProfiles(list, activeProfile());
+        renderEditor(node.dataset.pid);
+      });
+    });
+  }
+
+  function renderEditor(pid) {
+    const box = $('obEditor');
+    if (!box) return;
+    const p = allProfiles().find((x) => x.id === pid);
+    if (!p) {
+      box.innerHTML = '';
+      return;
+    }
+    box.innerHTML =
+      '<div class="ob-editor">' +
+      '  <div class="ob-editor-t">配置「' + esc(p.name) + '」<span class="ob-muted">Key 只存本机</span></div>' +
+      '  <div class="ob-form">' +
+      '    <label>模型名<input id="obPfModel" value="' + esc(p.model || '') + '" placeholder="例如 deepseek-chat" /></label>' +
+      '    <label>Base URL<input id="obPfUrl" value="' + esc(p.baseUrl || '') + '" placeholder="https://…" /></label>' +
+      '    <label class="wide">API Key<input id="obPfKey" type="password" value="' + esc(p.apiKey || '') + '" placeholder="sk-…" /></label>' +
+      '  </div>' +
+      '  <label class="ob-chk"><input id="obPfVision" type="checkbox"' + (p.vision !== false ? ' checked' : '') + '/> 支持看图（视觉模型）</label>' +
+      '  <div class="ob-editor-btns"><button id="obPfTest" class="btn">测试连接</button><span id="obPfTestRes" class="ob-test"></span></div>' +
+      '</div>';
+    const bind = (id, key) => {
+      const input = $(id);
+      input.addEventListener('input', () => {
+        p[key] = input.value.trim();
+        save();
+      });
+    };
+    bind('obPfModel', 'model');
+    bind('obPfUrl', 'baseUrl');
+    bind('obPfKey', 'apiKey');
+    $('obPfVision').addEventListener('change', (e) => {
+      p.vision = e.target.checked;
+      save();
+    });
+    $('obPfTest').addEventListener('click', () => testProfile(p));
+  }
+
+  async function testProfile(p) {
+    const out = $('obPfTestRes');
+    if (!out || testing) return;
+    const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
+    if (!local && !p.apiKey) {
+      out.textContent = '请先填 API Key';
+      out.className = 'ob-test err';
+      return;
+    }
+    testing = true;
+    out.textContent = '正在连接…';
+    out.className = 'ob-test';
+    const t0 = Date.now();
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      const data = await postJson(
+        '/api/llm',
+        {
+          provider: { type: p.type, baseUrl: p.baseUrl, apiKey: p.apiKey, model: p.model, maxTokens: p.maxTokens, vision: p.vision },
+          messages: [{ role: 'user', content: '只回复两个字母：OK' }],
+        },
+        ctrl.signal,
+      );
+      clearTimeout(timer);
+      if (data && data.error) throw new Error(String(data.error));
+      const text = data && data.content ? String(data.content).trim() : 'OK';
+      out.textContent = '✓ ' + (Date.now() - t0) + ' ms · ' + text.slice(0, 40);
+      out.className = 'ob-test ok';
+    } catch (e) {
+      out.textContent = '✗ ' + String((e && e.message) || e).slice(0, 120);
+      out.className = 'ob-test err';
+    } finally {
+      testing = false;
+    }
+  }
+
+  async function loadOllama() {
+    const box = $('obOllama');
+    if (!box) return;
+    if (!ollama) {
+      try {
+        ollama = await fetch('/api/ollama/models').then((r) => r.json());
+      } catch (e) {
+        ollama = { ok: false, error: (e && e.message) || String(e), models: [] };
+      }
+    }
+    if (!box) return;
+    if (!ollama.ok) {
+      box.innerHTML =
+        '<div class="ob-muted">未检测到 Ollama。可以跳过这一步，用云端模型也完全没问题。</div>' +
+        '<div class="ob-cmd">如需离线：安装 Ollama 后在终端执行 <code>ollama pull qwen3-vl:8b</code>，再点「重新检测」。</div><button id="obOllamaRetry" class="btn ob-sm">重新检测</button>';
+    } else if (!ollama.models.length) {
+      box.innerHTML =
+        '<div class="ob-muted">Ollama 已在运行，但还没有模型。</div>' +
+        '<div class="ob-cmd">在终端执行 <code>ollama pull qwen3-vl:8b</code>（约 6 GB），完成后点「重新检测」。</div><button id="obOllamaRetry" class="btn ob-sm">重新检测</button>';
+    } else {
+      box.innerHTML =
+        '<div class="ob-ollama-list">' +
+        ollama.models
+          .map(
+            (m) =>
+              '<div class="ob-ollama-item"><span class="ob-ollama-n">' + esc(m.name) + '</span><span class="ob-muted">' + fmtSize(m.size) + '</span>' +
+              '<button class="btn ob-sm" data-use="' + esc(m.name) + '">使用</button></div>',
+          )
+          .join('') +
+        '</div>' +
+        '<div class="ob-muted">选一个后，Astra 会新建「Ollama 本机」档案并启用，截图不出本机。</div>';
+      box.querySelectorAll('[data-use]').forEach((b) =>
+        b.addEventListener('click', () => {
+          useOllama(b.dataset.use);
+        }),
+      );
+    }
+    const retry = $('obOllamaRetry');
+    if (retry)
+      retry.addEventListener('click', () => {
+        ollama = null;
+        loadOllama();
+      });
+  }
+
+  function useOllama(modelName) {
+    let p = state.profiles.find((x) => x.id === 'pf_ollama');
+    if (!p) {
+      p = { id: 'pf_ollama', name: 'Ollama 本机', type: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '', model: modelName, maxTokens: '', vision: true };
+      state.profiles.push(p);
+    }
+    p.model = modelName;
+    p.vision = true;
+    state.activeProfileId = p.id;
+    save();
+    toast('已启用 Ollama 本机 · ' + modelName);
+    renderProfiles(allProfiles(), p);
+    renderEditor(p.id);
+    testProfile(p);
+  }
+
+  /* ------------------------------ 第 2 步：权限 ------------------------------ */
+  function rowHtml(key, title, desc) {
+    return (
+      '<div class="ob-row" id="obRow_' + key + '">' +
+      '  <div class="ob-row-main"><div class="ob-row-t">' + title + '</div><div class="ob-row-d">' + desc + '</div></div>' +
+      '  <div class="ob-row-status" id="obSt_' + key + '"><span class="ob-muted">检测中…</span></div>' +
+      '  <div class="ob-row-btns" id="obBtns_' + key + '"></div>' +
+      '</div>'
+    );
+  }
+
+  function renderPerms() {
+    el.body.innerHTML =
+      '<h1 class="ob-title">授予权限</h1>' +
+      '<p class="ob-sub">macOS 需要你手动允许这三项。授权后通常要<b>重启一次 Astra</b> 才会生效。</p>' +
+      '<div class="ob-rows">' +
+      rowHtml('ax', '辅助功能', '让 Astra 能模拟点击、输入和滚动') +
+      rowHtml('screen', '屏幕录制', '让 Astra 能看到屏幕') +
+      rowHtml('mic', '麦克风', '让 Astra 能听懂语音指令') +
+      '</div>' +
+      '<div class="ob-perm-foot"><button id="obPermRecheck" class="btn">重新检测</button><button id="obPermRelaunch" class="btn">重启应用</button><span id="obPermMsg" class="ob-muted"></span></div>';
+    $('obPermRecheck').addEventListener('click', refreshPerms);
+    $('obPermRelaunch').addEventListener('click', () => dsk() && dsk().relaunch());
+    refreshPerms();
+    stopPolling();
+    pollTimer = setInterval(refreshPerms, 2500);
+  }
+
+  function stopPolling() {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = null;
+  }
+
+  function setStatus(key, ok, text) {
+    const node = $('obSt_' + key);
+    if (node) node.innerHTML = '<span class="ob-badge ' + (ok ? 'ok' : 'no') + '">' + text + '</span>';
+  }
+  function setBtns(key, html) {
+    const node = $('obBtns_' + key);
+    if (node) {
+      node.innerHTML = html;
+      node.querySelectorAll('button').forEach((b) => {
+        b.addEventListener('click', () => {
+          const act = b.dataset.act;
+          const d = dsk();
+          if (!d) return;
+          if (act === 'open') d.openPermission(b.dataset.kind);
+          else if (act === 'req-screen') d.requestScreenPermission().then(refreshPerms);
+          else if (act === 'req-mic') d.requestMicPermission().then(refreshPerms);
+          else if (act === 'relaunch') d.relaunch();
+        });
+      });
+    }
+  }
+
+  async function refreshPerms() {
+    const d = dsk();
+    if (!d || cur !== 2) return;
+    let s;
+    try {
+      s = await d.permissionStatus();
+    } catch (_) {
+      return;
+    }
+    if (cur !== 2) return;
+    if (s.platform !== 'darwin') {
+      ['ax', 'screen', 'mic'].forEach((k) => {
+        setStatus(k, true, '已就绪');
+        setBtns(k, '');
+      });
+      return;
+    }
+    // 辅助功能
+    const axOk = Boolean(s.accessibility);
+    setStatus('ax', axOk, axOk ? '已授权' : '未授权');
+    setBtns('ax', axOk ? '' : '<button class="btn ob-sm" data-act="open" data-kind="accessibility">打开设置</button>');
+    // 屏幕录制：TCC 状态 + 真实截图测试
+    const screenOk = s.screen === 'granted' && s.functionalScreen !== false;
+    setStatus('screen', screenOk, screenOk ? '已授权' : s.screen === 'not-determined' ? '未授权' : s.functionalScreen === false ? '授权后需重启' : '未授权');
+    let sBtn = '';
+    if (s.screen === 'not-determined') sBtn = '<button class="btn ob-sm" data-act="req-screen">请求权限</button>';
+    else if (!screenOk) sBtn = '<button class="btn ob-sm" data-act="open" data-kind="screen">打开设置</button>';
+    setBtns('screen', sBtn);
+    // 麦克风
+    const micOk = s.microphone === 'granted';
+    setStatus('mic', micOk, micOk ? '已授权' : '未授权');
+    let mBtn = '';
+    if (s.microphone === 'not-determined') mBtn = '<button class="btn ob-sm" data-act="req-mic">请求权限</button>';
+    else if (!micOk) mBtn = '<button class="btn ob-sm" data-act="open" data-kind="microphone">打开设置</button>';
+    setBtns('mic', mBtn);
+
+    const msg = $('obPermMsg');
+    if (msg) {
+      const allOk = axOk && screenOk && micOk;
+      msg.textContent = allOk ? '✓ 三项权限都已就绪' : '授权完成后如果状态没变，请点「重启应用」。';
+    }
+  }
+
+  /* ------------------------------ 第 3 步：语音 ------------------------------ */
+  let vsState = null; // voiceStatus() 返回值
+  let vsProgress = null; // 模型下载/引擎安装进度
+  let vsBusy = false;
+
+  function voiceProgressText() {
+    if (!vsProgress) return '';
+    if (vsProgress.phase === 'engine') return vsProgress.msg || '正在安装 whisper 引擎…';
+    return '';
+  }
+
+  function renderVoice() {
+    el.body.innerHTML =
+      '<h1 class="ob-title">语音</h1>' +
+      '<p class="ob-sub">选一个语音识别引擎。两个都在本机运行、录音不离开这台 Mac：Apple 本机识别不用下载；Whisper 对中文和噪音环境更准一些。</p>' +
+      '<div id="obEngineWarn"></div>' +
+      '<div id="obVoiceList" class="ob-rows"><div class="ob-muted">正在检测语音引擎…</div></div>' +
+      '<div class="ob-row ob-vtest">' +
+      '  <div class="ob-row-main"><div class="ob-row-t">试一句</div><div class="ob-row-d">用当前选中的引擎听 3 秒，看看能不能识别出中文</div></div>' +
+      '  <div class="ob-row-status"><span id="obMicRes" class="ob-test"></span></div>' +
+      '  <div class="ob-row-btns"><button id="obMicTest" class="btn ob-sm">说一句话试试</button></div>' +
+      '</div>' +
+      '<label class="ob-chk ob-big"><input id="obStandby" type="checkbox"' + (prefs.standby ? ' checked' : '') + '/><span><b>启动后开启语音待命</b><br /><span class="ob-muted">Astra 收进顶部小图标，听到指令就执行；不需要时右键小图标可以暂停。</span></span></label>' +
+      '<label class="ob-chk ob-big"><input id="obSpeak" type="checkbox"' + (prefs.speak ? ' checked' : '') + '/><span><b>用语音播报执行结果</b><br /><span class="ob-muted">任务完成时用系统语音读出结果，只播报结果、不播报过程。</span></span></label>';
+    $('obStandby').addEventListener('change', (e) => {
+      prefs.standby = e.target.checked;
+    });
+    $('obSpeak').addEventListener('change', (e) => {
+      prefs.speak = e.target.checked;
+    });
+    $('obMicTest').addEventListener('click', runMicTest);
+    refreshVoice(true);
+  }
+
+  async function runMicTest() {
+    const out = $('obMicRes');
+    const d = dsk();
+    if (!d || !out) return;
+    out.textContent = '正在听 3 秒…请说话';
+    out.className = 'ob-test';
+    try {
+      const r = await d.stt(3);
+      const text = r && r.text ? String(r.text).trim() : '';
+      if (text) {
+        out.textContent = '✓ 听到：“' + text.slice(0, 40) + '”';
+        out.className = 'ob-test ok';
+      } else {
+        out.textContent = '没听到内容，再试一次';
+        out.className = 'ob-test err';
+      }
+    } catch (e) {
+      out.textContent = '✗ ' + String((e && e.message) || e).slice(0, 100);
+      out.className = 'ob-test err';
+    }
+  }
+
+  async function refreshVoice(showLoading) {
+    const d = dsk();
+    if (!d || cur !== 3) return;
+    try {
+      const st = await d.voiceStatus();
+      if (cur !== 3) return;
+      vsState = st;
+      renderVoiceRows();
+    } catch (e) {
+      const box = $('obVoiceList');
+      if (box) box.innerHTML = '<div class="ob-muted">读取语音引擎状态失败：' + esc(String((e && e.message) || e)) + '</div>';
+    }
+  }
+
+  function voiceRowBadge(active, installedLabel, notInstalledLabel) {
+    if (active) return '<span class="ob-badge on">使用中</span>';
+    if (installedLabel) return '<span class="ob-badge ok">' + installedLabel + '</span>';
+    return '<span class="ob-badge no">' + notInstalledLabel + '</span>';
+  }
+
+  function renderVoiceRows() {
+    const box = $('obVoiceList');
+    const warnBox = $('obEngineWarn');
+    if (!box || !vsState) return;
+    const st = vsState;
+    const binOk = Boolean(st.bin && st.bin.ok);
+    if (warnBox) {
+      if (!binOk && st.platform === 'darwin') {
+        const installing = vsProgress && vsProgress.phase === 'engine';
+        warnBox.innerHTML =
+          '<div class="ob-note ob-warn"><b>Whisper 引擎还没安装</b>（需要 whisper.cpp 的命令行工具 whisper-cli）。' +
+          (installing
+            ? '<div class="ob-engine-msg">' + esc(vsProgress.msg || '正在安装…') + '</div>'
+            : '<button id="obInstallWhisper" class="btn ob-sm">安装 whisper 引擎</button><span class="ob-muted"> 或在终端执行 <code>brew install whisper.cpp</code></span>') +
+          '</div>';
+        const ib = $('obInstallWhisper');
+        if (ib) ib.addEventListener('click', installWhisperEngine);
+      } else if (!binOk && st.platform !== 'darwin') {
+        warnBox.innerHTML = '<div class="ob-note ob-warn">Whisper 引擎目前只支持 macOS；Windows 请使用「Apple 本机识别」（系统自带语音识别）。</div>';
+      } else {
+        warnBox.innerHTML = '';
+      }
+    }
+
+    const appleActive = st.engine !== 'whisper';
+    let html = '';
+    // Apple 本机
+    html +=
+      '<div class="ob-row ob-vrow" data-id="apple">' +
+      '  <div class="ob-row-main"><div class="ob-row-t">Apple 本机识别 <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">macOS 语音框架 · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
+      '  <div class="ob-row-status">' + (appleActive ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已就绪</span>') + '</div>' +
+      '  <div class="ob-row-btns">' + (appleActive ? '' : '<button class="btn ob-sm" data-use="apple">使用</button>') + '</div>' +
+      '</div>';
+    // Whisper 模型
+    for (const m of st.models || []) {
+      const active = st.engine === 'whisper' && st.whisperModel === m.id;
+      const dl = vsProgress && vsProgress.phase === 'downloading' && vsProgress.model === m.id ? vsProgress : null;
+      const downloadingAny = vsProgress && vsProgress.phase === 'downloading';
+      let status = '';
+      let btns = '';
+      if (dl) {
+        status = '<span class="ob-muted">' + (dl.percent || 0) + '%</span>';
+        btns = '<div class="ob-progress"><div class="ob-progress-bar" style="width:' + Math.max(2, dl.percent || 0) + '%"></div></div>';
+      } else if (m.installed) {
+        status = active ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已下载</span>';
+        btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">使用</button>';
+      } else {
+        status = '<span class="ob-badge no">未下载</span>';
+        const dis = !binOk || downloadingAny || vsBusy ? ' disabled' : '';
+        btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>下载 ' + esc(m.sizeLabel) + '</button>';
+      }
+      html +=
+        '<div class="ob-row ob-vrow' + (active ? ' on' : '') + '" data-id="' + m.id + '">' +
+        '  <div class="ob-row-main"><div class="ob-row-t">' + esc(m.name) + ' <span class="ob-vtag">whisper.cpp</span></div><div class="ob-row-d">' + esc(m.desc) + ' · ' + esc(m.sizeLabel) + ' · 仅 macOS</div></div>' +
+        '  <div class="ob-row-status">' + status + '</div>' +
+        '  <div class="ob-row-btns">' + btns + '</div>' +
+        '</div>';
+    }
+    box.innerHTML = html;
+    box.querySelectorAll('[data-use]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const v = b.dataset.use;
+        if (v === 'apple') selectVoiceEngine({ engine: 'apple' });
+        else selectVoiceEngine({ engine: 'whisper', whisperModel: v.split(':')[1] });
+      }),
+    );
+    box.querySelectorAll('[data-dl]').forEach((b) =>
+      b.addEventListener('click', () => downloadWhisperModel(b.dataset.dl)),
+    );
+  }
+
+  async function selectVoiceEngine(patch) {
+    const d = dsk();
+    if (!d || vsBusy) return;
+    vsBusy = true;
+    try {
+      const r = await d.voiceSet(patch);
+      if (r && r.status) vsState = r.status;
+      if (r && !r.ok) toast((r && r.error) || '切换失败');
+      else toast(patch.engine === 'whisper' ? '语音引擎：Whisper' : '语音引擎：Apple 本机识别');
+      if (cur === 3) renderVoiceRows();
+    } finally {
+      vsBusy = false;
+    }
+  }
+
+  async function downloadWhisperModel(id) {
+    const d = dsk();
+    if (!d || vsBusy) return;
+    vsBusy = true;
+    vsProgress = { phase: 'downloading', model: id, percent: 0 };
+    if (cur === 3) renderVoiceRows();
+    try {
+      const r = await d.whisperDownload(id);
+      if (r && r.status) vsState = r.status;
+      if (r && r.ok) {
+        vsProgress = null;
+        toast('模型下载完成');
+        // 下载完自动切到 Whisper
+        const sr = await d.voiceSet({ engine: 'whisper', whisperModel: id });
+        if (sr && sr.status) vsState = sr.status;
+      } else {
+        vsProgress = null;
+        toast((r && r.error) || '模型下载失败');
+      }
+    } catch (e) {
+      vsProgress = null;
+      toast('模型下载失败：' + String((e && e.message) || e).slice(0, 80));
+    } finally {
+      vsBusy = false;
+      if (cur === 3) renderVoiceRows();
+    }
+  }
+
+  async function installWhisperEngine() {
+    const d = dsk();
+    if (!d || vsBusy) return;
+    vsBusy = true;
+    vsProgress = { phase: 'engine', msg: '正在通过 Homebrew 安装 whisper.cpp…' };
+    if (cur === 3) renderVoiceRows();
+    try {
+      const r = await d.whisperInstallEngine();
+      vsProgress = null;
+      if (r && r.status) vsState = r.status;
+      if (r && r.ok) toast('Whisper 引擎已安装');
+      else toast((r && r.error) || '安装失败');
+    } catch (e) {
+      vsProgress = null;
+      toast('安装失败：' + String((e && e.message) || e).slice(0, 80));
+    } finally {
+      vsBusy = false;
+      if (cur === 3) renderVoiceRows();
+    }
+  }
+
+  // 主进程推送的下载 / 安装进度（全局订阅一次）
+  function onVoiceProgress(p) {
+    if (!p) return;
+    if (p.phase === 'downloading') {
+      vsProgress = p;
+    } else if (p.phase === 'engine') {
+      vsProgress = { phase: 'engine', msg: p.msg || '正在安装…' };
+    } else if (p.phase === 'done' || p.phase === 'error') {
+      vsProgress = null;
+    }
+    if (cur === 3) renderVoiceRows();
+  }
+
+  /* ------------------------------ 第 4 步：屏幕范围 ------------------------------ */
+  function renderScreen() {
+    const p = activeProfile();
+    el.body.innerHTML =
+      '<h1 class="ob-title">发送什么，发给谁</h1>' +
+      '<p class="ob-sub">执行任务时 Astra 会截图交给模型理解。截图只会发送给<b>' + esc(p ? p.name : '你选择的模型') + '</b>' +
+      '（' + esc(p ? p.model : '') + '），对话记录保存在本机。</p>' +
+      '<div class="ob-cards ob-two">' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? '' : ' on') + '" data-v="0"><div class="ob-card-ico">🖥</div><div class="ob-card-t">整个屏幕</div><div class="ob-card-d">默认。适合跨应用操作，模型能看到完整桌面。</div></div>' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? ' on' : '') + '" data-v="1"><div class="ob-card-ico">🛡</div><div class="ob-card-t">仅当前窗口（私有模式）</div><div class="ob-card-d">只截最前面的那个窗口，适合处理敏感内容。</div></div>' +
+      '</div>' +
+      '<div class="ob-note">这个选择之后可以在面板里随时切换。</div>';
+    el.body.querySelectorAll('.ob-pick').forEach((node) => {
+      node.addEventListener('click', () => {
+        prefs.privateMode = node.dataset.v === '1';
+        el.body.querySelectorAll('.ob-pick').forEach((n) => n.classList.toggle('on', n === node));
+      });
+    });
+  }
+
+  /* ------------------------------ 完成 ------------------------------ */
+  function finish(skipped) {
+    clearDemo();
+    applyPrefs();
+    savePrefs();
+    stopPolling();
+    if (!activeProfile()) {
+      state.activeProfileId = allProfiles()[0] && allProfiles()[0].id;
+      save();
+    }
+    if (dsk()) dsk().completeOnboarding();
+    go(STEPS.length - 1);
+  }
+
+  /* ------------------------------ 第 5 步：安全地试一试 ------------------------------ */
+  let demoTimer = [];
+  function clearDemo() {
+    demoTimer.forEach((t) => clearTimeout(t));
+    demoTimer = [];
+  }
+  function later(fn, ms) {
+    demoTimer.push(setTimeout(fn, ms));
+  }
+
+  function renderTry() {
+    clearDemo();
+    el.body.innerHTML =
+      '<h1 class="ob-title">安全地试一试</h1>' +
+      '<p class="ob-sub">可选。先在下面的练习窗口里跑一遍，不会碰你的 Mac；也可以在自己的屏幕上试一次。</p>' +
+      '<div class="ob-practice">' +
+      '  <div id="obPracWin" class="ob-practice-win">' +
+      '    <div class="ob-practice-bar"><span class="ob-dot r"></span><span class="ob-dot y"></span><span class="ob-dot g"></span><b>练习：通讯录</b></div>' +
+      '    <div class="ob-practice-row"><div id="obPracInput" class="ob-practice-input"><span id="obPracText"></span><span class="ob-caret"></span></div><button id="obPracBtn" class="ob-practice-btn">搜索</button></div>' +
+      '    <div id="obPracRes" class="ob-practice-res"></div>' +
+      '    <div id="obMarker" class="ob-marker hidden"></div>' +
+      '  </div>' +
+      '  <div class="ob-practice-side"><button id="obRunDemo" class="btn primary">▶ 运行演示</button><div id="obDemoMsg" class="ob-muted">演示：Astra 会找到搜索框、输入「Annie」、点击「搜索」。</div></div>' +
+      '</div>' +
+      '<div class="ob-divider">或者在你自己的屏幕上试一次（只观察，不点击）</div>' +
+      '<div class="ob-mode-row"><span class="ob-mode-l">模式</span>' +
+      '  <button class="ob-mode' + (prefs.preview ? '' : ' on') + '" data-m="0">后台：直接替你操作</button>' +
+      '  <button class="ob-mode' + (prefs.preview ? ' on' : '') + '" data-m="1">先预览再执行</button></div>' +
+      '<div class="ob-try-row"><button id="obTryOwn" class="btn">在自己的屏幕上试一次</button><label class="ob-switch"><input id="obLogin" type="checkbox" /><span class="ob-sw"></span>登录时自动打开 Astra</label></div>' +
+      '<div class="ob-safe-row"><kbd>esc</kbd> 运行中随时按 Esc 中断；<kbd>⌃</kbd><kbd>⇧</kbd><kbd>空格</kbd> 全局急停。<span class="ob-hand">✋</span> 删除、发送、购买、输入密码等操作会先征求你确认。</div>';
+    el.body.querySelectorAll('.ob-mode').forEach((b) =>
+      b.addEventListener('click', () => {
+        prefs.preview = b.dataset.m === '1';
+        el.body.querySelectorAll('.ob-mode').forEach((n) => n.classList.toggle('on', n === b));
+      }),
+    );
+    $('obRunDemo').addEventListener('click', runDemo);
+    $('obTryOwn').addEventListener('click', tryOwnScreen);
+    const login = $('obLogin');
+    if (login && dsk() && dsk().loginItem) {
+      dsk()
+        .loginItem()
+        .then((r) => {
+          if (r && r.ok) login.checked = Boolean(r.openAtLogin);
+        })
+        .catch(() => {});
+      login.addEventListener('change', () => {
+        if (dsk() && dsk().loginItem) dsk().loginItem(login.checked).catch(() => {});
+      });
+    }
+  }
+
+  function markerAt(node) {
+    const win = $('obPracWin');
+    const mk = $('obMarker');
+    if (!win || !mk) return;
+    const w = win.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    mk.classList.remove('hidden');
+    mk.style.transform = 'translate(' + Math.round(r.left - w.left + r.width * 0.62) + 'px,' + Math.round(r.top - w.top + r.height * 0.7) + 'px)';
+  }
+
+  function runDemo() {
+    clearDemo();
+    const input = $('obPracInput');
+    const text = $('obPracText');
+    const btn = $('obPracBtn');
+    const res = $('obPracRes');
+    const msg = $('obDemoMsg');
+    input.classList.remove('focus', 'done');
+    btn.classList.remove('press');
+    res.classList.remove('show');
+    res.textContent = '';
+    text.textContent = '';
+    msg.textContent = '正在找搜索框…';
+    later(() => {
+      input.classList.add('focus');
+      markerAt(input);
+      msg.textContent = '找到了搜索框，输入「Annie」…';
+    }, 400);
+    const word = 'Annie';
+    word.split('').forEach((ch, i) => {
+      later(() => {
+        text.textContent += ch;
+      }, 800 + i * 140);
+    });
+    later(() => {
+      input.classList.remove('focus');
+      markerAt(btn);
+      msg.textContent = '点击「搜索」…';
+    }, 800 + word.length * 140 + 200);
+    later(() => {
+      btn.classList.add('press');
+    }, 800 + word.length * 140 + 700);
+    later(() => {
+      btn.classList.remove('press');
+      input.classList.add('done');
+      res.innerHTML = '<span class="ob-ok">✓</span> 结果：Annie · 房产经纪';
+      res.classList.add('show');
+      msg.textContent = '演示完成。你的鼠标没有动，屏幕上什么都没碰。';
+    }, 800 + word.length * 140 + 1000);
+  }
+
+  function tryOwnScreen() {
+    // 在真实屏幕上试一次：按向导设置完成，然后打开面板发起一次「只观察」任务
+    applyPrefs();
+    savePrefs();
+    if (!activeProfile()) {
+      state.activeProfileId = allProfiles()[0] && allProfiles()[0].id;
+      save();
+    }
+    if (dsk()) dsk().completeOnboarding();
+    hide();
+    const sb = $('skydiveBtn');
+    if (sb) sb.click();
+    const goal = $('sdGoal');
+    if (goal) goal.value = '看一下当前屏幕，告诉我打开了哪些应用和窗口。只观察，不要点击或输入任何东西。';
+    const start = $('sdStart');
+    if (start) start.click();
+  }
+
+  function renderDone() {
+    const p = activeProfile();
+    el.body.innerHTML =
+      '<div class="ob-done"><div class="ob-done-ico">✓</div>' +
+      '<h1 class="ob-title">设置完成</h1>' +
+      '<p class="ob-sub">Astra 已在顶部小图标待命。模型：<b>' + esc(p ? p.name + ' · ' + p.model : '未设置') + '</b></p>' +
+      '<div class="ob-done-btns"><button id="obOpenPanel" class="btn primary">打开面板试试</button><button id="obClose" class="btn">收起到小图标</button></div>' +
+      '<div class="ob-muted">以后想重新走一遍这个向导：主界面「模型与设置」→「重新运行首次设置向导」。</div></div>';
+    $('obOpenPanel').addEventListener('click', () => {
+      hide();
+      const d = dsk();
+      if (d) d.restoreMain();
+      if (typeof openSkydiveModal === 'function') openSkydiveModal();
+      else {
+        const sb = $('skydiveBtn');
+        if (sb) sb.click();
+      }
+    });
+    $('obClose').addEventListener('click', () => {
+      hide();
+      if (dsk()) dsk().minimizeMain();
+    });
+  }
+
+  function hide() {
+    stopPolling();
+    const mask = $('ob');
+    if (mask) mask.classList.add('hidden');
+  }
+
+  function show() {
+    ensureShell();
+    el.mask.classList.remove('hidden');
+    go(0);
+  }
+
+  /* ------------------------------ 入口 ------------------------------ */
+  function init() {
+    loadPrefs();
+    applyPrefs();
+    // 主界面设置弹窗里的「重新运行向导」按钮
+    const btn = $('runOnboardBtn');
+    if (btn)
+      btn.addEventListener('click', async () => {
+        if (dsk()) await dsk().resetOnboarding();
+        const cm = $('settingsModal');
+        if (cm) cm.classList.add('hidden');
+        show();
+      });
+    const d = dsk();
+    if (!d) return;
+    if (typeof d.onVoiceProgress === 'function') d.onVoiceProgress(onVoiceProgress);
+    d.onboardingState()
+      .then((s) => {
+        if (s && !s.onboarded) show();
+      })
+      .catch(() => {});
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

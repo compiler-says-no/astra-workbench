@@ -1,0 +1,375 @@
+# Astra 工作台（astra-workbench）
+
+一个跑在本机的「全能 Agent 工作台」：像 GPT-6.3 Astra 那样让模型**自己动手干活**——执行终端命令、读写本地文件、浏览目录、抓取网页、联网搜索，还能**直接控制屏幕**（截图、鼠标、键盘），回答**边生成边显示（流式输出）**。
+
+底层不绑定单一厂商，支持 **Anthropic Claude、Google Gemini、DeepSeek、通义千问、Kimi、智谱 GLM、GitHub Copilot、OpenAI 及任意 OpenAI 兼容接口**，在界面里一键切换。
+
+> 说明：这是一个独立实现的本地 Agent 应用，与 OpenAI 无关。模型能力取决于你接入的 LLM 与 Key。
+
+---
+
+## 一、它长什么样、能干什么
+
+| 能力 | 说明 |
+| --- | --- |
+| 流式输出 | 模型回答逐字实时显示（三类协议均支持 SSE 流式，连工具调用参数也是流式拼装） |
+| 对话式 Agent | 输入任务目标，模型自动规划并多轮调用工具，直到完成 |
+| 终端命令 | `run_command`：macOS/Linux 用 bash，Windows 用 PowerShell |
+| 文件读写 | `read_file` / `write_file` / `edit_file` / `list_dir` |
+| 联网 | `web_fetch` 抓网页正文、`web_search` 关键词搜索（DuckDuckGo） |
+| **屏幕控制** | `screenshot` 截屏/可选区域截图、`mouse_click` 点击/双击/右键、`mouse_drag` 拖拽、`type_text` 输入文字（支持中文）、`key_press` 快捷键、`scroll` 滚动、`wait` 等待；**按 Esc 可随时紧急停止** |
+| 任务清单与规划 | `update_todos` 让模型维护分步任务清单，界面顶部实时显示进度，适合多步骤长任务 |
+| 上下文压缩 | 对话过长时自动把较早内容压缩成摘要（阈值可配），避免超出模型窗口、丢目标 |
+| 失败自动切换 | 主模型请求失败时自动按顺序换用其他已配好 Key 的模型重试（最多 3 个） |
+| 用量统计 | 顶栏显示本次对话累计输入 / 输出 tokens（模型没返回用量时标注“估”）；在模型配置里填入输入/输出价格（元/百万 tokens）后，还会估算当前对话花费（如 `约 ¥0.0030`） |
+| 按难度路由 | 设置里可指定一个「轻量任务模型」：新对话里简短、不涉及工具的小问题自动路由到它回答，其余复杂任务仍走主模型，省钱又省时 |
+| 并行子 Agent | `spawn_subagents`：一次派发最多 4 个只读子 Agent 并行调研（各自可用读文件、列目录、联网搜索/抓取、读文档），最后汇总结果返回主 Agent |
+| 屏幕文字识别（OCR） | `ocr_image` 对图片/截图做 OCR 识别文字；`screenshot` 传入 `ocr=true` 可在截图后顺便把屏幕上的文字读出来（macOS 用系统 Vision，Windows 用系统 OCR，Linux 需装 tesseract） |
+| 文档读写 | `read_document` 读取 docx / xlsx / pptx / pdf / txt / md / html / csv 等；`create_document` 生成 docx / xlsx / md / html / pdf（macOS）等文档，覆盖前自动快照可撤销 |
+| 浏览器自动化（可选） | 目录里装了 Playwright 后自动解锁 `browser_open` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`，设置里会显示是否已启用；双击 `scripts/setup-browser` 一键安装。另内置 `open_url` 用系统默认浏览器打开网址 |
+| 桌面化（PWA / 快捷方式） | 自带 `manifest.webmanifest` 与 Service Worker：在 Chrome / Edge 打开后地址栏右侧可点「安装 Astra 工作台」变成独立桌面应用；`scripts/install-desktop-shortcut` 可创建桌面快捷方式，加 `autostart` 参数还能开机/登录自启 |
+| 项目记忆 | 工作目录下的 `AGENTS.md` 会作为长期记忆自动发给模型，可在设置里编辑保存 |
+| 安全审批 | 「允许执行 / 本会话总是允许此工具 / 拒绝」；支持命令黑名单（命中直接禁止）与自动放行前缀；写文件/改文件前自动快照，可用 `undo_file` 还原 |
+| 操作日志 | 每次工具调用记录到 `data/audit.log`，设置里可查看最近 50 条 |
+| MCP 扩展 | 设置里填入本地 MCP Server（stdio）的 JSON 配置，自动把其工具暴露给模型 |
+| 浏览器自动化（可选） | 目录里装了 Playwright 后自动解锁 `browser_open` / `browser_click` / `browser_type` / `browser_screenshot` / `browser_close`；另内置 `open_url` 用系统默认浏览器打开网址 |
+| 附件与导出 | 输入框可添加图片（多模态模型会看图）和常见文本/代码文件；支持导出当前对话 Markdown / JSON；侧边栏可搜索历史对话 |
+| 多模型切换 | 顶栏下拉框随时切换模型；每个模型可单独设置「是否支持图片输入」 |
+| 本地隐私 | API Key、对话记录只保存在你本机浏览器（localStorage），服务只监听 127.0.0.1 且校验 Host/Origin 与 Content-Type，其他网页无法调用本机接口 |
+| 工作目录 | 默认读写/执行都在你指定的工作目录，可在设置里改 |
+
+## 二、运行要求
+
+- 只需要 **Node.js ≥ 18**（开发与测试环境为 Node 22），**零第三方依赖**，不需要 `npm install`。
+- 跨平台：Windows / macOS / Linux 均可运行（屏幕控制仅 Windows 与 macOS 可用）。
+
+## 三、启动方式
+
+### Windows
+双击 `start.bat`，或在命令行执行：
+
+```bat
+cd astra-workbench
+node server.js
+```
+
+### macOS / Linux
+双击 `start.command`，或在终端执行：
+
+```bash
+cd astra-workbench
+node server.js
+```
+
+启动后会自动打开浏览器访问 `http://127.0.0.1:3210`（端口占用时可设环境变量 `PORT=3300 node server.js`）。
+
+## 四、第一次使用（3 步）
+
+1. 点击左下角 **⚙ 模型与设置**，选中一个模型（默认已预置 DeepSeek / 通义千问 / Kimi / 智谱 GLM / Claude / Gemini）。
+2. 填入对应平台的 **API Key**（模型名称和 Base URL 已预填，可自行修改），点 **测试连接** 看到「连接成功」，再点 **保存配置**。
+3. 回到对话区，描述任务即可。例如：
+   - 「截屏看看我现在的屏幕，告诉我有哪些窗口」
+   - 「打开备忘录（或某个软件），把今天的日程记下来」
+   - 「看看当前工作目录有哪些文件，总结项目结构」
+   - 「写一个统计目录大小的 Python 脚本，保存并运行它」
+
+### 预置模型与默认接口
+
+| 预设 | 接口类型 | 默认 Base URL | 默认模型 | 默认图片输入 |
+| --- | --- | --- | --- | --- |
+| GitHub Copilot | OpenAI 兼容（本地代理） | `http://localhost:4141/v1` | `gpt-6.3-astra` | 开 |
+| DeepSeek | OpenAI 兼容 | `https://api.deepseek.com/v1` | `deepseek-flash` | 开 |
+| 通义千问 | OpenAI 兼容 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen4-max` | 开 |
+| Kimi | OpenAI 兼容 | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | 开 |
+| 智谱 GLM | OpenAI 兼容 | `https://open.bigmodel.cn/api/paas/v4` | `glm-5.4` | 开 |
+| Anthropic Claude | Anthropic | `https://api.anthropic.com/v1` | `claude-sonnet-5-5` | 开 |
+| Google Gemini | Gemini | `https://generativelanguage.googleapis.com/v1beta` | `gemini-4-carbon` | 开 |
+| OpenAI | OpenAI 兼容 | `https://api.openai.com/v1` | `gpt-6.3-astra` | 开 |
+| 自定义接口 | OpenAI 兼容 | `http://localhost:11434/v1` | 可填本地 Ollama 模型 | 关 |
+
+模型名称、Base URL、最大输出 Tokens 都可以在设置里随时改，方便跟上各家新版本的迭代；旧版本保存的旧模型名（如 `deepseek-chat`、`qwen-plus`、`claude-sonnet-4-5`）打开新版本时会自动升级成上表的新名字。
+
+### 接入 GitHub Copilot（使用公司/个人的 GPT-6.3 Astra）
+
+GitHub Copilot 本身没有对外的 OpenAI 兼容 API，需要用本地代理 `copilot-api` 把 Copilot 订阅转成本机接口（默认 `http://localhost:4141/v1`）：
+
+1. **订阅要求**：GPT-6.3 Astra 仅对 Copilot **Pro+ / Max / Business / Enterprise** 开放（Pro、Free、Student 选不到）；公司 Business / Enterprise 账号需要管理员在 Copilot 模型策略里启用该模型。若看不到这个模型，可先用 `gpt-6.2-astra` 或 Claude Sonnet 试。
+2. **安装 Node.js**（仅公司 Windows 电脑需要；本机 Mac 已装好）：到 https://nodejs.org/ 下载 LTS 安装包，或在 PowerShell 执行 `winget install OpenJS.NodeJS.LTS`，装完新开一个窗口，用 `node -v`、`npm -v` 确认。
+3. **启动代理并登录**（会自动安装 `copilot-api`，首次需联网几十秒）：
+   - **Windows**：双击 `start-copilot.bat`；公司 Business 账号在命令行执行 `start-copilot.bat business`，Enterprise 执行 `start-copilot.bat enterprise`。
+   - **macOS**：双击 `start-copilot.command`（或 `./start-copilot.command business`）。
+   首次会显示设备码，用浏览器打开 https://github.com/login/device 输入设备码，用公司 GitHub 账号授权。这个窗口要一直开着。
+4. **在工作台里选择模型**：打开 ⚙ 模型与设置，点「GitHub Copilot」配置页（或从「按预设添加」里加），API Key 随意填 `dummy`，点「测试连接」→ 看到 pong 后点「保存配置」，顶栏切换到 GitHub Copilot 即可。
+5. 模型名可改成 `gpt-6.3-astra`、`gpt-6.2-astra` 或 Copilot 里可用的其他模型（如 `claude-sonnet-4-6`）。
+
+> Windows 常见问题：
+> - `npm install -g copilot-api` 很慢或报错：公司网络需要代理时，先在命令行设置 `set HTTPS_PROXY=http://代理地址:端口` 和 `set HTTP_PROXY=http://代理地址:端口`，再运行脚本；能访问 GitHub 的机器也可以先在别处装好。
+> - 提示 `copilot-api 不是内部或外部命令`：关掉窗口重新打开再试，脚本会自动把 `%APPDATA%\npm` 加入 PATH。
+> - 首次启动 Windows 防火墙弹窗时选择「允许」；设备码授权要在浏览器里登录被公司分配了 Copilot 席位的那个 GitHub 账号。
+> - 命令提示符里如果直接敲 `start-copilot.bat` 提示找不到，就在资源管理器里双击，或在项目文件夹地址栏输入 `cmd` 回车后再执行。
+
+> 注意：`copilot-api` 是社区第三方反向代理，不是 GitHub 官方 API；使用前请确认公司对 Copilot 凭据和第三方客户端的安全合规要求，不要在共享电脑上保留登录状态。若遇到「模型不支持 / 404」错误，优先切回 Copilot 里明确支持的模型名，或在终端加 `--verbose` 查看代理日志。
+
+> **关于「图片输入」开关**：屏幕控制依赖模型「看图」。预置的最新模型（`gpt-6.3-astra`、`deepseek-flash`、`qwen4-max`、`kimi-k3.1-pro`、`glm-5.4`、`claude-sonnet-5-5`、`gemini-4-carbon` 等）都原生支持图片输入，保持勾选即可；如果换成不支持视觉的模型（如本地小模型），在设置里取消勾选该开关，截图只会以文字说明传给模型（能执行点击等操作，但模型看不到画面）。
+
+## 五、屏幕控制的系统权限
+
+- **Windows**：开箱即用，无需额外授权。注意：以管理员身份运行的窗口无法被普通权限的 Node 进程操作（需要的话用管理员身份启动本应用）。
+- **macOS**：首次使用需要在「系统设置 → 隐私与安全性」里给运行本应用的终端（或 Node）开启两项权限：
+  1. **屏幕录制** —— `screenshot` 截屏用；
+  2. **辅助功能** —— 鼠标点击、键盘输入、滚轮用。
+  未授权时工具会返回明确的报错和解决提示，不会静默失败。
+- **Linux**：暂不支持屏幕控制，其余工具正常。
+
+### 屏幕控制的实现细节
+
+- 截图使用主显示屏；macOS 的 Retina 截图会被压缩到逻辑分辨率（如 2940×1912 → 1470×956，JPEG 约 200KB），保证**截图像素坐标 = 鼠标点击坐标**；Windows 声明 DPI 感知后截图与坐标都用物理像素，坐标同样一致，模型不需要自己换算。
+- 截图以 base64 随工具结果发给模型：OpenAI 兼容接口转为 `image_url` 消息，Claude 放进 `tool_result` 的 image 块，Gemini 转为 `inlineData`。
+- 文字输入走剪贴板粘贴（macOS `pbcopy`+⌘V，Windows `Set-Clipboard`+Ctrl+V），所以**会覆盖你当前的剪贴板内容**，支持中文、emoji 和换行。
+- 快捷键语法：Mac 用 `cmd+space`、`cmd+shift+4`；Windows 用 `ctrl+c`、`alt+tab`、`shift+方向键` 等。
+
+## 六、新功能怎么用（v0.4）
+
+- **省钱路由**：⚙ 模型与设置 → 每个模型页填「输入价格 / 输出价格（元/百万 tokens）」→ 在下方「轻量任务模型」选一个便宜模型 → 保存。之后新对话里的简短闲聊/小问题会走轻量模型，复杂任务仍走主模型；顶栏用量会显示估算花费。
+- **并行子 Agent**：直接对模型说「用 spawn_subagents 并行调研 A 和 B」之类的话即可；最多 4 个只读子 Agent 同时跑，耗时约为串行的 1/4。
+- **OCR**：让模型调用 `ocr_image(path)`，或截屏时给 `screenshot` 传 `ocr=true`。macOS 首次会自动编译系统小工具（几秒钟，需 Xcode 命令行工具）；Windows 用系统自带 OCR（未实机验证）。
+- **文档**：让模型调用 `read_document` / `create_document` 即可读写 docx、xlsx、pptx（读）、pdf、md、html 等；首次读取 PDF 时 macOS 会自动编译 PDFKit 小工具。
+- **Playwright 浏览器自动化（可选）**：双击 `scripts/setup-browser.bat`（Windows）或 `scripts/setup-browser.command`（macOS），或手动在项目目录执行 `npm i playwright && npx playwright install chromium`，重启后设置里会显示「已启用」。
+- **桌面化**：
+  - PWA：用 Chrome / Edge 打开 `http://127.0.0.1:3210`，地址栏右侧点「安装 Astra 工作台」，即可从桌面/开始菜单独立窗口启动。
+  - 快捷方式：双击 `scripts/install-desktop-shortcut.bat`（Windows）或 `.command`（macOS）在桌面创建快捷方式；命令行加 `autostart` 参数（如 `scripts\install-desktop-shortcut.bat autostart`）可同时加入开机/登录自启。Windows 会通过 `start-hidden.vbs` 后台运行服务并自动打开浏览器。
+
+## 七、桌面安装包（Electron）
+
+桌面版把界面、Chromium 和本地服务打包成一个独立应用，**不需要另外安装 Node.js**，双击即用；所有工具能力（屏幕控制、OCR、文档读写、子 Agent、MCP 等）与浏览器版完全一致。
+
+| 安装包 | 适用系统 | 用法 |
+| --- | --- | --- |
+| `dist/Astra-Workbench-0.8.0-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
+| `dist/Astra-Workbench-0.8.0-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `dist/Astra-Workbench-0.8.0-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+
+使用说明：
+
+- 桌面版用内置窗口打开 `http://127.0.0.1:3210`；如果这个端口上已经有 Astra 服务在跑（例如浏览器版），会直接复用它。
+- 桌面版的数据（对话、API Key、`AGENTS.md`、操作日志、文件备份）放在 Electron 用户目录：macOS 为 `~/Library/Application Support/Astra 工作台/data`（界面 localStorage 也在该目录下），Windows 为 `%APPDATA%\Astra 工作台\data`。**浏览器版和桌面版的 localStorage 不互通**，第一次用桌面版需要重新填一次 API Key。
+- 桌面版本地服务仍只监听 `127.0.0.1`；GitHub Copilot 依然需要按上文先用 `start-copilot` 启动 `copilot-api` 本地代理（代理本身依赖 Node）。
+- 自己重新构建：
+  ```bash
+  npm install          # 安装 Electron 构建依赖；国内网络可前置 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+  npm run build:mac    # 生成 macOS .dmg（只能在 macOS 上构建）
+  npm run build:win    # 生成 Windows 便携 zip；本机有 makensis/NSIS 时同时生成 setup.exe
+  npm run build:all    # macOS + Windows 都构建
+  ```
+- Windows 的 `setup.exe` 与便携版是在 macOS 上交叉打包 / 用 NSIS 编译的，**尚未在 Windows 实机运行验证**；如遇问题可在 Windows 上运行 `scripts/build-windows-installer.bat` 重新构建，或先用浏览器版 / 便携版。
+- 当前 Windows 包为 x64，macOS 包为 arm64；Intel Mac 可在 Intel 机器上执行 `npm run build:mac` 生成 x64 包。
+
+## 八、Skydive 模式（v0.5 桌面端 · 一期 + 二期 + 三期 + 感知优化）
+
+Skydive 模式参考 OpenAI Skydive 的"实时电脑操控"体验：输入目标后，AI 循环执行「截图看屏 → 视觉模型给出单个动作 → 立即点击/输入/滚动 → 再截图」，不再走逐条审批，并在屏幕上叠加动作光圈、悬浮控制条、全局急停快捷键，支持中途插话纠偏。**仅 Electron 桌面版可用**（浏览器版缺少叠加层和全局快捷键）。
+
+### 启动即 SkyDive 待命模式（悬浮小图标 + 语音聆听）
+
+- 桌面版启动后**主窗口不自动弹出**，屏幕顶部中央出现一个**悬浮小图标**（可按住拖动），并自动进入「待命聆听」状态（青色呼吸光环）：直接说出任务（例如「打开系统设置，把亮度调到一半」），语音识别成文字后会自动填入任务目标并开始执行，执行时小图标变为旋转光环、底部出现悬浮控制条；任务完成/停止后约 4.5 秒自动回到聆听状态（等待 TTS 播报结束，避免把播报当成新指令）。
+- **单击小图标**：打开主窗口并弹出 Skydive 面板（SkyDriver 模式），可查看日志、预览、手动输入目标或调整选项。面板打开期间暂停后台聆听，关闭面板后恢复；运行中关闭面板**不会打断任务**（用控制条的停止/接管或快捷键急停），再点小图标可随时打开查看。
+- **右键小图标**：打开面板、暂停/继续语音聆听、重置小图标位置、退出应用。语音不可用（没授权/无麦克风/系统不支持）时小图标变红，右键会显示原因，单击打开面板也会在状态栏提示。
+- 后台聆听只在 macOS 上可用（系统语音识别）；Windows 下自动聆听会提示不支持，单击小图标改用打字，或右键暂停聆听。首次使用会自动请求「麦克风」「语音识别」权限，若点了拒绝请到「系统设置 → 隐私与安全性 → 麦克风 / 语音识别」允许后重启应用。
+- 想恢复「启动直接显示主窗口」：设置环境变量 `ASTRA_SHOW_WINDOW=1` 再启动。
+
+怎么用：
+
+1. 打开桌面版 Astra 工作台，在设置里选一个**支持图片输入**的视觉模型（如 GitHub Copilot 的 `gpt-6.3-astra`、OpenAI 兼容视觉模型等），并确认「支持图片输入」为开启（没配置模型时，语音指令会打开面板并提示先配置）。
+2. 启动后直接对着麦克风说出目标即可；也可以单击悬浮小图标（或顶栏光标小图标）打开面板，填写任务目标（例如「打开系统设置 → 显示器，把亮度调到 50%」），设置最大步数（默认 30），点「▶ 开始 Skydive」。
+3. 开始后主窗口会自动隐藏/最小化让出屏幕；屏幕底部出现**悬浮控制条**（显示当前步数与动作，支持暂停/继续、停止、接管、输入/语音插话），每个动作前会在目标位置画出发光光圈、拖拽连线和动作标签。
+4. 全局快捷键（仅 Skydive 运行期间生效）：**急停 `Ctrl/⌘ + Shift + Space`**，**暂停/继续 `Ctrl/⌘ + Shift + P`**。面板开着时任务结束会把主窗口拉回并保留本次日志与预览；语音后台执行时不弹主窗口，只收起控制条并恢复小图标聆听。
+
+实现要点与边界：
+
+- 快速循环由前端 `public/skydive.js` 驱动：主循环先读取控件树 / 浏览器 DOM / 主屏与前台窗口尺寸，按「截图策略」决定是否截图；需要看屏时优先截取**前台活动窗口区域**（只裁窗口、坐标自动加回整屏偏移，失败回退整屏），再把截图作为图片消息发给当前模型（`/api/llm/stream`，不写工具审计），要求模型只输出一个 JSON 动作（`click / double_click / right_click / drag / type / key / scroll / wait / open_app / click_text / see / say / ask / done`），解析后映射到现有屏幕控制工具执行。
+- 主进程 `electron/main.js` 额外管理两个辅助窗口：全屏透明点击穿透的**叠加层**（`electron/overlay.html`）和底部**悬浮控制条**（`electron/controlbar.html`）；两者都开启内容保护，不会被 AI 自己的截图拍到；主窗口关闭后台节流（`backgroundThrottling:false`），最小化后循环仍全速运行。
+- 运行中直接模拟鼠标键盘**不再逐条审批**，请务必在旁看护并记住急停快捷键；遇到登录、验证码、系统授权弹窗等仍需人工处理。
+- 这是第三方模型的循环，速度和准确率取决于所选视觉模型与网络延迟，和 OpenAI 官方 Skydive 的端侧优化不在同一量级。
+
+二期（语音）与三期（感知 + 批处理）已集成进同一面板：
+
+- **语音输入目标 / 语音插话**：面板的「🎤 语音输入目标」「🎤 语音插话」按钮，以及悬浮控制条上的 🎤 按钮，调用 macOS 系统语音识别（本地小工具 `src/stt-mac.swift`，默认听 8 秒自动停止），首次使用系统会弹出「麦克风」「语音识别」授权；Windows 暂不支持内置语音识别，可在输入框打字。面板和悬浮条支持语音插话，AI 下一步会优先遵守。
+- **语音播报**：可勾选「语音播报」，开始 / 完成 / 出错 / 收到插话时用系统 TTS 播报（`speechSynthesis`）。
+- **OCR 文字定位 + `click_text`**：每步截图后调用 `/api/perception` 用系统 Vision OCR 输出文字及归一化坐标，模型可以直接输出 `{"action":"click_text","text":"保存"}`，由前端匹配文字中心并点击，不必猜像素坐标。可勾选关闭「OCR 文字定位」。
+- **控件树（macOS 辅助功能 AX）**：每步读取前台应用的按钮 / 输入框 / 菜单等控件及屏幕坐标，注入提示词；控件坐标与截图坐标一致，可直接点击中心。非 macOS 自动跳过。可勾选关闭「控件树」。
+- **批处理提速**：模型可一次返回 `{"actions":[...]}`（最多 5 个连续确定动作，如 点击输入框 → 输入文字 → 按 Enter），前端顺序执行，某步失败即中止本批剩余动作、下一步重新观察屏幕；收到插话/暂停/停止也会立即中止本批。
+
+**v0.5 computer use 感知优化（P0 / P1 / P2 全部落地）**
+
+- **去掉重复首帧截图**：进入循环前先把主窗口最小化并只完成一次最小化等待，不再「截图 → 最小化 → 再截图」；宏回放与快速通道也会在主窗口最小化后执行，避免操作落到 Astra 自己的窗口上。
+- **感知分级、按需截图**：面板「截图策略」提供三档：`自动按需`（默认，控件树/DOM 已经有 ≥2 个可用控件时纯文本推理，不够或上一步失败/模型 `see` 时才截图）、`视觉模式`（每步都截图，兼容复杂界面）、`文本感知`（完全不截图，只靠控件树/DOM，未授予屏幕录制也能跑，只要求辅助功能权限）。模型在文字信息不足时可输出 `{"action":"see"}` 请求下一步截图；文本模式下会忽略 `see` 并提示切换模式。
+- **只截活动窗口**：`ax-mac.swift` 增加主屏尺寸与前台应用 `AXFocusedWindow` 的整屏坐标；窗口面积 ≥320×220 且不超过主屏 92% 时只截窗口区域，OCR / 模型 / 控件树统一使用窗口局部坐标，执行点击/拖拽/`click_text`、动作光圈、坐标复核时自动加回整屏偏移；区域截图失败自动回退整屏。
+- **截图缓存与变化检测**：用图片数据长度 + 首尾片段生成帧指纹，同尺寸、同窗口偏移、同指纹时复用上一步 OCR 结果，不重复跑 OCR；画面没变化时继续在上下文里提醒模型换方法。
+- **输入后用控件树校验**：`type` 动作成功后异步读一次 AX 控件值，若输入内容已出现在控件 `value/title/desc` 中则确认生效，不再为了确认输入去截一张图；读不到时下一步才按需截图确认。
+- **智能等待不轮询截图**：`wait` 改为轮询 `/api/perception`（AX 控件树签名 + 前台窗口 + 浏览器 DOM 签名），变化后稳定约 320ms 提前结束；没有 AX/DOM 的平台退回定时等待，不消耗截图。
+- **权限降级**：文本感知模式与「纯文本模型 + 只用控件树」场景只要求辅助功能权限；自动/视觉模式才要求屏幕录制权限。
+- **模式统计**：面板实时显示「步数 · 截图次数 · 未截图步数 · OCR 次数 · 复用次数 · 截图耗时 · 模型耗时 · AX 校验次数 · 宏步数」。
+- **固定流程宏**：非快速通道、非回放、无失败的成功任务会把执行过的动作（点击记录整屏坐标，`click_text` 解析为坐标点击，输入/按键/滚动/打开应用/等待原样记录，最多 40 步）自动保存到 `localStorage` 的 `astra.sd.macros`（最多 30 条）；下次同一目标直接按宏回放，**不调用模型、不截图**；面板有「清空宏」按钮。高风险动作回放时仍会弹出确认。
+- macOS 权限（遇到 `截图失败：could not create image from display` 就是这里没授权）：
+  1. 完全退出「Astra 工作台」，打开「系统设置 → 隐私与安全性 → 屏幕录制」，把「Astra 工作台」的开关打开（**如果你是先在文件夹里双击 DMG 里的应用，请先把应用拖进「应用程序」再授权；从终端用 `npx electron .` 开发运行时，授权对象是「Electron」或终端**）。若列表里没有，点列表下方「+」手动添加应用，或点 Skydive 面板里的「打开屏幕录制设置」。
+  2. 同样在「隐私与安全性 → 辅助功能」里勾选「Astra 工作台」，否则点击/输入会失败。
+  3. 授权后必须**完全退出（⌘Q）并重新打开应用**（或点面板里的「重启应用」），权限才生效。
+  4. 注意系统设置里「Astra 工作台」那一行右侧的开关必须点到开启状态（蓝色/彩色，需密码或 Touch ID），只选中高亮不算授权；若开关点不开或自动弹回，先在列表里选中它点「−」移除，再点「+」重新添加 `/Applications/Astra 工作台.app` 后开启。
+  5. Skydive 面板会自动检测这两项权限并给出按钮；「重新检测」会真实执行一次截图测试来确认是否生效。每次重新安装/重签名应用后，macOS 可能要求重新授权一次。
+- **纯文本模型也能跑（自动降级）**：如果所选模型不接受图片（例如智谱 `glm-4-flash` 报 `messages.content.type 参数非法，取值范围 ['text']`），Skydive 会在拿到 OCR / 控件树后自动改为只发文字 + 坐标重试，并把该配置的「支持图片输入」自动关闭（之后直接按纯文本模式运行，不再发送截图）；日志里会给出警告。纯文本模式只看得到屏幕文字，适合「现在几点」「点某某按钮」「输入文字」这类任务，做复杂看屏操作仍建议换视觉模型：智谱 `glm-4v-flash`（免费可用）/ `glm-4.5v`，或本地 `qwen3-vl:8b`。若模型是纯文本且 OCR、控件树都没勾选，开始时会提示无法运行。用户只是提问/闲聊（如「现在几点」「今天星期几」）时，提示词里会带上当前本机时间，模型直接给出 `done` 回答并语音播报，不需要操作电脑。
+- 本地模型（Ollama / LM Studio 等）**推荐选支持图片输入的视觉模型**：`ollama pull qwen3-vl:8b`（或 qwen2.5vl:7b、llava 等），在设置里新建「自定义接口」：Base URL 填 `http://localhost:11434/v1`，模型名填 `qwen3-vl:8b`，API Key 留空或随意，并打开「支持图片输入」。`qwen3:8b`、`glm-4-flash` 是纯文本模型，看不了截图，但可从面板勾选「OCR 文字定位 / 控件树」以纯文本模式运行（自动降级见上一条）。
+- macOS 语音权限：首次点 🎤 时若提示失败，请到「系统设置 → 隐私与安全性 → 麦克风 / 语音识别」允许「Astra 工作台」，然后重启应用。`src/stt-mac.swift` 能否在 ad-hoc 签名下正常识别未在本机实机验证过（首次运行会触发系统授权弹窗），若系统 Speech 拒绝，可继续用打字插话。
+- Windows 需允许屏幕截图与模拟输入（受保护/管理员权限窗口可能无法操作）；Windows 的 OCR 框定位调用 Windows.Media.Ocr（未实机验证），控件树仅 macOS 支持，语音识别暂仅 macOS。
+
+
+
+## 九、安全与权限设计
+
+- 服务默认只绑定 `127.0.0.1`，局域网其他设备访问不到；API 层校验 Host、Origin 与 Content-Type，其他网站的页面无法调用本机工具接口。
+- 高风险工具（默认每次都要点「允许执行」）：`run_command`、`write_file`、`edit_file`、`mouse_click`、`mouse_drag`、`type_text`、`key_press`、`scroll`、`undo_file`、`open_url`、所有 MCP 工具与可选的浏览器工具。
+- 只读 / 低风险工具（自动执行）：`read_file`、`list_dir`、`web_fetch`、`web_search`、`screenshot`、`wait`、`update_todos`、`list_backups`、`ocr_image`、`read_document`、`spawn_subagents`。
+- 写文档：`create_document` 属于高风险工具，会先征求同意；覆盖已有文件前自动快照。
+- 审批条新增「本会话总是允许此工具」：同一对话里后续同类工具调用不再逐条询问（换新对话或新会话即恢复询问）。
+- 命令策略：设置里可配置**命令黑名单**（命令包含任意一行片段就直接拒绝）和**自动放行前缀**（匹配前缀的命令免审批）。
+- 文件快照回滚：`write_file` / `edit_file` 修改前自动把旧内容存到 `data/backups/`，模型可调用 `undo_file` 还原到修改前，`list_backups` 查询快照。
+- 操作日志：每次工具调用（名称、参数摘要、是否成功、耗时）追加写入 `data/audit.log`，可在设置里查看。
+- 紧急停止：任务运行中按 **Esc**（或点「停止」按钮）立即中断当前流式输出与后续工具调用，之后可点「继续上次任务」接着跑。
+- 点「拒绝」后模型会收到拒绝结果并调整方案；顶栏「自动批准」开关可关闭逐条审批（**做连续屏幕操作时通常会打开它，请务必在旁看护**）。
+- 模型可以访问工作目录之外的路径（例如绝对路径），这是为了让 Agent 能处理任意项目；如需限制，请把工作目录设成你想让它操作的目录。
+- 所有对话和 Key 都只存在当前浏览器的 localStorage 中，换浏览器/清缓存会丢失。
+
+## 十、项目结构
+
+```
+astra-workbench/
+├── server.js            # 零依赖 HTTP 服务：静态文件 + /api/*（含 SSE 流式接口）
+├── src/
+│   ├── providers.js     # 多模型适配层（OpenAI 兼容 / Anthropic / Gemini，流式 + 非流式 + 图片）
+│   ├── tools.js         # 内置工具 Schema 与实现（含任务清单、撤销、快照、打开网址）
+│   ├── mcp.js           # 轻量 MCP（stdio）客户端：接入本地 MCP Server 工具
+│   ├── browser.js       # 可选 Playwright 浏览器自动化（装了才启用）
+│   ├── docs.js          # 零依赖文档读写：docx / xlsx / pptx / pdf / 文本生成与解析（含最小 ZIP 实现）
+│   ├── pdf-mac.swift    # macOS 读取 PDF 文本的小工具源码（首次用时自动编译到 data/bin）
+│   ├── pdf-gen-mac.swift # macOS 生成 PDF 的小工具源码（CoreGraphics）
+│   ├── ocr-mac.swift    # macOS Vision OCR 小工具源码（首次用时自动编译）
+│   └── screen.js        # 跨平台屏幕控制（Windows PowerShell / macOS CoreGraphics）+ OCR
+├── public/
+│   ├── index.html       # 界面结构
+│   ├── style.css        # 深色主题样式
+│   ├── manifest.webmanifest # PWA 清单（桌面安装）
+│   ├── icon-512.png / icon-192.png # 应用图标（PWA / 网页图标）
+│   ├── sw.js            # Service Worker（仅缓存界面静态壳，不缓存 /api）
+│   ├── app.js           # 前端逻辑：流式 Agent 循环、审批、设置、轻量路由、成本、子 Agent 调度
+│   └── skydive.js       # Skydive 模式：实时看屏快速循环、动作解析执行、叠加层/控制条联动
+├── electron/
+│   ├── main.js          # Electron 桌面端入口：窗口、菜单、内置服务、Skydive 叠加层/控制条/全局快捷键/悬浮小图标与语音待命
+│   ├── preload.js       # 主窗口 preload：暴露 window.astraDesktop.skydive API
+│   ├── overlay.html / overlay-preload.js   # 全屏动作光圈叠加层页面与 preload
+│   └── controlbar.html / bar-preload.js    # 悬浮控制条页面与 preload
+├── build/
+│   ├── icon.png / icon.icns / icon.ico  # 应用图标（1024 原图 / macOS / Windows）
+│   └── installer.nsi    # Windows 安装向导（NSIS）脚本
+├── dist/                # 构建产物（dmg / setup.exe / 便携 zip）
+├── scripts/
+│   ├── setup-browser.bat / .command       # 一键安装可选的 Playwright 浏览器自动化
+│   ├── install-desktop-shortcut.bat / .command # 创建桌面快捷方式（加 autostart 加入开机自启）
+│   ├── build-desktop.js                   # 构建桌面安装包（Electron 打包 + DMG + NSIS）
+│   └── build-windows-installer.bat        # Windows 一键构建脚本
+├── start-hidden.vbs     # Windows 无窗口后台启动脚本（快捷方式使用）
+├── test/
+│   └── smoke.js         # 端到端冒烟测试（Mock 三家协议流式/非流式 + 工具执行）
+├── start.bat            # Windows 启动脚本
+├── start.command        # macOS 启动脚本
+├── start-copilot.bat    # Windows 启动 GitHub Copilot 本地代理
+├── start-copilot.command # macOS 启动 GitHub Copilot 本地代理
+├── package.json
+└── README.md
+```
+
+## 十一、接口说明（自行二次开发用）
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/api/info` | GET | 返回平台、Node 版本、默认目录 |
+| `/api/tools` | GET | 返回工具定义（名称、描述、JSON Schema、是否高风险） |
+| `/api/llm` | POST | 非流式：`{provider, system, messages, tools}` → `{text, toolCalls, usage}` |
+| `/api/llm/stream` | POST | 流式（SSE）：事件 `{type:'text', delta}`、`{type:'done', text, toolCalls}`、`{type:'error', error}` |
+| `/api/tool` | POST | `{name, args, workspace}` → `{result, images?}` 或 `{error}`（自动写入操作日志） |
+| `/api/audit` | GET | `?limit=50` 返回最近的操作日志条目 |
+| `/api/memory` | GET / POST | 读取 / 保存工作目录下的 `AGENTS.md` 项目记忆 |
+| `/api/mcp/config` | GET / POST | 读取 / 保存 MCP Server 配置并启动（`{config:{servers:{...}}}`） |
+| `/api/mcp/reload` | POST | 重新加载磁盘上的 MCP 配置 |
+| `/api/mcp/status` | GET | 查看各 MCP Server 启动状态与工具数量 |
+
+## 十二、测试
+
+```bash
+cd astra-workbench
+npm test
+```
+
+用本地 Mock 服务模拟 OpenAI 兼容 / Anthropic / Gemini 三种协议的**流式与非流式**响应，以及工具执行，共 62 项检查：服务启动、22 个内置工具（含拖拽、待办、快照回滚、打开网址、OCR、文档读写、并行子 Agent）、三家协议的工具调用与结果回传、流式增量拼接、错误 Key 透传、截图 base64 与坐标尺寸、图片随工具结果发送与用户上传图片附件（`image_url` / `tool_result` image / `inlineData`）、项目记忆保存读取、操作日志、Origin 防跨站校验、MCP stdio 工具发现与调用、`vision=false` 时不发送图片，以及 docx / xlsx / pdf 的生成与读取、txt 读取、文档生成前的快照备份。
+
+> OCR、Light 路由、成本估算、PWA、浏览器端一键运行等已在 macOS 上手动验证；Windows 的 OCR PowerShell 脚本与快捷方式脚本按同一接口实现，但未在 Windows 实机测试，如遇问题请把报错发我。
+
+## 十三、后续可扩展方向（当前版本未包含）
+
+- **代码签名与公证**：当前安装包未做商业代码签名（macOS ad-hoc / Windows 无签名），公开分发前建议购买证书签名，避免用户看到“未知发布者”提示。
+- **更强搜索**：搜索可换成带 Key 的搜索 API（Serper、Tavily、博查等），稳定性和质量更好。
+- **更完整的屏幕控制**：多显示器 / 按窗口截图、鼠标拖拽轨迹回放。
+- **更多文档格式**：pptx 生成（当前可读 pptx，生成支持 docx / xlsx / md / html / pdf），Windows 下直接生成 PDF（当前 PDF 生成仅 macOS）。
+- **多 Agent 协作**：子 Agent 目前只读调研，后续可支持并行写入与更细粒度的成本预算控制。
+- **更多工具**：邮件、日历、剪贴板读取等专用工具（也可以通过设置里的 MCP 自行接入）。
+
+## 十四、四期全面优化（对照 OpenSkydive 等开源方案）
+
+参考 Steelman-Labs/open-skydive、Valen-Team/open-skydive、Freefall、Opensky 等开源方案，在不引入额外重依赖的前提下补齐了以下能力：
+
+**P0**
+1. **流式语音识别**：macOS 的 `stt-mac.swift` 逐行输出 `partial` 中间结果，`/api/stt/stream` 以 SSE 实时推送到顶部悬浮小图标（“正在听：…”）；单段聆听窗口从 6 秒提升到 15 秒，说完静音 1.1 秒自动结束；Windows 增加 PowerShell `System.Speech` 本地识别兜底（需系统安装中文语音识别语言包）。
+2. **Skydive 流式推理与立即执行**：主循环改走 `/api/llm/stream`，边接收边累积；一旦检测到第一个完整动作 JSON 就立即中止读取并执行（批处理外层 JSON 闭合后才算完整），不再等模型流结束；仍保留纯文本模型自动降级逻辑；不支持 `stream:true` 的中转会自动回退非流式。
+3. **本地快速通道**：明确指令不经过大模型直接执行——“打开计算器”“往下滚 5 格”“输入你好”等；打开应用支持“打开文本编辑器随意输入一”这类“打开应用 + 输入文字”组合，鼠标坐标不再依赖模型猜 Spotlight / 开始菜单，失败时自动交回模型继续。新增 `open_app` 动作与工具（macOS 支持中文别名，Windows 支持 notepad/计算器等）。
+4. **坐标复核与动作后对比**：用 OCR / 控件树 / 浏览器 DOM 候选框独立校验坐标，落在 5~26px 内自动吸附到候选中心；动作显式带 `target` 且与候选位置偏差超过 40px 时取消点击；每步把“动作后截图对比：屏幕已变化 / 没有变化”写入上下文提醒模型换方法。
+5. **用户接管**：AI 执行期间主进程每 120ms 检测鼠标，用户自己移动鼠标 ≥6px 立即停止 AI 并交还控制权（AI 自身点击/拖拽前通过 `ai-input` 刷新基线，面板打开时不误触）；主窗口内连按两次 Esc 也可中断；全局急停 `⌘/Ctrl+Shift+Space` 保留。
+
+**P1**
+6. **不可逆操作审批 + Agent 主动提问**：模型点击附近文字 / 进度说明命中“发送、提交、删除、支付、购买、发布、上传、退出登录”等高风险关键词时，弹出系统确认框（默认“取消”）；新增 `ask` 动作，模型可提问题并给选项，工作台朗读问题、在面板显示选项按钮，用户点选或语音/输入回答后把答案带入下一步。
+7. **屏幕变化感知与等待**：`wait` 改为智能等待——v0.5 起优先轮询 `/api/perception` 的控件树/窗口/DOM 签名（不再轮询截图），变化并稳定约 320ms 后提前结束；主窗口与叠加层/控制条均开启 `setContentProtection`，不会被 Skydive 自己的截图截进去；`screenshot` 工具支持区域截图。
+8. **稳定签名与权限引导**：`scripts/build-desktop.js` 优先自动查找本机代码签名证书（如 Apple Development，可用 `ASTRA_SIGN_IDENTITY` 指定），重打包后 TCC 屏幕录制/辅助功能/麦克风/语音识别权限可保留，不再因 ad-hoc 签名变化反复失效；找不到证书才回退 ad-hoc。权限面板保留一键打开系统设置、真实截图测试、重启应用与重新检测。
+9. **网页任务优先 DOM**：`/api/perception` 在开启“控件树”时会尝试通过 AppleScript 读取前台 Safari / Chrome / Edge / Brave 当前标签页的 URL、标题、正文摘要和可交互元素坐标（需浏览器允许 Apple 事件执行 JavaScript，失败时静默降级到 OCR/控件树）；提示词中作为【浏览器 DOM】优先使用，`click_text` 也能直接命中 DOM 元素中心。
+
+**P2**
+10. **外部 Agent 委派**：新增 `delegate_agent` 工具，可调用本机已安装并登录的 `claude`（Claude Code）、`codex exec`、`opencode run`、`gemini -p`，也支持 `ASTRA_AGENT_CUSTOM='{"myagent":["cmd","{task}"]}'` 配置其它 CLI；结果回传当前对话，对应 WorkBuddy / 豆包工作等无公开 CLI 的本地 Agent，可继续用 Skydive 操控其窗口。
+11. **Astra 自建 MCP Server**：新增 `POST /mcp`（Streamable HTTP JSON-RPC 2.0），实现 `initialize`、`tools/list`、`tools/call`、`ping`，把截图、点击、输入、文件、Skydive 等全部工具暴露给 Claude Code / Codex / OpenCode 等外部 Agent；调用写入审计日志。`GET /mcp` 可查看端点说明。
+12. **回放与先预览再执行**：每次 Skydive 运行把每步截图、动作说明、耗时、结果保存到 `data/skydive-runs/<id>/`；面板新增「🎬 回放记录」弹窗，可切换历史任务、逐步查看截图、自动播放（1.3 秒/帧）；面板新增「先预览再执行」勾选，执行动作前先显示全屏光圈 1.2 秒再执行。
+
+接口补充：`POST /api/stt/stream`（SSE `partial` / `final` / `error`）、`GET/POST /api/skydive/runs`、`GET /api/skydive/runs/<id>`。
+
+补充更新（v0.5.0）：computer use 感知优化全部落地——按需截图三档模式（自动/视觉/文本感知）、活动窗口区域截图与坐标偏移、AX 主屏/窗口信息、OCR 缓存复用、AX 控件签名智能等待、输入后控件树校验、文本模式权限降级、感知统计、固定流程宏自动保存与回放；`/api/perception` 并发获取屏幕/OCR/控件树/DOM，`ax-mac.swift` 输出 `screen` 与 `window`。
+
+补充修复（v0.4.0）：Swift 小工具（语音识别 / OCR / 控件树）现在按源码内容哈希判断是否重新编译，不再因为旧的缓存二进制导致听不到“正在听”的中间识别结果；语音识别加入麦克风采样检测，麦克风静音时会明确提示；语音指令因缺少屏幕录制/辅助功能权限或模型配置被挡住时，会自动唤出主面板并弹出提示，悬浮图标转为红色阻塞状态；数据目录下的 `voice.log` 记录每次聆听的中间结果与最终识别文本，方便排查。
+
+## 十五、免责声明
+
+本工具赋予模型操作你电脑的真实能力（包括模拟鼠标键盘），请务必在开启审批的情况下使用，并在执行前确认命令和操作内容。因使用本工具导致的任何数据修改、误操作或损失，需自行承担。
+
+补充更新（v0.6.0，对齐 Freefall 的三件核心能力）：
+- **逐行流式执行**：模型每写出一行完整动作就立刻执行，不再等整段 JSON 生成完；内置增量 JSON 解析器同时兼容 NDJSON 与旧的 `{"actions":[...]}` 批处理格式，动作失败或终态会立刻掐断还没写完的生成。面板可用「逐行执行」开关切回批处理。
+- **变化帧感知**：模型规划期间挂一个帧监听（约 0.9 秒后抓一帧，只保留与上一帧不同的画面），下一步优先复用仍新鲜的变化帧，直接省掉一次整屏截图；统计里能看到「变化帧 / 复用帧」。
+- **Background 静默操作**：`ax-mac.swift` 新增 `--press / --focus / --set-value / --geometry`，新增 `ax_act` 工具；运行模式选「后台静默」时，单击优先走辅助功能 `AXPress`，真实鼠标指针一动不动，失败自动回退真实点击。
+- **规划 + 决策双模型**：新增决策模型（面板可选「关闭 / 同主模型 / 指定档案」），在模型宣布 `done` 前和连续三次重复同一动作时复核「是否真的完成」，不通过就带着提示继续，避免主模型自说自话。
+- **运行模式**：直接执行 / 后台静默 / 预演（只标注不点）/ 讲解（标注 + 语音讲解），预演与讲解零真实输入。
+- **内置即时命令**：复制、粘贴、剪切、撤销、全选、保存、回车、Esc、退格、关闭窗口、最小化、切换应用、上下标签页、新建标签/窗口、放大缩小、刷新、显示桌面等固定键位 0 模型 0 截图直出。
+- **私有模式**：只截前台应用窗口、拒绝回退整屏，并过滤密码类控件。
+- **自检（doctor）**：面板 🩺 自检一次性检查版本、屏幕录制/辅助功能权限实际可用性、辅助工具编译产物、数据目录可写、MCP 状态，并给出下一步建议；服务端 `/api/doctor` 可直接 curl。
+- **伴侣光标状态机**：悬浮图标补齐 idle / listening / processing / running / paused / blocked / done 七态，完成变绿色对勾，出错变红。
+- 之前已有的双击 Esc 急停、MCP Server（内置 `/mcp` + 外部 server 客户端）、本地 STT（`astra-stt`）保持不变。
+
+补充更新（v0.6.1）：修复「执行过程中工作台被拉到前台，点击落到自己身上」——新增前台守卫：每个真实输入动作前检查前台应用是不是 Astra 自己，是的话把最近一次操作的目标应用重新拉回前台（不知道是谁就把自己收回后台并恢复悬浮条/小图标）；任务执行期间系统激活（审批对话框、Dock 点击、再次打开应用）不再自动弹出主窗口；审批对话框关闭后自动把工作台收回后台；感知阶段一旦发现前台是工作台自己也会先收回再截图。统计里新增「前台守卫」次数。
+
+补充更新（v0.6.2）：底部「正在执行 · 第几步」悬浮控制条默认不再显示，面板新增「显示底部控制条」开关（需要时勾上）；急停仍用 Ctrl/⌘+Shift+Space 或连按两次 Esc，暂停用 Ctrl/⌘+Shift+P，悬浮小图标的状态动画照常显示运行进度。
+
+补充更新（v0.6.3）：执行期间默认只保留顶部监听小图标——底部控制条、屏幕上的动作点击标记都默认不显示（面板分别有「显示底部控制条」「显示动作标记」开关）；前台守卫改为只把工作台自己收回后台，不再把上一次操作的应用强行拉到前台，避免抢走用户当前焦点。
+
+补充更新（v0.7.0）：新增首次启动设置向导（参照 Freefall 的首启引导）。第一次打开应用时不再直接进入待命模式，而是显示主窗口走一遍向导：① 欢迎 → ② 选择模型（内置各模型档案，可在线填 Key 并「测试连接」；自动检测本机 Ollama 已拉取的模型，一键启用「Ollama 本机」离线档案）→ ③ 权限（辅助功能 / 屏幕录制 / 麦克风实时状态，可直接请求权限、打开设置、重启应用）→ ④ 语音（本机 Apple 识别、可现场试录；开关「启动后语音待命」「语音播报结果」）→ ⑤ 屏幕范围（整个屏幕 / 仅当前窗口私有模式，并说明截图发给哪个模型）→ ⑥ 安全地试一试（内置练习窗口演示点击流程，不碰真实屏幕；也可在自己的屏幕上发起一次「只观察」任务；可选「先预览再执行」「登录时自动打开」）→ 完成。向导完成后才进入「顶部小图标 + 语音聆听」待命模式；之后可在「模型与设置 → 首次设置向导」里重新运行。
+
+补充更新（v0.8.0）：语音识别新增可选第二引擎 Whisper（whisper.cpp）。首次向导「语音」页和 Skydive 面板的「语音引擎」下拉都可以在「Apple 本机识别」和「Whisper Small / Whisper Turbo」之间切换：Whisper 引擎依赖 whisper-cli（macOS 可点「安装 whisper 引擎」自动 `brew install whisper.cpp`，或在终端手动装），模型（Small 181 MB / Turbo 547 MB，ggml 量化）下载到用户数据目录 `models/whisper/`，选 Whisper 时若没下载会自动下载并显示进度；录音由内置 `astra-rec`（16kHz 单声道 WAV）完成，再交给 whisper-cli 识别，全程不出本机。Windows 仍使用系统自带语音识别。

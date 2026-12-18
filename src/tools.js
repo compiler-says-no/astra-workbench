@@ -1,0 +1,922 @@
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const screen = require('./screen');
+const docs = require('./docs');
+const browser = require('./browser');
+const mcp = require('./mcp');
+
+const MAX_OUTPUT = 24000;
+const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const BACKUP_INDEX = path.join(BACKUP_DIR, 'index.json');
+const MAX_BACKUPS = 200;
+
+function loadBackupIndex() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(BACKUP_INDEX, 'utf8'));
+    return Array.isArray(raw) ? raw : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveBackupIndex(list) {
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    fs.writeFileSync(BACKUP_INDEX, JSON.stringify(list.slice(-MAX_BACKUPS), null, 2), 'utf8');
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+/** 修改文件前先保存一份快照（不存在则记录 created），供 undo_file 撤销 */
+function snapshotBeforeChange(filePath) {
+  try {
+    const idx = loadBackupIndex();
+    const id = `b_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let entry;
+    if (fs.existsSync(filePath)) {
+      const st = fs.statSync(filePath);
+      if (st.isFile() && st.size <= 8 * 1024 * 1024) {
+        fs.mkdirSync(BACKUP_DIR, { recursive: true });
+        const blob = path.join(BACKUP_DIR, id + '.bak');
+        fs.copyFileSync(filePath, blob);
+        entry = { id, path: filePath, existed: true, blob: id + '.bak', ts: Date.now(), size: st.size };
+      } else {
+        entry = { id, path: filePath, existed: true, skipped: true, ts: Date.now() };
+      }
+    } else {
+      entry = { id, path: filePath, existed: false, ts: Date.now() };
+    }
+    idx.push(entry);
+    saveBackupIndex(idx);
+    return entry;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clip(text, max) {
+  const s = String(text ?? '');
+  const limit = max || MAX_OUTPUT;
+  if (s.length <= limit) return s;
+  return s.slice(0, limit) + `\n…（输出过长，已截断，共 ${s.length} 字符）`;
+}
+
+function resolvePath(workspace, p) {
+  const base = workspace || process.cwd();
+  if (!p || typeof p !== 'string') return base;
+  return path.isAbsolute(p) ? path.normalize(p) : path.resolve(base, p);
+}
+
+/* ------------------------------ 工具定义 ------------------------------ */
+
+const TOOLS = [
+  {
+    name: 'run_command',
+    description:
+      '在本机执行一条终端命令（macOS/Linux 使用 bash，Windows 使用 PowerShell），返回退出码、标准输出和标准错误。适合运行脚本、构建、测试、查看系统信息、安装依赖等。涉及删除、覆盖、发布等有副作用的命令要谨慎。命令默认超时 120 秒。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: '要执行的完整命令' },
+        cwd: {
+          type: 'string',
+          description: '可选，命令执行目录，相对路径基于工作目录；不传则使用工作目录',
+        },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'read_file',
+    description: '读取一个文本文件的内容，可选指定起始行号和读取行数。适合查看代码、配置、日志、文档。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '文件路径，绝对路径或相对工作目录的路径' },
+        offset: { type: 'integer', description: '可选，从第几行开始读（从 1 开始）' },
+        limit: { type: 'integer', description: '可选，最多读取多少行，默认 400 行' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'write_file',
+    description: '创建或覆盖写入一个文本文件（会自动创建上级目录）。适合新建文件或整体重写文件。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '文件路径' },
+        content: { type: 'string', description: '写入的完整文本内容' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'edit_file',
+    description: '对已有文件做精确文本替换：old_text 必须在文件中唯一出现一次，否则报错。适合小范围修改代码。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '文件路径' },
+        old_text: { type: 'string', description: '要被替换的原文（需与文件中内容完全一致，包括缩进和换行）' },
+        new_text: { type: 'string', description: '替换后的新文本' },
+      },
+      required: ['path', 'old_text', 'new_text'],
+    },
+  },
+  {
+    name: 'list_dir',
+    description: '列出目录下的文件和子目录，显示类型、大小。用于了解项目结构。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目录路径，不传则列出工作目录' },
+        recursive: { type: 'boolean', description: '可选，是否递归列出（默认 false，最多 3 层）' },
+      },
+    },
+  },
+  {
+    name: 'web_fetch',
+    description: '抓取一个网页或文档的文本内容（自动去掉 HTML 标签），返回纯文本，最多约 15000 字符。适合查资料、看文档、读新闻。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '以 http:// 或 https:// 开头的完整网址' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'web_search',
+    description: '用关键词在互联网上搜索，返回若干条标题、链接和摘要。需要最新信息或不知道去哪找资料时使用。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索关键词，可以用中文或英文' },
+        count: { type: 'integer', description: '可选，返回结果数量，默认 6，最多 10' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'screenshot',
+    description:
+      '截取当前整个屏幕并返回截图图片和图像尺寸（宽 x 高，像素）。需要看屏幕、操作桌面软件时第一步先调用它。之后 mouse_click 的 x、y 坐标就使用这张截图的像素坐标（左上角为 0,0）。可选传 x、y、width、height 只截取屏幕的一部分（用于放大查看某个区域，省流量）；区域截图的返回说明会写明图中坐标如何换算成整屏坐标。传 ocr=true 时会额外对截图做文字识别（OCR），适合不支持看图的模型。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'integer', description: '可选，区域左上角横坐标（截图像素）' },
+        y: { type: 'integer', description: '可选，区域左上角纵坐标（截图像素）' },
+        width: { type: 'integer', description: '可选，区域宽度（像素，最小 8）' },
+        height: { type: 'integer', description: '可选，区域高度（像素，最小 8）' },
+        ocr: { type: 'boolean', description: '可选，是否对截图做文字识别（OCR）并返回识别文字' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'mouse_click',
+    description:
+      '在屏幕坐标 (x, y) 处点击鼠标。x、y 使用最近一次 screenshot 返回的截图像素坐标。button 可选 left（默认）/ right / middle；count 为点击次数，1 单击、2 双击。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', description: '横坐标（截图像素）' },
+        y: { type: 'number', description: '纵坐标（截图像素）' },
+        button: { type: 'string', enum: ['left', 'right', 'middle'], description: '鼠标按键，默认 left' },
+        count: { type: 'integer', description: '点击次数：1 单击（默认），2 双击' },
+      },
+      required: ['x', 'y'],
+    },
+  },
+  {
+    name: 'ax_act',
+    description:
+      '静默操作：通过系统辅助功能 API 直接“按”到控件上，不移动真实鼠标指针，也不会抢走前台焦点（Background 后台模式用）。mode=press 按下坐标处的按钮/控件，mode=focus 聚焦坐标处的输入框，mode=set-value 直接写入当前聚焦输入框的文字。坐标使用最近一次 screenshot 的像素坐标。仅 macOS。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        mode: { type: 'string', enum: ['press', 'focus', 'set-value'], description: 'press / focus / set-value' },
+        x: { type: 'number', description: '横坐标（切图或整屏坐标）' },
+        y: { type: 'number', description: '纵坐标' },
+        text: { type: 'string', description: 'mode=set-value 时要写入的文字' },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'mouse_drag',
+    description:
+      '按住鼠标左键从 (from_x, from_y) 拖拽到 (to_x, to_y)，坐标使用最近一次 screenshot 的像素坐标。适用于拖动窗口、选中文字、拖拽文件或滑块。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        from_x: { type: 'number', description: '起点横坐标' },
+        from_y: { type: 'number', description: '起点纵坐标' },
+        to_x: { type: 'number', description: '终点横坐标' },
+        to_y: { type: 'number', description: '终点纵坐标' },
+      },
+      required: ['from_x', 'from_y', 'to_x', 'to_y'],
+    },
+  },
+  {
+    name: 'type_text',
+    description:
+      '向当前获得输入焦点的位置输入一段文字（通过剪贴板粘贴，支持中文、emoji 和换行）。使用前先用 mouse_click 点中输入框，或确认光标已在输入框内。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '要输入的文字' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'key_press',
+    description:
+      '按下键盘按键或组合键。例如 "Enter"、"Tab"、"Escape"、"Backspace"、"Delete"、"Up"、"Down"、"PageDown"、"F5"、"ctrl+c"、"ctrl+shift+t"、"cmd+space"（macOS）。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        keys: { type: 'string', description: '按键或组合键，如 Enter、ctrl+c、cmd+space' },
+      },
+      required: ['keys'],
+    },
+  },
+  {
+    name: 'scroll',
+    description: '滚动鼠标滚轮。direction 为 up / down / left / right，amount 为滚动格数（默认 3）。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滚动方向' },
+        amount: { type: 'integer', description: '滚动格数，默认 3' },
+      },
+      required: ['direction'],
+    },
+  },
+  {
+    name: 'wait',
+    description: '等待一段时间（毫秒），用于等界面加载、动画结束或应用响应。最长 10000 毫秒。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        ms: { type: 'integer', description: '等待毫秒数，默认 1000，最大 10000' },
+      },
+      required: ['ms'],
+    },
+  },
+  {
+    name: 'update_todos',
+    description:
+      '更新当前任务的待办清单（会显示在界面上），适合多步骤复杂任务：开始前列出计划，每完成一步或改变计划时调用。todos 是完整的最新清单，status 取 pending / in_progress / completed。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        todos: {
+          type: 'array',
+          description: '完整的最新任务清单',
+          items: {
+            type: 'object',
+            properties: {
+              content: { type: 'string', description: '步骤描述' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'completed'], description: '状态' },
+            },
+            required: ['content', 'status'],
+          },
+        },
+      },
+      required: ['todos'],
+    },
+  },
+  {
+    name: 'undo_file',
+    description: '撤销（还原）某个文件最近一次被 write_file / edit_file 修改前的内容。如果该文件当时是新建的，会把它删除。适合改坏了需要回滚。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '要还原的文件路径' },
+      },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'list_backups',
+    description: '列出可撤销的文件修改快照（最近的在前），可用于确认哪些文件可以 undo_file 还原。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '可选，只看某个文件' },
+        limit: { type: 'integer', description: '最多返回条数，默认 20' },
+      },
+    },
+  },
+  {
+    name: 'ocr_image',
+    description: '对一张本地图片做 OCR 文字识别并返回识别出的文字。可读取 screenshot 返回的截图文件，适合模型不看图或需要精确抄录屏幕上文字的场景。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: '图片文件路径（如最近一次 screenshot 返回的截图文件路径）' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'read_document',
+    description: '读取并解析办公文档：txt/md/csv/json 等文本、docx、xlsx（首个工作表按 TSV 输出）、pptx（各页文字）、pdf；macOS 还支持 doc/rtf/odt。返回提取出的文本内容。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: '文档路径' } },
+      required: ['path'],
+    },
+  },
+  {
+    name: 'create_document',
+    description: '把内容生成办公文档保存到指定路径：.docx（Word，支持 #/##/### 标题、- 列表、**加粗**）、.xlsx（Excel，内容按行、单元格用制表符或逗号分隔，首行可做表头）、.md/.html/.csv/.txt/.json，macOS 还支持 .pdf。写已有文件前会自动备份快照。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '保存路径，扩展名决定格式，如 report.docx、data.xlsx、notes.md' },
+        content: { type: 'string', description: '文档内容（docx 用 Markdown 风格文本；xlsx 用 TSV/CSV 文本）' },
+        format: { type: 'string', description: '可选，显式指定格式：docx/xlsx/pdf/md/html/csv/txt' },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    name: 'spawn_subagents',
+    description: '并行派出最多 4 个只读子 Agent 同时调研多个独立子问题（它们只能读文件、列目录、抓网页、搜索，不能改文件或操作电脑），各自返回结论。适合把复杂调研任务拆成多个并行子任务。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          description: '并行子任务列表（1-4 个）',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: '子任务标题' },
+              prompt: { type: 'string', description: '交给子 Agent 的完整问题说明' },
+            },
+            required: ['title', 'prompt'],
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
+    name: 'open_url',
+    description: '用系统默认浏览器打开一个网址（不需要浏览器自动化时使用；后续可以配合 screenshot 查看页面）。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '以 http:// 或 https:// 开头的网址' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'open_app',
+    description: '按应用名称直接打开本机应用（macOS 用 open -a，Windows 用开始菜单；支持中文别名如 文本编辑器/计算器/系统设置/终端/访达/备忘录）。比模拟点击 Spotlight 或开始菜单更快更可靠。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '应用名称或别名，例如「文本编辑器」「计算器」「Safari」「notepad」' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'delegate_agent',
+    description: '把编码/调研子任务委派给本机已安装并登录的命令行 Agent（claude=Claude Code、codex=Codex CLI、opencode=OpenCode、gemini=Gemini CLI，或用 ASTRA_AGENT_CUSTOM 配置的自定义命令），等待其输出结果。适合复杂代码修改、仓库分析等。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', description: 'agent 名称：claude / codex / opencode / gemini 或自定义名称' },
+        task: { type: 'string', description: '交给该 Agent 的完整任务描述（目标、约束、验收标准）' },
+        timeout_s: { type: 'integer', description: '可选，最长等待秒数，默认 180，最大 600' },
+      },
+      required: ['agent', 'task'],
+    },
+  },
+];
+
+function listTools() {
+  const extra = [];
+  for (const t of mcp.getToolDefs()) extra.push({ ...t, risky: true });
+  for (const t of browser.getToolDefs()) extra.push({ ...t, risky: Boolean(t.risky) });
+  return [...TOOLS, ...extra];
+}
+
+/* ------------------------------ 各工具实现 ------------------------------ */
+
+const MAX_BUF_BYTES = 1024 * 1024; // 1MB 收集上限
+
+function runCommand(command, cwd, timeoutMs) {
+  return new Promise((resolve) => {
+    const isWin = process.platform === 'win32';
+    const shell = isWin ? 'powershell.exe' : '/bin/bash';
+    const args = isWin ? ['-NoProfile', '-Command', command] : ['-c', command];
+    const workDir = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
+    let child;
+    try {
+      child = spawn(shell, args, {
+        cwd: workDir,
+        env: process.env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (err) {
+      resolve(`命令启动失败：${err.message}`);
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let timedOut = false;
+
+    const finish = (extra) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const parts = [`exit_code: ${extra}`];
+      if (stdout) parts.push(`[stdout]\n${stdout}`);
+      if (stderr) parts.push(`[stderr]\n${stderr}`);
+      if (!stdout && !stderr) parts.push('(无输出)');
+      resolve(clip(parts.join('\n')));
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (isWin) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F']);
+        else child.kill('SIGKILL');
+      } catch (_) {
+        /* ignore */
+      }
+      finish('超时(timeout)');
+    }, timeoutMs || 120000);
+
+    child.stdout.on('data', (d) => {
+      if (stdout.length < MAX_BUF_BYTES) stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => {
+      if (stderr.length < MAX_BUF_BYTES) stderr += d.toString('utf8');
+    });
+    child.on('error', (err) => {
+      stderr += `\n启动错误：${err.message}`;
+      finish('1');
+    });
+    child.on('close', (code) => {
+      if (timedOut) return;
+      finish(code === null ? 'null' : String(code));
+    });
+  });
+}
+
+function readFileTool(p, offset, limit) {
+  const stat = fs.statSync(p);
+  if (stat.isDirectory()) return `错误：${p} 是一个目录，请用 list_dir`;
+  if (stat.size > 5 * 1024 * 1024) return `错误：文件过大（${(stat.size / 1024 / 1024).toFixed(1)} MB），请用 run_command 配合 head/grep 等工具查看`;
+  const buf = fs.readFileSync(p);
+  if (buf.slice(0, 2048).includes(0)) {
+    return `错误：${path.basename(p)} 看起来是二进制文件，无法按文本读取`;
+  }
+  const text = buf.toString('utf8');
+  const lines = text.split(/\r?\n/);
+  const start = Math.max(0, (offset || 1) - 1);
+  const count = limit && limit > 0 ? limit : 400;
+  const sliced = lines.slice(start, start + count);
+  const numbered = sliced.map((l, i) => `${start + i + 1}\t${l}`).join('\n');
+  const header = `文件：${p}（共 ${lines.length} 行，显示第 ${start + 1}-${Math.min(start + count, lines.length)} 行）`;
+  return clip(`${header}\n${numbered}`, 30000);
+}
+
+function listDirTool(p, recursive) {
+  const rows = [];
+  const walk = (dir, depth) => {
+    if (rows.length >= 400) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      rows.push(`[无法读取] ${dir}: ${err.message}`);
+      return;
+    }
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    for (const e of entries) {
+      if (rows.length >= 400) return;
+      if (e.name === 'node_modules' || e.name === '.git' || e.name === '.DS_Store') {
+        rows.push(`${'  '.repeat(depth)}${e.isDirectory() ? 'd' : '-'} ${e.name}${e.isDirectory() ? '/' : ''}（已跳过）`);
+        continue;
+      }
+      const full = path.join(dir, e.name);
+      let size = '';
+      try {
+        const st = fs.statSync(full);
+        size = e.isDirectory() ? '' : `  ${st.size}B`;
+      } catch (_) {
+        /* ignore */
+      }
+      rows.push(`${'  '.repeat(depth)}${e.isDirectory() ? 'd' : '-'} ${e.name}${e.isDirectory() ? '/' : ''}${size}`);
+      if (e.isDirectory() && recursive && depth < 2) walk(full, depth + 1);
+    }
+  };
+  walk(p, 0);
+  return clip(rows.length ? rows.join('\n') : '(空目录)', 20000);
+}
+
+function decodeEntities(s) {
+  return s
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+}
+
+function htmlToText(html) {
+  return decodeEntities(
+    html
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(br|\/p|\/div|\/li|\/h[1-6]|\/tr)[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+  )
+    .replace(/[ \t\u00a0]+/g, ' ')
+    .replace(/\n\s*\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+async function webFetchTool(url) {
+  if (!/^https?:\/\//i.test(url || '')) return '错误：url 必须以 http:// 或 https:// 开头';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; AstraWorkbench/0.1)',
+        Accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*',
+      },
+    });
+    clearTimeout(timer);
+    const contentType = res.headers.get('content-type') || '';
+    const raw = await res.text();
+    let text;
+    if (/html|xml/i.test(contentType) || /^\s*<!doctype html/i.test(raw)) {
+      const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? decodeEntities(titleMatch[1]).trim() : '';
+      text = (title ? `标题：${title}\n\n` : '') + htmlToText(raw);
+    } else {
+      text = raw;
+    }
+    return clip(`HTTP ${res.status} ${url}\n\n${text}`, 15000);
+  } catch (err) {
+    clearTimeout(timer);
+    return `抓取失败：${err.name === 'AbortError' ? '超时' : err.message}`;
+  }
+}
+
+async function webSearchTool(query, count) {
+  const q = String(query || '').trim();
+  if (!q) return '错误：query 不能为空';
+  const want = Math.min(Math.max(Number(count) || 6, 1), 10);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      },
+    });
+    clearTimeout(timer);
+    const html = await res.text();
+    const results = [];
+    const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    const snippets = [];
+    const sre = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+    let sm;
+    while ((sm = sre.exec(html)) && snippets.length < 30) {
+      snippets.push(htmlToText(sm[1]).replace(/\s+/g, ' ').trim());
+    }
+    let idx = 0;
+    while ((m = re.exec(html)) && results.length < want) {
+      let link = m[1];
+      const uddg = link.match(/[?&]uddg=([^&]+)/);
+      if (uddg) link = decodeURIComponent(uddg[1]);
+      if (link.startsWith('//')) link = 'https:' + link;
+      const title = htmlToText(m[2]).replace(/\s+/g, ' ').trim();
+      const snippet = snippets[idx] || '';
+      results.push(`${results.length + 1}. ${title}\n   ${link}\n   ${snippet}`);
+      idx += 1;
+    }
+    if (!results.length) {
+      return `没有搜索到相关结果（HTTP ${res.status}）。如果网络受限，可以改用 web_fetch 直接抓取指定网址。`;
+    }
+    return clip(results.join('\n\n'), 12000);
+  } catch (err) {
+    clearTimeout(timer);
+    return `搜索失败：${err.name === 'AbortError' ? '超时' : err.message}。可尝试改用 web_fetch 直接抓取网址。`;
+  }
+}
+
+/* ------------------------------ 执行入口 ------------------------------ */
+
+async function executeTool(name, args, workspace) {
+  const a = args && typeof args === 'object' ? args : {};
+  try {
+    switch (name) {
+      case 'run_command': {
+        if (!a.command || typeof a.command !== 'string') return { error: '缺少 command 参数' };
+        const cwd = a.cwd ? resolvePath(workspace, a.cwd) : workspace || process.cwd();
+        const result = await runCommand(a.command, cwd);
+        return { result };
+      }
+      case 'read_file': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        const p = resolvePath(workspace, a.path);
+        return { result: readFileTool(p, a.offset, a.limit) };
+      }
+      case 'write_file': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        const p = resolvePath(workspace, a.path);
+        snapshotBeforeChange(p);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, String(a.content ?? ''), 'utf8');
+        const size = Buffer.byteLength(String(a.content ?? ''), 'utf8');
+        return { result: `已写入 ${p}（${size} 字节）` };
+      }
+      case 'edit_file': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        if (typeof a.old_text !== 'string' || a.old_text === '') return { error: 'old_text 不能为空' };
+        const p = resolvePath(workspace, a.path);
+        if (!fs.existsSync(p)) return { error: `文件不存在：${p}` };
+        const text = fs.readFileSync(p, 'utf8');
+        const first = text.indexOf(a.old_text);
+        if (first === -1) return { error: '未找到 old_text，请先用 read_file 查看文件最新内容' };
+        if (text.indexOf(a.old_text, first + a.old_text.length) !== -1) {
+          return { error: 'old_text 在文件中出现多次，请提供更长、更独特的上下文' };
+        }
+        snapshotBeforeChange(p);
+        const next = text.slice(0, first) + String(a.new_text ?? '') + text.slice(first + a.old_text.length);
+        fs.writeFileSync(p, next, 'utf8');
+        return { result: `已修改 ${p}（替换 1 处，可用 undo_file 撤销）` };
+      }
+      case 'list_dir': {
+        const p = resolvePath(workspace, a.path || '.');
+        return { result: `目录：${p}\n` + listDirTool(p, Boolean(a.recursive)) };
+      }
+      case 'web_fetch': {
+        return { result: await webFetchTool(a.url) };
+      }
+      case 'web_search': {
+        return { result: await webSearchTool(a.query, a.count) };
+      }
+      case 'screenshot': {
+        const region = a.width && a.height ? { x: a.x, y: a.y, width: a.width, height: a.height } : null;
+        const r = await screen.screenshot(region);
+        if (r.error) return { error: r.error };
+        let text = r.result;
+        if (a.ocr && r.file) {
+          const ocr = await screen.ocrImage(r.file);
+          text += ocr.error ? '\n\n[OCR] ' + ocr.error : '\n\n' + ocr.result;
+        }
+        const out = { result: text };
+        if (r.images && r.images.length) out.images = r.images;
+        return out;
+      }
+      case 'ocr_image': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        return await screen.ocrImage(resolvePath(workspace, a.path));
+      }
+      case 'read_document': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        return docs.readDocument(resolvePath(workspace, a.path));
+      }
+      case 'create_document': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        const p = resolvePath(workspace, a.path);
+        if (fs.existsSync(p)) snapshotBeforeChange(p);
+        return docs.createDocument(p, a.content, a.format);
+      }
+      case 'spawn_subagents': {
+        return { error: 'spawn_subagents 由工作台前端主循环调度执行，不支持直接调用' };
+      }
+      case 'mouse_click': {
+        const r = await screen.click(a.x, a.y, a.button, a.count);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'ax_act': {
+        const r = await screen.axAct({ mode: a.mode, x: a.x, y: a.y, text: a.text });
+        if (r.error) return { error: r.error };
+        return { result: `静默操作成功（${r.method}${r.role ? ' · ' + r.role : ''}${r.title ? ' · ' + r.title : ''}），未移动真实鼠标指针` };
+      }
+      case 'mouse_drag': {
+        const r = await screen.drag(a.from_x, a.from_y, a.to_x, a.to_y);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'type_text': {
+        const r = await screen.typeText(a.text);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'key_press': {
+        const r = await screen.keyPress(a.keys);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'scroll': {
+        const r = await screen.scroll(a.direction, a.amount);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'wait': {
+        const ms = Math.min(Math.max(Number(a.ms) || 1000, 50), 10000);
+        await new Promise((res) => setTimeout(res, ms));
+        return { result: `已等待 ${ms} 毫秒` };
+      }
+      case 'update_todos': {
+        const list = Array.isArray(a.todos) ? a.todos : [];
+        const norm = list
+          .filter((t) => t && typeof t === 'object')
+          .map((t) => ({
+            content: String(t.content || '').slice(0, 300),
+            status: ['pending', 'in_progress', 'completed'].includes(t.status) ? t.status : 'pending',
+          }))
+          .filter((t) => t.content);
+        const done = norm.filter((t) => t.status === 'completed').length;
+        return { result: `已更新任务清单：共 ${norm.length} 项，已完成 ${done} 项。`, todos: norm };
+      }
+      case 'list_backups': {
+        const idx = loadBackupIndex().slice().reverse();
+        const filter = a.path ? resolvePath(workspace, a.path) : null;
+        const limit = Math.min(Math.max(Number(a.limit) || 20, 1), 100);
+        const rows = idx
+          .filter((e) => !filter || e.path === filter)
+          .slice(0, limit)
+          .map((e) => {
+            const t = new Date(e.ts).toLocaleString('zh-CN');
+            const kind = !e.existed ? '新建文件（撤销将删除）' : e.skipped ? '文件过大未保存内容' : '修改前内容已备份';
+            return `${t}  ${e.path}  [${kind}]`;
+          });
+        return { result: rows.length ? rows.join('\n') : '暂无可撤销的文件快照。' };
+      }
+      case 'undo_file': {
+        if (!a.path) return { error: '缺少 path 参数' };
+        const p = resolvePath(workspace, a.path);
+        const idx = loadBackupIndex();
+        let pos = -1;
+        for (let i = idx.length - 1; i >= 0; i--) {
+          if (idx[i].path === p) {
+            pos = i;
+            break;
+          }
+        }
+        if (pos === -1) return { error: `没有找到 ${p} 的可撤销快照` };
+        const e = idx[pos];
+        if (e.skipped) return { error: `最近一次修改前的文件过大，未保存快照，无法自动撤销` };
+        if (e.existed) {
+          const blob = path.join(BACKUP_DIR, e.blob || '');
+          if (!fs.existsSync(blob)) return { error: '备份文件已丢失，无法撤销' };
+          fs.mkdirSync(path.dirname(p), { recursive: true });
+          fs.copyFileSync(blob, p);
+          try {
+            fs.unlinkSync(blob);
+          } catch (_) {
+            /* ignore */
+          }
+          idx.splice(pos, 1);
+          saveBackupIndex(idx);
+          return { result: `已还原 ${p} 到 ${new Date(e.ts).toLocaleString('zh-CN')} 修改前的内容` };
+        }
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+        idx.splice(pos, 1);
+        saveBackupIndex(idx);
+        return { result: `该文件在 ${new Date(e.ts).toLocaleString('zh-CN')} 之前不存在，已删除 ${p}` };
+      }
+      case 'open_app': {
+        return await screen.openApp(a.name || a.app || '');
+      }
+      case 'delegate_agent': {
+        const agent = String(a.agent || '').trim().toLowerCase();
+        const task = String(a.task || '').trim();
+        if (!task) return { error: '缺少 task 参数' };
+        if (task.length > 20000) return { error: 'task 过长（超过 20000 字）' };
+        const timeoutMs = Math.min(Math.max(Number(a.timeout_s) || 180, 10), 600) * 1000;
+        const presets = {
+          claude: ['claude', ['-p', task]],
+          codex: ['codex', ['exec', task]],
+          opencode: ['opencode', ['run', task]],
+          gemini: ['gemini', ['-p', task]],
+        };
+        let bin = '';
+        let argv = [];
+        if (presets[agent]) {
+          bin = presets[agent][0];
+          argv = presets[agent][1];
+        } else {
+          let custom = {};
+          try {
+            custom = JSON.parse(process.env.ASTRA_AGENT_CUSTOM || '{}');
+          } catch (_) {
+            custom = {};
+          }
+          const spec = custom[agent];
+          if (!spec) return { error: `未知 agent「${agent}」。支持：${Object.keys(presets).join(' / ')}；其他 Agent 可用环境变量 ASTRA_AGENT_CUSTOM 配置命令模板。` };
+          if (typeof spec === 'string') spec = spec.split(/\s+/);
+          if (Array.isArray(spec) && spec.length) {
+            bin = String(spec[0]);
+            argv = spec.slice(1).map((x) => String(x).replace(/\{task\}/g, task));
+            if (!spec.some((x) => String(x).includes('{task}'))) argv.push(task);
+          }
+        }
+        if (!bin) return { error: 'Agent 配置为空' };
+        return await new Promise((resolve) => {
+          let out = '';
+          let err = '';
+          let done = false;
+          let child;
+          try {
+            child = spawn(bin, argv, { cwd: fs.existsSync(workspace) ? workspace : process.cwd(), env: { ...process.env, ASTRA_TASK: task }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+          } catch (e) {
+            resolve({ error: `启动 ${agent} 失败：${e.message}` });
+            return;
+          }
+          const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+          const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} finish({ result: `[${agent}] 运行超过 ${Math.round(timeoutMs / 1000)} 秒已终止。以下为已有输出：\n${clip((out + '\n' + err).trim(), 12000)}` }); }, timeoutMs);
+          child.stdout.on('data', (d) => { if (out.length < 200000) out += d.toString('utf8'); });
+          child.stderr.on('data', (d) => { if (err.length < 60000) err += d.toString('utf8'); });
+          child.on('error', (e) => {
+            if (e && e.code === 'ENOENT') finish({ error: `本机没有找到 ${agent} 命令（${bin}）。请先安装并登录该 CLI，例如 Claude Code / Codex CLI / OpenCode。` });
+            else finish({ error: `运行 ${agent} 失败：${e.message}` });
+          });
+          child.on('close', (code) => {
+            const text = (out + (err ? '\n' + err : '')).trim();
+            if (code === 0) finish({ result: clip(text || `[${agent}] 已执行完成（没有输出）`, 24000) });
+            else finish({ error: `[${agent}] 退出码 ${code}：\n${clip(text || '没有输出', 12000)}` });
+          });
+        });
+      }
+      case 'open_url': {
+        if (!/^https?:\/\//i.test(a.url || '')) return { error: 'url 必须以 http:// 或 https:// 开头' };
+        const url = String(a.url);
+        const cmd = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]];
+        try {
+          spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore' }).unref();
+        } catch (err) {
+          return { error: '打开浏览器失败：' + err.message };
+        }
+        return { result: `已用默认浏览器打开 ${url}` };
+      }
+      default: {
+        if (browser.toolAvailable() && browser.isToolName(name)) {
+          return await browser.execute(name, a);
+        }
+        if (String(name || '').startsWith('mcp__')) {
+          return await mcp.callTool(name, a);
+        }
+        return { error: `未知工具：${name}` };
+      }
+    }
+  } catch (err) {
+    return { error: err.message || String(err) };
+  }
+}
+
+module.exports = { TOOLS, listTools, executeTool, resolvePath, loadBackupIndex };

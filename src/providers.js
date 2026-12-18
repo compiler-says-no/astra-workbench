@@ -1,0 +1,704 @@
+'use strict';
+
+/**
+ * 多模型适配层：把统一的对话/工具格式翻译成各家的 API 格式。
+ * 支持三类：
+ *  - openai      : OpenAI 兼容接口（DeepSeek / 通义千问 / Kimi / 智谱 GLM / OpenAI 等）
+ *  - anthropic   : Anthropic Claude Messages API
+ *  - gemini      : Google Gemini generateContent API
+ * 同时支持非流式（chat）与流式（chatStream，SSE）两种调用。
+ *
+ * 统一消息格式：
+ *   { role: 'user', content: string }
+ *   { role: 'assistant', content: string, toolCalls: [{ id, name, arguments: object }] }
+ *   { role: 'tool', toolCallId, name, content: string, images?: [{ mime, data(base64) }] }
+ */
+
+let seq = 0;
+function genId(prefix) {
+  seq += 1;
+  return `${prefix || 'call'}_${Date.now().toString(36)}_${seq}`;
+}
+
+function normalizeBase(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+function allowImages(provider) {
+  return !provider || (provider.vision !== false && provider.vision !== 'false');
+}
+
+function safeParseJson(input) {
+  if (input && typeof input === 'object') return input;
+  if (typeof input !== 'string' || !input.trim()) return {};
+  try {
+    return JSON.parse(input);
+  } catch (_) {
+    return { raw: input };
+  }
+}
+
+function extractErrorMessage(raw, status) {
+  try {
+    const data = JSON.parse(raw);
+    return (
+      (data && data.error && (data.error.message || data.error.msg || data.error.type)) ||
+      (data && data.message) ||
+      raw.slice(0, 400) ||
+      `HTTP ${status}`
+    );
+  } catch (_) {
+    return raw ? raw.slice(0, 400) : `HTTP ${status}`;
+  }
+}
+
+async function requestJson(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 180000);
+  let res;
+  try {
+    res = await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err && err.name === 'AbortError') {
+      throw new Error('请求超时，请检查网络或换一个更快的模型');
+    }
+    throw new Error(`网络请求失败：${err.message}`);
+  }
+  clearTimeout(timer);
+  const raw = await res.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    data = null;
+  }
+  if (!res.ok) throw new Error(extractErrorMessage(raw, res.status));
+  if (!data) throw new Error('模型返回了无法解析的内容');
+  return data;
+}
+
+/**
+ * 发起流式请求，逐行解析 SSE。
+ * 返回值：{ streamed: true } 或 { json: <非流式 JSON 回退> }
+ */
+async function streamRequest(url, options, timeoutMs, onLine, signal) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs || 300000);
+  const onAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    let res;
+    try {
+      res = await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (timedOut) throw new Error('请求超时，请检查网络或换一个更快的模型');
+      if (err && err.name === 'AbortError') throw new Error('请求已取消');
+      throw new Error(`网络请求失败：${err.message}`);
+    }
+    if (!res.ok) {
+      const raw = await res.text();
+      throw new Error(extractErrorMessage(raw, res.status));
+    }
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.includes('text/event-stream')) {
+      // 某些兼容接口忽略 stream 参数，直接返回完整 JSON
+      const raw = await res.text();
+      let data = null;
+      try {
+        data = raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        data = null;
+      }
+      if (!data) throw new Error('模型返回了无法解析的内容');
+      return { json: data };
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          let line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (line.endsWith('\r')) line = line.slice(0, -1);
+          if (line) onLine(line);
+        }
+      }
+      if (buf.trim()) onLine(buf.trim());
+    } catch (err) {
+      if (timedOut) throw new Error('请求超时，请检查网络或换一个更快的模型');
+      if (err && err.name === 'AbortError') throw new Error('请求已取消');
+      throw err;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    return { streamed: true };
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/* ------------------------------ OpenAI 兼容 ------------------------------ */
+
+function toOpenAIMessages(system, messages, withImages) {
+  const out = [];
+  if (system) out.push({ role: 'system', content: system });
+  const list = messages || [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (m.role === 'user') {
+      if (withImages && Array.isArray(m.images) && m.images.length) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: String(m.content ?? '') },
+            ...m.images.map((img) => ({ type: 'image_url', image_url: { url: `data:${img.mime};base64,${img.data}` } })),
+          ],
+        });
+      } else {
+        out.push({ role: 'user', content: String(m.content ?? '') });
+      }
+    } else if (m.role === 'assistant') {
+      const msg = { role: 'assistant', content: m.content || null };
+      if (Array.isArray(m.toolCalls) && m.toolCalls.length) {
+        msg.tool_calls = m.toolCalls.map((tc) => ({
+          id: tc.id || genId('call'),
+          type: 'function',
+          function: { name: tc.name, arguments: JSON.stringify(tc.arguments || {}) },
+        }));
+      }
+      out.push(msg);
+    } else if (m.role === 'tool') {
+      // 连续的工具结果先全部输出，再统一追加一条带图片的 user 消息
+      const imgs = [];
+      while (i < list.length && list[i].role === 'tool') {
+        const t = list[i];
+        out.push({
+          role: 'tool',
+          tool_call_id: t.toolCallId,
+          content: typeof t.content === 'string' ? t.content : JSON.stringify(t.content),
+        });
+        if (withImages && Array.isArray(t.images) && t.images.length) {
+          for (const img of t.images) imgs.push(img);
+        }
+        i += 1;
+      }
+      i -= 1;
+      if (imgs.length) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: '（以上工具返回了截图，请查看图片。）' },
+            ...imgs.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mime};base64,${img.data}` },
+            })),
+          ],
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function openAIToolDefs(tools) {
+  return tools.map((t) => ({
+    type: 'function',
+    function: { name: t.name, description: t.description, parameters: t.parameters },
+  }));
+}
+
+function openAICommonBody(provider, base, messages, tools, stream) {
+  const body = {
+    model: provider.model,
+    messages,
+    stream: Boolean(stream),
+  };
+  if (tools && tools.length) {
+    body.tools = openAIToolDefs(tools);
+    body.tool_choice = 'auto';
+  }
+  if (provider.maxTokens) body.max_tokens = Number(provider.maxTokens);
+  if (provider.temperature !== undefined && provider.temperature !== null && provider.temperature !== '') {
+    body.temperature = Number(provider.temperature);
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  return { url: `${base}/chat/completions`, headers, body };
+}
+
+async function chatOpenAI(provider, system, messages, tools) {
+  const base = normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  const req = openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, false);
+  const data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
+  const choice = data.choices && data.choices[0];
+  const msg = (choice && choice.message) || {};
+  const toolCalls = (msg.tool_calls || []).map((tc) => ({
+    id: tc.id || genId('call'),
+    name: tc.function ? tc.function.name : tc.name,
+    arguments: safeParseJson(tc.function ? tc.function.arguments : tc.arguments),
+  }));
+  return {
+    text: typeof msg.content === 'string' ? msg.content : '',
+    toolCalls,
+    usage: data.usage || null,
+    stopReason: choice ? choice.finish_reason : null,
+  };
+}
+
+async function streamOpenAI(provider, system, messages, tools, onDelta, signal) {
+  const base = normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  const req = openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, true);
+  let text = '';
+  const acc = {};
+  let stopReason = null;
+  let usage = null;
+
+  const handleChunk = (data) => {
+    if (data && data.usage) usage = data.usage;
+    if (data && data.error) {
+      const e = data.error;
+      throw new Error(e.message || e.msg || '模型返回错误');
+    }
+    const choice = data && data.choices && data.choices[0];
+    if (!choice) return;
+    const delta = choice.delta || {};
+    if (typeof delta.content === 'string' && delta.content) {
+      text += delta.content;
+      if (onDelta) onDelta(delta.content);
+    }
+    if (Array.isArray(delta.tool_calls)) {
+      for (const tc of delta.tool_calls) {
+        const i = tc.index != null ? tc.index : 0;
+        if (!acc[i]) acc[i] = { id: tc.id || genId('call'), name: '', arguments: '' };
+        if (tc.id) acc[i].id = tc.id;
+        if (tc.function && tc.function.name) acc[i].name += tc.function.name;
+        if (tc.function && tc.function.arguments) acc[i].arguments += tc.function.arguments;
+      }
+    }
+    if (choice.finish_reason) stopReason = choice.finish_reason;
+  };
+
+  const res = await streamRequest(
+    req.url,
+    { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
+    300000,
+    (line) => {
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let data;
+      try {
+        data = JSON.parse(payload);
+      } catch (_) {
+        return;
+      }
+      handleChunk(data);
+    },
+    signal
+  );
+
+  if (res.json) {
+    const choice = res.json.choices && res.json.choices[0];
+    const msg = (choice && choice.message) || {};
+    const t = typeof msg.content === 'string' ? msg.content : '';
+    if (t) {
+      text = t;
+      if (onDelta) onDelta(t);
+    }
+    return {
+      text,
+      toolCalls: (msg.tool_calls || []).map((tc) => ({
+        id: tc.id || genId('call'),
+        name: tc.function ? tc.function.name : tc.name,
+        arguments: safeParseJson(tc.function ? tc.function.arguments : tc.arguments),
+      })),
+      stopReason: choice ? choice.finish_reason : null,
+    };
+  }
+
+  const toolCalls = Object.keys(acc)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((k) => ({ id: acc[k].id, name: acc[k].name, arguments: safeParseJson(acc[k].arguments) }))
+    .filter((t) => t.name);
+  return { text, toolCalls, stopReason, usage };
+}
+
+/* ------------------------------ Anthropic ------------------------------ */
+
+function toAnthropicMessages(messages, withImages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (m.role === 'user') {
+      const blocks = [{ type: 'text', text: String(m.content ?? '') }];
+      if (withImages && Array.isArray(m.images) && m.images.length) {
+        for (const img of m.images) {
+          blocks.push({ type: 'image', source: { type: 'base64', media_type: img.mime, data: img.data } });
+        }
+      }
+      const last = out[out.length - 1];
+      if (last && last.role === 'user') {
+        last.content.push(...blocks);
+      } else {
+        out.push({ role: 'user', content: blocks });
+      }
+    } else if (m.role === 'assistant') {
+      const blocks = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const tc of m.toolCalls || []) {
+        blocks.push({ type: 'tool_use', id: tc.id || genId('toolu'), name: tc.name, input: tc.arguments || {} });
+      }
+      out.push({ role: 'assistant', content: blocks.length ? blocks : [{ type: 'text', text: '' }] });
+    } else if (m.role === 'tool') {
+      const text = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+      let content;
+      if (withImages && Array.isArray(m.images) && m.images.length) {
+        content = [
+          { type: 'text', text: text || '（截图）' },
+          ...m.images.map((img) => ({
+            type: 'image',
+            source: { type: 'base64', media_type: img.mime, data: img.data },
+          })),
+        ];
+      } else {
+        content = text;
+      }
+      const block = { type: 'tool_result', tool_use_id: m.toolCallId, content };
+      const last = out[out.length - 1];
+      if (last && last.role === 'user' && last.content.every((b) => b.type === 'tool_result')) {
+        last.content.push(block);
+      } else {
+        out.push({ role: 'user', content: [block] });
+      }
+    }
+  }
+  return out;
+}
+
+function anthropicCommonBody(provider, base, system, messages, tools, stream) {
+  const body = {
+    model: provider.model,
+    max_tokens: Number(provider.maxTokens || 8192),
+    messages,
+    stream: Boolean(stream),
+  };
+  if (system) body.system = system;
+  if (tools && tools.length) {
+    body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
+  }
+  if (provider.temperature !== undefined && provider.temperature !== null && provider.temperature !== '') {
+    body.temperature = Number(provider.temperature);
+  }
+  const headers = { 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01' };
+  if (provider.apiKey) headers['x-api-key'] = provider.apiKey;
+  return { url: `${base}/messages`, headers, body };
+}
+
+function parseAnthropicBlocks(blocks) {
+  let text = '';
+  const toolCalls = [];
+  for (const b of blocks || []) {
+    if (b.type === 'text') text += b.text || '';
+    else if (b.type === 'tool_use') {
+      toolCalls.push({ id: b.id || genId('toolu'), name: b.name, arguments: b.input || {} });
+    }
+  }
+  return { text, toolCalls };
+}
+
+async function chatAnthropic(provider, system, messages, tools) {
+  const base = normalizeBase(provider.baseUrl || 'https://api.anthropic.com/v1');
+  const req = anthropicCommonBody(provider, base, system, toAnthropicMessages(messages, allowImages(provider)), tools, false);
+  const data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
+  const parsed = parseAnthropicBlocks(data.content);
+  return { text: parsed.text, toolCalls: parsed.toolCalls, usage: data.usage || null, stopReason: data.stop_reason || null };
+}
+
+async function streamAnthropic(provider, system, messages, tools, onDelta, signal) {
+  const base = normalizeBase(provider.baseUrl || 'https://api.anthropic.com/v1');
+  const req = anthropicCommonBody(provider, base, system, toAnthropicMessages(messages, allowImages(provider)), tools, true);
+  let text = '';
+  const blocks = {};
+  let stopReason = null;
+  let usage = null;
+
+  const handleEvent = (ev) => {
+    if (!ev || !ev.type) return;
+    if (ev.type === 'error') {
+      throw new Error((ev.error && ev.error.message) || '模型返回错误');
+    }
+    if (ev.type === 'message_start' && ev.message && ev.message.usage) {
+      usage = { ...(usage || {}), ...ev.message.usage };
+    }
+    if (ev.type === 'content_block_start') {
+      const cb = ev.content_block || {};
+      if (cb.type === 'tool_use') {
+        blocks[ev.index] = { id: cb.id || genId('toolu'), name: cb.name, json: '' };
+      }
+    } else if (ev.type === 'content_block_delta') {
+      const d = ev.delta || {};
+      if (d.type === 'text_delta' && d.text) {
+        text += d.text;
+        if (onDelta) onDelta(d.text);
+      } else if (d.type === 'input_json_delta') {
+        const b = blocks[ev.index];
+        if (b) b.json += d.partial_json || '';
+      }
+    } else if (ev.type === 'message_delta') {
+      if (ev.delta && ev.delta.stop_reason) stopReason = ev.delta.stop_reason;
+      if (ev.usage) usage = { ...(usage || {}), ...ev.usage };
+    }
+  };
+
+  const res = await streamRequest(
+    req.url,
+    { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
+    300000,
+    (line) => {
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let ev;
+      try {
+        ev = JSON.parse(payload);
+      } catch (_) {
+        return;
+      }
+      handleEvent(ev);
+    },
+    signal
+  );
+
+  if (res.json) {
+    const parsed = parseAnthropicBlocks(res.json.content);
+    if (parsed.text) {
+      text = parsed.text;
+      if (onDelta) onDelta(parsed.text);
+    }
+    return { text, toolCalls: parsed.toolCalls, stopReason: res.json.stop_reason || null, usage: res.json.usage || null };
+  }
+
+  const toolCalls = Object.keys(blocks)
+    .sort((a, b) => Number(a) - Number(b))
+    .map((k) => ({ id: blocks[k].id, name: blocks[k].name, arguments: safeParseJson(blocks[k].json) }))
+    .filter((t) => t.name);
+  return { text, toolCalls, stopReason, usage };
+}
+
+/* ------------------------------ Gemini ------------------------------ */
+
+function cleanGeminiSchema(schema) {
+  if (Array.isArray(schema)) return schema.map(cleanGeminiSchema);
+  if (schema && typeof schema === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(schema)) {
+      if (k === '$schema' || k === 'additionalProperties' || k === 'default' || k === 'title') continue;
+      out[k] = cleanGeminiSchema(v);
+    }
+    return out;
+  }
+  return schema;
+}
+
+function toGeminiContents(messages, withImages) {
+  const out = [];
+  for (const m of messages || []) {
+    if (m.role === 'user') {
+      const parts = [{ text: String(m.content ?? '') }];
+      if (withImages && Array.isArray(m.images) && m.images.length) {
+        for (const img of m.images) parts.push({ inlineData: { mimeType: img.mime, data: img.data } });
+      }
+      const last = out[out.length - 1];
+      if (last && last.role === 'user' && last.parts.every((p) => typeof p.text === 'string' || p.inlineData)) {
+        last.parts.push(...parts);
+      } else {
+        out.push({ role: 'user', parts });
+      }
+    } else if (m.role === 'assistant') {
+      const parts = [];
+      if (m.content) parts.push({ text: m.content });
+      for (const tc of m.toolCalls || []) {
+        parts.push({ functionCall: { name: tc.name, args: tc.arguments || {} } });
+      }
+      out.push({ role: 'model', parts: parts.length ? parts : [{ text: '' }] });
+    } else if (m.role === 'tool') {
+      const content = typeof m.content === 'string' ? m.content : JSON.stringify(m.content);
+      const fnPart = { functionResponse: { name: m.name, response: { result: content } } };
+      const imgParts =
+        withImages && Array.isArray(m.images) && m.images.length
+          ? m.images.map((img) => ({ inlineData: { mimeType: img.mime, data: img.data } }))
+          : [];
+      const last = out[out.length - 1];
+      if (last && last.role === 'user' && last.parts.every((p) => p.functionResponse)) {
+        last.parts.push(fnPart, ...imgParts);
+      } else {
+        out.push({ role: 'user', parts: [fnPart, ...imgParts] });
+      }
+    }
+  }
+  return out;
+}
+
+function geminiCommonBody(provider, system, messages, tools) {
+  const body = {
+    contents: messages,
+    generationConfig: { maxOutputTokens: Number(provider.maxTokens || 8192) },
+  };
+  if (system) body.systemInstruction = { parts: [{ text: system }] };
+  if (tools && tools.length) {
+    body.tools = [
+      {
+        functionDeclarations: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          parameters: cleanGeminiSchema(t.parameters),
+        })),
+      },
+    ];
+  }
+  if (provider.temperature !== undefined && provider.temperature !== null && provider.temperature !== '') {
+    body.generationConfig.temperature = Number(provider.temperature);
+  }
+  const headers = { 'Content-Type': 'application/json' };
+  if (provider.apiKey) headers['x-goog-api-key'] = provider.apiKey;
+  return { headers, body };
+}
+
+function parseGeminiParts(parts, state) {
+  let text = '';
+  const toolCalls = [];
+  for (const p of parts || []) {
+    if (p.thought) continue;
+    if (typeof p.text === 'string') text += p.text;
+    if (p.functionCall) {
+      toolCalls.push({ id: genId('gem'), name: p.functionCall.name, arguments: p.functionCall.args || {} });
+    }
+  }
+  void state;
+  return { text, toolCalls };
+}
+
+async function chatGemini(provider, system, messages, tools) {
+  const base = normalizeBase(provider.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
+  const model = String(provider.model || '').replace(/^models\//, '');
+  const common = geminiCommonBody(provider, system, toGeminiContents(messages, allowImages(provider)), tools);
+  const data = await requestJson(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: common.headers,
+    body: JSON.stringify(common.body),
+  });
+  const candidate = data.candidates && data.candidates[0];
+  const parsed = parseGeminiParts((candidate && candidate.content && candidate.content.parts) || []);
+  return {
+    text: parsed.text,
+    toolCalls: parsed.toolCalls,
+    usage: data.usageMetadata || null,
+    stopReason: candidate ? candidate.finishReason : null,
+  };
+}
+
+async function streamGemini(provider, system, messages, tools, onDelta, signal) {
+  const base = normalizeBase(provider.baseUrl || 'https://generativelanguage.googleapis.com/v1beta');
+  const model = String(provider.model || '').replace(/^models\//, '');
+  const common = geminiCommonBody(provider, system, toGeminiContents(messages, allowImages(provider)), tools);
+  let text = '';
+  const toolCalls = [];
+  let stopReason = null;
+  let usage = null;
+
+  const handleChunk = (data) => {
+    if (data && data.error) throw new Error(data.error.message || '模型返回错误');
+    if (data && data.usageMetadata) usage = data.usageMetadata;
+    const candidate = data && data.candidates && data.candidates[0];
+    if (!candidate) return;
+    const parts = (candidate.content && candidate.content.parts) || [];
+    for (const p of parts) {
+      if (p.thought) continue;
+      if (typeof p.text === 'string' && p.text) {
+        text += p.text;
+        if (onDelta) onDelta(p.text);
+      }
+      if (p.functionCall) {
+        toolCalls.push({ id: genId('gem'), name: p.functionCall.name, arguments: p.functionCall.args || {} });
+      }
+    }
+    if (candidate.finishReason) stopReason = candidate.finishReason;
+  };
+
+  const res = await streamRequest(
+    `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+    { method: 'POST', headers: common.headers, body: JSON.stringify(common.body) },
+    300000,
+    (line) => {
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let data;
+      try {
+        data = JSON.parse(payload);
+      } catch (_) {
+        return;
+      }
+      handleChunk(data);
+    },
+    signal
+  );
+
+  if (res.json) {
+    const items = Array.isArray(res.json) ? res.json : [res.json];
+    for (const item of items) handleChunk(item);
+  }
+
+  return { text, toolCalls, stopReason, usage };
+}
+
+/* ------------------------------ 入口 ------------------------------ */
+
+function providerType(provider) {
+  return String((provider && provider.type) || 'openai').toLowerCase();
+}
+
+async function chat(provider, system, messages, tools) {
+  if (!provider || !provider.model) throw new Error('未配置模型名称');
+  const type = providerType(provider);
+  if (type === 'anthropic' || type === 'claude') return chatAnthropic(provider, system, messages, tools);
+  if (type === 'gemini' || type === 'google') return chatGemini(provider, system, messages, tools);
+  return chatOpenAI(provider, system, messages, tools);
+}
+
+async function chatStream(provider, system, messages, tools, onDelta, signal) {
+  if (!provider || !provider.model) throw new Error('未配置模型名称');
+  const type = providerType(provider);
+  if (type === 'anthropic' || type === 'claude') return streamAnthropic(provider, system, messages, tools, onDelta, signal);
+  if (type === 'gemini' || type === 'google') return streamGemini(provider, system, messages, tools, onDelta, signal);
+  return streamOpenAI(provider, system, messages, tools, onDelta, signal);
+}
+
+module.exports = {
+  chat,
+  chatStream,
+  // 导出内部转换函数便于测试
+  _internal: {
+    toOpenAIMessages,
+    toAnthropicMessages,
+    toGeminiContents,
+    cleanGeminiSchema,
+  },
+};

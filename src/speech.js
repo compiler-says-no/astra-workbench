@@ -1,0 +1,336 @@
+'use strict';
+
+/**
+ * 语音转文字（Skydive 二期）：macOS 使用系统 Speech framework 的本地小工具，零外部 API 配置。
+ * 首次调用时会把 src/stt-mac.swift 编译到 data/bin/astra-stt。
+ */
+
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const { spawn } = require('child_process');
+const screen = require('./screen');
+const voice = require('./voice');
+
+function pickResultLine(out) {
+  const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const j = JSON.parse(lines[i]);
+      if (j && (typeof j.text === 'string' || j.error)) return j;
+    } catch (_) {
+      /* ignore partial / noise */
+    }
+  }
+  return null;
+}
+
+function transcribeWindows(opts = {}) {
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  const timeoutSec = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const ps = `
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Speech
+  $culture = [System.Globalization.CultureInfo]::new('${locale}')
+  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
+  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+  $engine.SetInputToDefaultAudioDevice()
+  $result = $engine.Recognize([TimeSpan]::FromSeconds(${timeoutSec}))
+  if ($result -and $result.Text) {
+    $obj = @{ text = $result.Text; error = '' }
+  } else {
+    $obj = @{ text = ''; error = '没有听到说话声（Windows 本地语音识别为兜底方案，可在设置中换用系统听写）。' }
+  }
+} catch {
+  $obj = @{ text = ''; error = ('Windows 本地语音识别不可用：' + $_.Exception.Message) }
+}
+Write-Output ($obj | ConvertTo-Json -Compress)
+`;
+  return new Promise((resolve) => {
+    let out = '';
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    let child;
+    try {
+      child = spawn('powershell.exe', ['-NoProfile', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) {
+      return finish({ error: 'Windows 语音识别不可用：' + e.message });
+    }
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (timeoutSec + 20) * 1000);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.on('error', (e) => finish({ error: 'Windows 语音识别不可用：' + e.message }));
+    child.on('close', () => {
+      const lines = out.trim().split(/\r?\n/).filter(Boolean);
+      const last = lines.length ? lines[lines.length - 1] : '';
+      try {
+        const j = JSON.parse(last);
+        if (j.error) finish({ error: String(j.error) });
+        else finish({ text: String(j.text || '').trim() });
+      } catch (_) {
+        finish({ error: 'Windows 语音识别没有返回结果（可能缺少中文语音识别语言包）' });
+      }
+    });
+  });
+}
+
+
+function parseJsonLine(out) {
+  const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const j = JSON.parse(lines[i]);
+      if (j && typeof j === 'object' && ('error' in j || 'ok' in j || 'text' in j)) return j;
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+function cleanWhisperText(text) {
+  let t = String(text || '').replace(/\u0000/g, '').trim();
+  // 去掉 whisper 在静音时输出的 [BLANK_AUDIO] / (音乐) 之类标记
+  if (/^\[[^\]]*\]$/.test(t)) return '';
+  t = t.replace(/\[(BLANK_AUDIO|MUSIC|音乐|掌声|笑声|SILENCE)\]/gi, '').trim();
+  return t;
+}
+
+// Whisper 引擎（macOS）：astra-rec 录 16kHz 单声道 WAV → whisper-cli 识别
+async function transcribeWhisper(opts = {}) {
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  const modelId = voice.MODELS.some((m) => m.id === opts.whisperModel) ? opts.whisperModel : voice.getSettings().whisperModel;
+  if (process.platform !== 'darwin') {
+    return { error: 'Whisper 引擎目前仅支持 macOS；请在语音设置里切回「系统本机识别」。' };
+  }
+  const bin = voice.findWhisperBin();
+  if (!bin) {
+    return { error: '没有检测到 Whisper 引擎（whisper-cli）。请在终端执行 brew install whisper.cpp，或在语音设置里点「安装 whisper 引擎」。' };
+  }
+  const modelPath = voice.modelPath(modelId);
+  if (!modelPath || !voice.modelInstalled(modelId)) {
+    const m = voice.MODELS.find((x) => x.id === modelId);
+    return { error: 'Whisper 模型还没下载：请到「模型与设置 → 语音」或首次向导的语音页下载「' + (m ? m.name : modelId) + '」。' };
+  }
+  const rec = screen.compileSwiftOnce('stt-rec-mac.swift', 'astra-rec');
+  if (rec.error) return { error: '录音工具不可用：' + rec.error };
+
+  const wav = path.join(os.tmpdir(), `astra-whisper-${process.pid}-${Date.now()}.wav`);
+  const prefix = wav.replace(/\.wav$/i, '');
+  const txtFile = prefix + '.txt';
+  const cleanup = () => {
+    for (const f of [wav, txtFile, prefix + '.json']) {
+      try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {}
+    }
+  };
+
+  // 1) 录音（测试用：ASTRA_STT_TEST_WAV 指定现成 wav 时跳过麦克风录音）
+  const recResult = process.env.ASTRA_STT_TEST_WAV
+    ? await new Promise((resolve) => {
+        try {
+          fs.copyFileSync(process.env.ASTRA_STT_TEST_WAV, wav);
+          resolve({ ok: true });
+        } catch (e) {
+          resolve({ error: '测试音频读取失败：' + (e && e.message) });
+        }
+      })
+    : await new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    let child;
+    try {
+      child = spawn(rec.bin, [String(seconds), wav], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      return finish({ error: '无法启动录音：' + (e && e.message ? e.message : String(e)) });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      finish({ error: '录音超时，请重试。' });
+    }, (seconds + 20) * 1000);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.on('error', (e) => finish({ error: '无法启动录音：' + (e && e.message ? e.message : String(e)) }));
+    child.on('close', (code, signal) => {
+      const j = parseJsonLine(out);
+      if (j && j.error) return finish({ error: String(j.error) });
+      if (j && j.ok) return finish({ ok: true });
+      const sig = signal === 'SIGTRAP' || signal === 'SIGABRT' || code === 133 || code === 134 || out.includes('Trace/BPT trap') || err.includes('Trace/BPT trap');
+      const detail = String(err || out || (signal ? '进程被系统终止（' + signal + '）' : '没有输出')).trim().slice(0, 200);
+      finish({ error: '录音失败：' + detail + (sig ? '（可能是麦克风权限未授予，或录音工具异常退出）' : '') });
+    });
+  });
+  if (recResult.error) {
+    cleanup();
+    return { error: recResult.error };
+  }
+
+  // 2) whisper-cli 识别
+  const lang = locale.toLowerCase().startsWith('zh') ? 'zh' : locale.split('-')[0].toLowerCase();
+  const threads = Math.max(2, Math.min(os.cpus().length || 4, 8));
+  const args = ['-m', modelPath, '-f', wav, '-l', lang, '-nt', '-np', '-otxt', '-of', prefix, '-t', String(threads)];
+  if (lang === 'zh') args.push('--prompt', '以下是普通话的句子，请用简体中文和标点符号输出。');
+  const result = await new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    let child;
+    try {
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      return finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      finish({ error: 'Whisper 识别超时，请重试。' });
+    }, (seconds + 90) * 1000);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.on('error', (e) => finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) }));
+    child.on('close', (code) => {
+      let text = '';
+      try {
+        if (fs.existsSync(txtFile)) text = fs.readFileSync(txtFile, 'utf8');
+      } catch (_) {}
+      if (!text) text = out;
+      // -np 模式下 stdout 也可能直接是识别结果
+      text = cleanWhisperText(text);
+      if (text) return finish({ text });
+      if (code !== 0) return finish({ error: 'Whisper 识别失败：' + String(err || out || '退出码 ' + code).trim().slice(-200) });
+      finish({ text: '', error: '没有听到说话声，请靠近麦克风再试一次。' });
+    });
+  });
+  cleanup();
+  return result;
+}
+
+async function transcribe(opts = {}) {
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  if (opts.engine === 'whisper') return await transcribeWhisper({ seconds, locale, whisperModel: opts.whisperModel });
+
+  if (process.platform === 'win32') return await transcribeWindows({ seconds, locale });
+  if (process.platform !== 'darwin') {
+    return { error: '内置语音输入目前只支持 macOS 和 Windows；Linux 可以先在输入框打字。' };
+  }
+
+  const c = screen.compileSwiftOnce('stt-mac.swift', 'astra-stt');
+  if (c.error) return { error: '语音识别不可用：' + c.error };
+
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      resolve(r);
+    };
+    let child;
+    try {
+      child = spawn(c.bin, [String(seconds), locale], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      return finish({ error: '无法启动语音识别：' + (err && err.message ? err.message : String(err)) });
+    }
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch (_) {
+        /* ignore */
+      }
+      finish({ error: '语音识别超时，请重试。' });
+    }, (seconds + 40) * 1000);
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      finish({ error: '无法启动语音识别：' + (e && e.message ? e.message : String(e)) });
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const j = pickResultLine(out);
+      if (j) {
+        if (j.error) return finish({ error: String(j.error) });
+        return finish({ text: String(j.text || '').trim() });
+      }
+      finish({ error: '语音识别失败：' + String(err || out || '没有输出').trim().slice(0, 200) });
+    });
+  });
+}
+
+// P0：流式识别（macOS 逐行读取 partial；其他平台或非 macOS 退化为一次性识别）
+async function transcribeStream(opts = {}) {
+  const onPartial = typeof opts.onPartial === 'function' ? opts.onPartial : () => {};
+  if (opts.engine === 'whisper') {
+    const r = await transcribeWhisper(opts);
+    if (!r.error && r.text) {
+      try { onPartial(r.text); } catch (_) {}
+    }
+    return r;
+  }
+  if (process.platform !== 'darwin') {
+    const r = await transcribe(opts);
+    if (!r.error && r.text) onPartial(r.text);
+    return r;
+  }
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  const c = screen.compileSwiftOnce('stt-mac.swift', 'astra-stt');
+  if (c.error) return { error: '语音识别不可用：' + c.error };
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (done) return; done = true; resolve(r); };
+    let child;
+    try {
+      child = spawn(c.bin, [String(seconds), locale], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (err) {
+      return finish({ error: '无法启动语音识别：' + (err && err.message ? err.message : String(err)) });
+    }
+    let buf = '';
+    let err = '';
+    let lastPartial = '';
+    let finalEvent = null;
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      finish(lastPartial ? { text: lastPartial } : { error: '语音识别超时，请重试。' });
+    }, (seconds + 40) * 1000);
+    child.stdout.on('data', (d) => {
+      buf += d.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const j = JSON.parse(line);
+          if (typeof j.partial === 'string' && j.partial.trim() && j.partial.trim() !== lastPartial) {
+            lastPartial = j.partial.trim();
+            try { onPartial(lastPartial); } catch (_) {}
+          } else if (typeof j.text === 'string' || typeof j.error === 'string') {
+            // 终态行（{"text":...} / {"error":...}）也会被上面的按行循环消费掉，必须在这里保存，否则 close 时只剩空 buf，被误报“没有输出”
+            finalEvent = j;
+          }
+        } catch (_) {}
+      }
+    });
+    child.stderr.on('data', (d) => (err += d));
+    child.on('error', (e) => { clearTimeout(timer); finish({ error: '无法启动语音识别：' + (e && e.message ? e.message : String(e)) }); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const j = finalEvent || pickResultLine(buf);
+      if (j) {
+        if (j.error) return finish({ error: String(j.error) });
+        return finish({ text: String(j.text || lastPartial || '').trim() });
+      }
+      if (lastPartial) return finish({ text: lastPartial });
+      finish({ error: '语音识别失败：' + String(err || buf || '没有输出').trim().slice(0, 200) });
+    });
+  });
+}
+
+module.exports = { transcribe, transcribeStream, transcribeWhisper };
+// keep path require referenced for older node bundlers
+void path;

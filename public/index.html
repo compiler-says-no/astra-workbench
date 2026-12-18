@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Astra 工作台</title>
+  <link rel="icon" type="image/png" href="/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
+  <link rel="stylesheet" href="/style.css" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#0b0e17" />
+</head>
+<body>
+  <div id="app">
+    <!-- 侧栏 -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo"><img src="/icon-192.png" alt="Astra 工作台" /></div>
+        <div class="brand-text">
+          <div class="brand-name">Astra 工作台</div>
+          <div class="brand-sub">本地全能 Agent</div>
+        </div>
+      </div>
+      <button id="newChatBtn" class="new-chat-btn" title="新建对话"><span class="nc-plus">＋</span><span class="nc-txt">新建对话</span></button>
+      <input id="convSearch" class="conv-search" placeholder="搜索对话…" autocomplete="off" />
+      <div id="convList" class="conv-list"></div>
+      <div class="sidebar-foot">
+        <button id="settingsBtn" class="side-btn"><span class="side-ico">⚙</span><span class="side-txt">模型与设置</span></button>
+        <div class="side-note">数据仅保存在本机浏览器</div>
+      </div>
+    </aside>
+
+    <!-- 主区域 -->
+    <main class="main">
+      <header class="topbar">
+        <div class="conv-title-wrap">
+          <div id="convTitle" class="conv-title">新对话</div>
+        </div>
+        <div class="top-right">
+          <button id="workspaceBtn" class="chip" title="点击修改工作目录">📁 <span id="workspaceLabel">…</span></button>
+          <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
+          <label class="switch" title="开启后工具调用不再逐条询问，直接执行（谨慎使用）">
+            <input type="checkbox" id="autoApproveChk" />
+            <span class="switch-track"></span>
+            <span class="switch-label">自动批准</span>
+          </label>
+          <button id="skydiveBtn" class="skydive-icon-btn" aria-label="Skydive 模式" title="Skydive 模式：AI 实时看屏并快速操作你的电脑"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
+          <div class="model-select-wrap">
+            <select id="modelSelect" title="切换当前模型"></select>
+          </div>
+        </div>
+      </header>
+
+      <section id="chat" class="chat"></section>
+
+      <footer class="composer-wrap">
+        <div id="attachList" class="attach-list"></div>
+        <div class="composer">
+          <button id="attachBtn" class="attach-btn" title="添加图片或文本文件">📎</button>
+          <input id="fileInput" type="file" multiple hidden />
+          <textarea id="input" rows="1" placeholder="描述你的任务，例如：帮我看一下当前目录的项目结构，并写一个 README…（Enter 发送，Shift+Enter 换行，Esc 紧急停止）"></textarea>
+          <button id="sendBtn" class="send-btn">发送</button>
+        </div>
+        <div class="composer-foot">
+          <button id="continueBtn" class="btn hidden">▶ 继续上次任务</button>
+          <div class="composer-hint" id="composerHint">模型会调用本机工具完成任务；写文件、执行命令和操作屏幕前会先征求你的同意。</div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- 设置弹窗 -->
+  <div id="settingsModal" class="modal-mask hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h2>模型与设置</h2>
+        <button id="closeSettings" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <div class="modal-body">
+        <section class="sec">
+          <div class="sec-title">模型配置 <span class="sec-sub">API Key 只保存在你本机浏览器里</span></div>
+          <div id="profileTabs" class="profile-tabs"></div>
+          <div class="form-grid">
+            <label>显示名称
+              <input id="pfName" placeholder="例如：DeepSeek" />
+            </label>
+            <label>接口类型
+              <select id="pfType">
+                <option value="openai">OpenAI 兼容（DeepSeek / 通义 / Kimi / GLM…）</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="gemini">Google Gemini</option>
+              </select>
+            </label>
+            <label class="full">Base URL
+              <input id="pfBaseUrl" placeholder="https://api.deepseek.com/v1" />
+            </label>
+            <label class="full">API Key
+              <input id="pfApiKey" type="password" placeholder="sk-..." autocomplete="off" />
+            </label>
+            <label>模型名称
+              <input id="pfModel" placeholder="deepseek-chat" />
+            </label>
+            <label>最大输出 Tokens
+              <input id="pfMaxTokens" type="number" min="256" step="256" placeholder="8192" />
+            </label>
+            <label>输入价格（元 / 百万 tokens，可选，用于成本估算）
+              <input id="pfPriceIn" type="number" min="0" step="0.01" placeholder="例如 8" />
+            </label>
+            <label>输出价格（元 / 百万 tokens，可选，用于成本估算）
+              <input id="pfPriceOut" type="number" min="0" step="0.01" placeholder="例如 28" />
+            </label>
+            <label class="check full">
+              <input id="pfVision" type="checkbox" />
+              <span>该模型支持图片输入（截图会作为图片发给模型；纯文本模型请取消勾选，只保留文字说明）</span>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="saveProfile" class="btn primary">保存配置</button>
+            <button id="testProfile" class="btn">测试连接</button>
+            <button id="deleteProfile" class="btn danger-ghost">删除</button>
+            <span id="testResult" class="test-result"></span>
+          </div>
+          <div class="add-row">
+            <select id="presetSelect"></select>
+            <button id="addProfile" class="btn">＋ 按预设添加</button>
+          </div>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title">工作区与行为</div>
+          <label class="full">工作目录（Agent 执行命令、读写文件的默认目录）
+            <input id="setWorkspace" placeholder="例如 D:\\projects\\demo 或 /Users/xxx/work" />
+          </label>
+          <label class="full">系统提示词补充（可选）
+            <textarea id="setSystemExtra" rows="3" placeholder="例如：所有回答都用中文；写代码时优先用 TypeScript…"></textarea>
+          </label>
+          <div class="behavior-row">
+            <label>单次任务最大工具轮数
+              <input id="setMaxRounds" type="number" min="1" max="60" />
+            </label>
+            <label>上下文自动压缩阈值（字符数）
+              <input id="setCompressChars" type="number" min="8000" step="1000" />
+            </label>
+            <label>轻量任务模型（可选，简单问题自动路由到它省钱）
+              <select id="setLightProfile"></select>
+            </label>
+            <button id="saveSettings" class="btn primary">保存设置</button>
+          </div>
+          <div class="form-grid" style="margin-top: 12px">
+            <label class="full">命令黑名单（每行一条，命令里包含该片段就拒绝执行）
+              <textarea id="setCmdBlacklist" rows="2" placeholder="例如：rm -rf&#10;format"></textarea>
+            </label>
+            <label class="full">自动放行的命令前缀（每行一条，匹配的命令不再逐条询问；仅对 run_command 生效）
+              <textarea id="setCmdWhitelist" rows="2" placeholder="例如：git status&#10;npm test"></textarea>
+            </label>
+            <label class="full">项目记忆 AGENTS.md（保存在当前工作目录，每次对话自动作为长期记忆发给模型）
+              <textarea id="setMemory" rows="3" placeholder="例如：这个项目用 Node 18，不要引入第三方依赖；回答用中文…"></textarea>
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="saveMemory" class="btn">保存项目记忆</button>
+            <span id="memoryStatus" class="test-result"></span>
+          </div>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title">MCP 工具扩展 <span class="sec-sub">接入本地 MCP Server（stdio），保存后立即生效</span></div>
+          <label class="full">MCP 配置（JSON，格式：{"servers":{"名称":{"command":"命令","args":["参数"],"env":{}}}}）
+            <textarea id="setMcpConfig" rows="5" spellcheck="false" placeholder='{"servers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/path"]}}}'></textarea>
+          </label>
+          <div class="form-actions">
+            <button id="saveMcp" class="btn primary">保存并启动</button>
+            <button id="reloadMcp" class="btn">重新加载</button>
+            <span id="mcpStatus" class="test-result"></span>
+          </div>
+          <div class="form-actions">
+            <span id="browserStatus" class="test-result"></span>
+          </div>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title">操作日志与导出</div>
+          <div class="form-actions" style="margin-top: 0">
+            <button id="loadAudit" class="btn">查看最近操作日志</button>
+            <button id="exportMd" class="btn">导出当前对话 Markdown</button>
+            <button id="exportJson" class="btn">导出 JSON</button>
+          </div>
+          <pre id="auditLog" class="audit-pre hidden"></pre>
+        </section>
+
+        <section class="sec">
+          <div class="sec-title">首次设置向导 <span class="sec-sub">模型 · 权限 · 语音 · 屏幕范围，可随时重新走一遍</span></div>
+          <div class="form-actions" style="margin-top: 0">
+            <button id="runOnboardBtn" class="btn">重新运行首次设置向导</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="skydiveModal" class="modal-mask hidden">
+    <div class="sd-modal">
+      <div class="sd-head">
+        <div>
+          <div class="sd-title"><img src="/icon-192.png" alt="" class="sd-title-icon" /> Skydive 模式 <span class="sd-badge">四期 · 全功能</span></div>
+          <div class="sd-sub">流式语音与流式动作 · 本地快速通道 · 双重复核 · 高风险审批 · 用户接管 · 回放与预览</div>
+        </div>
+        <button id="sdClose" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <div class="sd-hint">
+        运行时 AI 会直接模拟鼠标键盘（不再逐条审批）。主窗口会自动最小化，默认不显示底部控制条（需要看进度可勾选「显示底部控制条」）；<b>全局急停：Ctrl/⌘ + Shift + Space</b>，<b>暂停/继续：Ctrl/⌘ + Shift + P</b>。请使用支持图片输入的视觉模型（如 gpt-6.3-astra、qwen3-vl:8b、llava 等；纯文本模型如 qwen3:8b 看不到屏幕）。语音输入首次使用会请求「麦克风」和「语音识别」权限。
+      </div>
+      <div id="sdPerm" class="sd-perm hidden">
+        <div class="sd-perm-title">⚠ macOS 需要以下系统权限才能运行 Skydive</div>
+        <div id="sdPermText" class="sd-perm-text"></div>
+        <div class="sd-perm-actions">
+          <button id="sdPermScreen" class="btn">打开「屏幕录制」设置</button>
+          <button id="sdPermAx" class="btn hidden">打开「辅助功能」设置</button>
+          <button id="sdPermGrant" class="btn primary hidden">请求屏幕录制权限</button>
+          <button id="sdPermRelaunch" class="btn">重启应用</button>
+          <button id="sdPermRecheck" class="btn">重新检测</button>
+        </div>
+        <div class="sd-perm-tip">在「系统设置 → 隐私与安全性」里勾选「Astra 工作台」后，必须<b>完全退出并重新打开应用</b>权限才会生效（macOS 系统限制）。若你是从终端用 <code>npx electron .</code> 运行的，请改为给「Electron」或「终端」授权。</div>
+      </div>
+      <div class="sd-opts">
+        <label class="sd-chk" title="把屏幕上的文字及坐标喂给模型，并支持按文字点击（需要截图；文本感知模式下自动跳过）"><input type="checkbox" id="sdOcrChk" checked /> OCR 文字定位</label>
+        <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
+        <label class="sd-chk" title="开始、完成或出错时用系统语音播报"><input type="checkbox" id="sdSpeakChk" checked /> 语音播报</label>
+        <label class="sd-chk sd-voice-row" title="语音识别引擎：Apple 本机识别（系统自带、零下载、中文）或 Whisper（whisper-cli + 本地模型，更准；仅 macOS）">语音引擎
+          <select id="sdVoiceEngine" class="sd-mode-select">
+            <option value="apple">Apple 本机识别</option>
+          </select>
+          <span id="sdVoiceStatus" class="sd-voice-status"></span>
+        </label>
+        <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
+        <label class="sd-chk" title="自动按需：先用控件树/DOM，文字信息不足、操作失败或模型请求查看时才截图；视觉模式每步截图；文本模式不截图">截图策略
+          <select id="sdShotMode" class="sd-mode-select">
+            <option value="auto" selected>自动按需（推荐）</option>
+            <option value="vision">视觉模式（每步截图）</option>
+            <option value="text">文本感知（不截图）</option>
+          </select>
+        </label>
+        <label class="sd-chk" title="直接执行 / 后台静默（用辅助功能点控件，真实鼠标指针不动）/ 预演（只标注不点）/ 讲解（只讲解并标注）">运行模式
+          <select id="sdRunMode" class="sd-mode-select">
+            <option value="act" selected>直接执行</option>
+            <option value="background">后台静默（不动指针）</option>
+            <option value="dry">预演（只看不点）</option>
+            <option value="guide">讲解（指给你看）</option>
+          </select>
+        </label>
+        <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
+        <label class="sd-chk" title="默认不显示底部「正在执行 · 第几步」控制条，执行时更干净；急停用 Ctrl/⌘+Shift+Space 或连按两次 Esc，暂停用 Ctrl/⌘+Shift+P"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
+        <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
+        <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
+        <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
+        <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
+        <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
+          <select id="sdDecider" class="sd-mode-select"></select>
+        </label>
+        <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
+        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图</span>
+      </div>
+      <div class="sd-form">
+        <textarea id="sdGoal" rows="2" placeholder="输入任务目标，例如：打开系统设置 → 显示器，把亮度调到 50%。支持随时通过控制条插话纠偏。"></textarea>
+        <div class="sd-row">
+          <label class="sd-step-label">最大步数 <input id="sdMaxSteps" type="number" min="1" max="100" value="30" /></label>
+          <div class="sd-meta">模型：<span id="sdModel">…</span></div>
+          <div class="sd-meta">叠加层：<span id="sdOverlay">…</span></div>
+          <button id="sdVoiceGoal" class="btn" title="点击后说出任务目标（约 8 秒内说完会自动停止）">🎤 语音输入目标</button>
+          <div class="sd-actions">
+            <button id="sdStart" class="btn primary">▶ 开始 Skydive</button>
+            <button id="sdPause" class="btn hidden">⏸ 暂停</button>
+            <button id="sdStop" class="btn danger hidden">⏹ 停止</button>
+          </div>
+        </div>
+      </div>
+      <div class="sd-grid">
+        <div class="sd-preview-box">
+          <div id="sdPreviewBadge" class="sd-live hidden"><span class="sd-live-dot"></span>LIVE</div>
+          <img id="sdPreview" class="sd-preview hidden" alt="当前屏幕预览" />
+          <div id="sdPreviewEmpty" class="sd-preview-empty">开始后这里会实时显示 AI 看到的屏幕</div>
+        </div>
+        <div class="sd-side">
+          <div id="sdAskBox" class="sd-ask hidden">
+            <div id="sdAskText" class="sd-ask-text"></div>
+            <div id="sdAskOptions" class="sd-ask-opts"></div>
+          </div>
+          <div id="sdStatus" class="sd-status">准备就绪</div>
+          <div id="sdStats" class="sd-meta sd-stats">统计：尚未运行（截图 0 次）</div>
+          <div class="sd-log-tools">
+            <button id="sdReplayBtn" class="btn sd-btn-mini" title="查看历史任务每一步的截图与动作回放">🎬 回放记录</button>
+            <button id="sdDoctor" class="btn sd-btn-mini" title="自检：权限、辅助工具、数据目录、MCP、版本">🩺 自检</button>
+          </div>
+          <div id="sdLog" class="sd-log"></div>
+        </div>
+      </div>
+      <div class="sd-say">
+        <input id="sdSayInput" type="text" placeholder="随时插话纠偏，例如：先别点了，改去打开浏览器…（运行中可用）" disabled />
+        <button id="sdVoiceSay" class="btn" title="语音插话（运行中可用）" disabled>🎤 语音插话</button>
+        <button id="sdSayBtn" class="btn" disabled>发送插话</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sdReplayModal" class="modal-mask hidden">
+    <div class="sd-modal sd-replay-modal">
+      <div class="sd-head">
+        <div>
+          <div class="sd-title">🎬 任务回放 <span class="sd-badge">每一步截图 · 动作 · 耗时</span></div>
+          <div class="sd-sub">选择一次历史运行，逐步回看 AI 当时看到的屏幕和执行的每个动作</div>
+        </div>
+        <button id="sdReplayClose" class="icon-btn" title="关闭">✕</button>
+      </div>
+      <div class="sd-replay-bar">
+        <select id="sdReplaySelect" class="sd-replay-select"></select>
+        <button id="sdReplayPrev" class="btn">⏮ 上一步</button>
+        <button id="sdReplayPlay" class="btn primary">▶ 播放</button>
+        <button id="sdReplayNext" class="btn">下一步 ⏭</button>
+        <span id="sdReplayPos" class="sd-meta">0 / 0</span>
+      </div>
+      <div class="sd-replay-stage">
+        <img id="sdReplayImg" class="sd-replay-img hidden" alt="历史步骤截图" />
+        <div id="sdReplayEmpty" class="sd-preview-empty">暂无回放记录，先运行一次 Skydive 任务吧</div>
+        <div id="sdReplayDesc" class="sd-replay-desc"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+  <script src="/skydive.js"></script>
+  <script src="/onboard.js"></script>
+</body>
+</html>

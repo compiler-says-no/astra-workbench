@@ -1,0 +1,3327 @@
+/* Astra 工作台 · Skydive 模式（一期 + 二期语音 + 三期感知 + 四期全面优化）
+ * 核心循环：屏幕截图 → 视觉模型单步/批处理 JSON 动作 → 立即执行 → 下一步
+ * 桌面端能力：全屏动作光圈叠加层、悬浮控制条、全局急停/暂停快捷键、主窗口自动避让、macOS 权限自检。
+ * 二期：系统语音识别输入指令/插话（主面板 + 悬浮条）、语音播报。
+ * 三期：每步把屏幕 OCR 文字坐标 + 前台应用控件树喂给模型，支持 click_text 按文字点击、支持一次输出多个动作批处理执行。
+ * 依赖 app.js 暴露的全局函数：postJson / activeProfile / workspace / toast / esc。
+ */
+(function () {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+  const SKYDIVE_SYSTEM_PROMPT = `你是 Astra 工作台的 Skydive 模式，一个实时电脑操作引擎：根据用户目标、当前主屏幕截图（以及可选的屏幕 OCR 文字坐标、前台应用控件树），决定接下来要执行的电脑操作，让任务一步步完成。
+
+【输出格式（必须严格）】
+只输出一个 JSON 对象，不要 markdown 代码块，不要输出 JSON 以外的任何文字，也不要一次输出两个 JSON 对象。可以是单动作，也可以是批处理：
+- 单个动作：{"action":"click","x":整数,"y":整数}
+- 批处理（接下来 2~5 个动作非常确定时使用，可大幅提速）：
+  {"actions":[{"action":"click","x":100,"y":200},{"action":"type","text":"你好"},{"action":"key","keys":"Enter"}],"say":"在搜索框里搜索"}
+可以额外加一个 "say":"给用户的一句很短的进度说明" 字段。
+
+【可用动作（字段名必须严格一致）】
+{"action":"click","x":整数,"y":整数}
+{"action":"double_click","x":整数,"y":整数}
+{"action":"right_click","x":整数,"y":整数}
+{"action":"click_text","text":"屏幕上清晰可见的文字"}  推荐：按 OCR 文字/控件树/浏览器 DOM 自动找到位置并点击其中心，最准确
+{"action":"open_app","name":"文本编辑器"}  直接打开本机应用（macOS 支持中文别名：文本编辑器/计算器/系统设置/终端/访达/备忘录/Safari 等；Windows 支持记事本/计算器等）。打开应用优先用这个，一步到位
+{"action":"drag","from_x":整数,"from_y":整数,"to_x":整数,"to_y":整数}
+{"action":"type","text":"要输入的文字"}
+{"action":"key","keys":"Enter"}  例如 Enter、Tab、Escape、Backspace、Delete、Up、Down、PageDown、F5、ctrl+c、cmd+space（macOS）、ctrl+shift+t
+{"action":"scroll","direction":"up|down|left|right","amount":整数}
+{"action":"wait","ms":整数}
+{"action":"say","say":"直接朗读给用户的一句话"}  仅用于口头回答/播报，执行后自动结束任务；回答提问优先用 done
+{"action":"ask","question":"需要用户确认或补充的问题","options":["选项1","选项2"]}  向用户提问（options 可省略）；系统会暂停并把问题朗读出来，等用户用语音或输入回答后，把回答放进下一步提示里继续执行
+{"action":"done","summary":"任务完成情况或无法完成的原因"}  执行后结束任务，summary 会被语音播报
+{"action":"see"}  请求查看当前屏幕截图：当本次提示里没有截图、只有控件树/DOM/OCR，而文字信息不足以判断界面时输出它；系统下一步会截图发给你（不会执行鼠标键盘操作）
+
+【操作规则（非常重要）】
+- 截图坐标：x、y 必须是当前截图的像素坐标（左上角为 0,0，右下角约为 宽-1, 高-1），不是归一化坐标。若提示说明截图是“活动窗口区域”，坐标就是窗口内局部坐标，系统会自动换算到整屏，直接按图中坐标写即可。
+- 如果提示里提供了【屏幕文字 OCR】【前台应用控件树】或【浏览器 DOM】，优先用 click_text 点击清晰可见的文字，或直接使用这些提示里给出的坐标中心 click；没有截图时不要凭空猜像素坐标。
+- 本次提示可能没有截图（系统按需截图以节省时间和流量）：如果能根据控件树/DOM/OCR 确定下一步，就直接输出动作；如果确实需要看图（例如画布、图片、颜色、位置不确定），输出 {"action":"see"} 请求截图。
+- 输入文字前必须先 click 让输入框获得焦点；输入后可用 Enter 或点击提交按钮。
+- 批处理只用于连续且确定的动作（例如 点击输入框 → 输入文字 → 按 Enter）；不确定、需要等待界面变化时只输出一个动作，需要时用 wait 等待加载。
+- 若上一步失败，换一种方式，不要重复同样的失败操作。
+- 先确认当前截图/OCR/控件树里真实存在你要点的目标和输入框；不要点击画面里不存在或凭印象猜测的位置（例如空白桌面上的「搜索框」）。如果没有输入焦点，type 输入的文字不会生效。
+- 注意当前操作系统：macOS 上没有 notepad / 记事本 / Windows 开始菜单；打开应用优先直接用 {"action":"open_app","name":"应用名"}（如「文本编辑器」「计算器」「系统设置」），失败再用 cmd+space 聚焦搜索；Windows 打开应用优先用 open_app（如 notepad），失败再用 Win 键开始菜单搜索。
+- 网页任务：如果提示里有【浏览器 DOM】块，说明前台是浏览器且已读到网页结构，优先按 DOM 给出的文字/坐标使用 click_text 或 click 其中心，不要凭像素盲猜；搜索/填写后注意用 Enter 或点击 DOM 里的提交按钮。
+- 高风险操作（发送消息、提交表单、删除、支付、购买、发布、覆盖保存、退出登录等）照常输出动作，工作台会自动弹出确认框让用户审批，不需要你反复询问。
+- 需要用户做选择或补充信息才能继续时，用 {"action":"ask","question":"...","options":["..."]}，不要自己猜测。
+- 如果「最近操作记录」提示连续重复、屏幕没有变化，绝不能继续重复同样的动作，必须换方法；确实做不到就输出 done 并在 summary 说明原因，不要空转到步数上限。
+- 如果用户只是向你提问或闲聊（例如「现在几点」「今天星期几」「你好」），不需要操作电脑：直接输出 {"action":"done","summary":"给用户的简短回答"}，提示里会给出当前本机时间，可直接采用；summary 会被语音播报。
+- 如果提示中没有截图、只有 OCR 文字/控件树/DOM（纯文本/按需模式），请仅依据这些文字和坐标决策，优先用 click_text 或提示里给出的坐标中心 click；信息不足时用 {"action":"see"} 请求截图。
+- 判断任务已经完成时输出 done（summary 写简短结果）；遇到登录、权限、验证码等无法继续的情况也输出 done 并在 summary 说明原因。`;
+
+  const LINE_MODE_PROMPT = `
+
+【逐行输出模式（当前开启，优先级高于上面的批处理写法）】
+不要使用 {"actions":[...]} 数组，也不要输出 markdown 代码块。每次只输出一个动作 JSON，一个动作占一行，按顺序换行写出；系统会在你写出第一个完整动作后立刻执行它，你不必等全部想完。
+可以额外输出一行 {"action":"say","say":"进度说明"}，但不要重复已经说过的内容。`;
+
+  const state = {
+    open: false,
+    running: false,
+    paused: false,
+    stopped: false,
+    token: 0,
+    goal: '',
+    step: 0,
+    maxSteps: 30,
+    profile: null,
+    history: [],
+    interjections: [],
+    controller: null,
+    lastDone: false,
+    perm: { platform: '', screen: 'granted', functionalScreen: null, screenError: '', accessibility: true },
+    lastOcr: [],
+    lastAx: null,
+    lastDom: [],
+    voiceBusy: false,
+    voiceNotice: '',
+    lastSig: '',
+    sameSigCount: 0,
+    lastShotFp: '',
+    lastFrameMeta: null,
+    lastFrameOcr: null,
+    captureOffset: { x: 0, y: 0 },
+    screenW: 0,
+    screenH: 0,
+    shotMode: 'auto',
+    needVisualNext: false,
+    firstShotDone: false,
+    stats: {},
+    macroActions: [],
+    macroInvalid: false,
+    macroReplay: false,
+    textOnly: false,
+    autoTextOnly: false,
+    runId: '',
+    runStart: 0,
+    runFrames: [],
+    askResolver: null,
+    pendingVerify: null,
+    fastPathUsed: false,
+    // v0.6.0：Freefall 借鉴项
+    runMode: 'act', // act | background | dry | guide
+    lineMode: true, // 逐行流式执行
+    frameWatch: true, // 变化帧感知
+    privateMode: false, // 只截前台窗口 + 过滤密码框
+    deciderEnabled: true, // 决策模型复核
+    deciderProfile: null,
+    decideCount: 0,
+    watch: { timer: null, last: null, seq: 0 },
+    stepW: 1728,
+    stepH: 1117,
+  };
+
+  let cmdUnsubscribe = null;
+  let voiceCmdUnsubscribe = null;
+  let openPanelUnsubscribe = null;
+
+  function desktop() {
+    return window.astraDesktop && window.astraDesktop.isDesktop ? window.astraDesktop : null;
+  }
+
+  function els() {
+    return {
+      modal: $('skydiveModal'),
+      btn: $('skydiveBtn'),
+      close: $('sdClose'),
+      preview: $('sdPreview'),
+      previewEmpty: $('sdPreviewEmpty'),
+      previewBadge: $('sdPreviewBadge'),
+      log: $('sdLog'),
+      status: $('sdStatus'),
+      goal: $('sdGoal'),
+      maxSteps: $('sdMaxSteps'),
+      start: $('sdStart'),
+      pause: $('sdPause'),
+      stop: $('sdStop'),
+      sayInput: $('sdSayInput'),
+      sayBtn: $('sdSayBtn'),
+      voiceGoal: $('sdVoiceGoal'),
+      voiceSay: $('sdVoiceSay'),
+      ocrChk: $('sdOcrChk'),
+      axChk: $('sdAxChk'),
+      speakChk: $('sdSpeakChk'),
+      voiceEngine: $('sdVoiceEngine'),
+      voiceStatus: $('sdVoiceStatus'),
+      shotMode: $('sdShotMode'),
+      stats: $('sdStats'),
+      clearMacros: $('sdClearMacros'),
+      model: $('sdModel'),
+      overlay: $('sdOverlay'),
+      hint: $('sdHint'),
+      perm: $('sdPerm'),
+      permText: $('sdPermText'),
+      permScreen: $('sdPermScreen'),
+      permAx: $('sdPermAx'),
+      permGrant: $('sdPermGrant'),
+      permRelaunch: $('sdPermRelaunch'),
+      permRecheck: $('sdPermRecheck'),
+    };
+  }
+
+  function optChecked(id, dflt) {
+    const el = $(id);
+    return el ? Boolean(el.checked) : dflt;
+  }
+
+  function log(stepTag, text, kind) {
+    const box = $('sdLog');
+    if (!box) return;
+    const row = document.createElement('div');
+    row.className = 'sd-log-item' + (kind ? ' sd-log-' + kind : '');
+    const tag = document.createElement('span');
+    tag.className = 'sd-log-tag';
+    tag.textContent = stepTag;
+    const body = document.createElement('span');
+    body.className = 'sd-log-text';
+    body.textContent = text;
+    row.appendChild(tag);
+    row.appendChild(body);
+    box.appendChild(row);
+    while (box.children.length > 120) box.removeChild(box.firstChild);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setStatus(text, kind) {
+    const st = $('sdStatus');
+    if (!st) return;
+    st.textContent = text;
+    st.className = 'sd-status' + (kind ? ' sd-status-' + kind : '');
+  }
+
+  function resetStats() {
+    state.stats = { screenshots: 0, textSteps: 0, ocr: 0, ax: 0, reused: 0, shotMs: 0, perceptionMs: 0, modelMs: 0, axVerify: 0, macro: 0, frames: 0, frameReuse: 0, decide: 0, silent: 0, preview: 0, guard: 0 };
+    renderStats();
+  }
+
+  function renderStats() {
+    const el = $('sdStats');
+    if (!el) return;
+    const st = state.stats || {};
+    const sec = (ms) => (Number(ms || 0) / 1000).toFixed(1) + 's';
+    el.textContent =
+      `统计：步 ${state.step || 0} · 截图 ${st.screenshots || 0} 次 · 未截图 ${st.textSteps || 0} 步` +
+      ` · OCR ${st.ocr || 0} · 复用 ${st.reused || 0} · 截图 ${sec(st.shotMs)} · 模型 ${sec(st.modelMs)}` +
+      (st.axVerify ? ` · AX 校验 ${st.axVerify}` : '') +
+      (st.frameReuse ? ` · 复用帧 ${st.frameReuse}` : '') +
+      (st.frames ? ` · 变化帧 ${st.frames}` : '') +
+      (st.decide ? ` · 决策 ${st.decide}` : '') +
+      (st.silent ? ` · 静默 ${st.silent}` : '') +
+      (st.preview ? ` · 预演 ${st.preview}` : '') +
+      (st.guard ? ` · 前台守卫 ${st.guard}` : '') +
+      (st.macro ? ` · 宏 ${st.macro} 步` : '');
+  }
+
+  function fillDeciderOptions() {
+    const sel = $('sdDecider');
+    if (!sel) return;
+    const prev = sel.value || 'main';
+    const list = typeof allProfiles === 'function' ? allProfiles() : [];
+    const opts = ['<option value="off">关闭复核</option>', '<option value="main">同主模型</option>'];
+    for (const p of list) {
+      if (!p || !p.id) continue;
+      opts.push(`<option value="${p.id}">${String(p.name || p.model || p.id)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    sel.value = Array.from(sel.options).some((o) => o.value === prev) ? prev : 'main';
+  }
+
+  async function runDoctor() {
+    setStatus('正在自检…');
+    const lines = [];
+    try {
+      const d = await postJson('/api/doctor', {});
+      const dsk = desktop();
+      if (dsk && dsk.skydive && typeof dsk.skydive.permissionStatus === 'function') {
+        try {
+          d.permissions = await dsk.skydive.permissionStatus();
+        } catch (_) {}
+      }
+      const okk = (v) => (v ? '✓' : '✗');
+      lines.push(`版本：${d.version || '?'} · 平台：${d.platform || '?'}`);
+      lines.push(`屏幕录制：${d.permissions && d.permissions.screen ? '已授权' : '未授权'} ${okk(d.permissions && d.permissions.screen)}`);
+      lines.push(`辅助功能：${d.permissions && d.permissions.accessibility ? '已授权' : '未授权'} ${okk(d.permissions && d.permissions.accessibility)}`);
+      for (const b of d.binaries || []) lines.push(`${b.name}：${b.ok ? '可用' : '缺失'}${b.path ? ' · ' + b.path : ''}`);
+      lines.push(`数据目录可写：${d.dataWritable ? '是' : '否'} ${okk(d.dataWritable)}`);
+      lines.push(`MCP Server：${d.mcp && d.mcp.ok ? '正常' : '异常'}（${(d.mcp && d.mcp.detail) || '—'}）`);
+      if (d.permissions && !d.permissions.functionalScreen && d.permissions.screen === 'granted') {
+        lines.push('屏幕录制：系统显示已授权，但实际截图失败 —— 重启应用后再试（TCC 缓存问题）');
+      }
+      if (d.hints && d.hints.length) lines.push('建议：' + d.hints.join('；'));
+    } catch (err) {
+      lines.push('自检失败：' + (err && err.message ? err.message : String(err)));
+    }
+    const text = lines.join('\n');
+    log('自检', text.replace(/\n/g, ' · '), 'info');
+    setStatus('自检完成（详见日志）');
+    toast(text);
+  }
+
+  let voiceBusy = false;
+  function applyVoiceStatus(st) {
+    const sel = els().voiceEngine;
+    const tip = els().voiceStatus;
+    if (!sel || !st) return;
+    const models = Array.isArray(st.models) ? st.models : [];
+    const curVal = st.engine === 'whisper' ? 'whisper:' + st.whisperModel : 'apple';
+    sel.innerHTML =
+      '<option value="apple">Apple 本机识别</option>' +
+      models
+        .map((m) => '<option value="whisper:' + m.id + '">' + esc(m.name) + (m.installed ? '（已下载）' : '（需下载 ' + esc(m.sizeLabel) + '）') + '</option>')
+        .join('');
+    sel.value = curVal;
+    if (tip) {
+      const m = models.find((x) => x.id === st.whisperModel);
+      if (st.engine === 'whisper') tip.textContent = 'Whisper · ' + (m ? m.name.replace('Whisper ', '') : st.whisperModel);
+      else if (!st.bin.ok && st.platform === 'darwin') tip.textContent = '可选 Whisper：需先装 whisper-cli';
+      else if (st.platform !== 'darwin') tip.textContent = 'Whisper 仅 macOS 可用';
+      else tip.textContent = '';
+    }
+  }
+
+  function refreshVoiceEngine() {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.voiceStatus !== 'function') return;
+    d.skydive
+      .voiceStatus()
+      .then((st) => applyVoiceStatus(st))
+      .catch(() => {});
+  }
+
+  async function onVoiceEngineChange() {
+    const sel = els().voiceEngine;
+    const d = desktop();
+    if (!sel || voiceBusy || !d || !d.skydive) return;
+    const val = sel.value;
+    const patch = val === 'apple' ? { engine: 'apple' } : { engine: 'whisper', whisperModel: val.split(':')[1] };
+    voiceBusy = true;
+    try {
+      let r = await d.skydive.voiceSet(patch);
+      if (r && r.ok) {
+        toast(val === 'apple' ? '语音引擎：Apple 本机识别' : '语音引擎：Whisper');
+        applyVoiceStatus(r.status);
+        return;
+      }
+      const st = r && r.status;
+      if (patch.engine !== 'whisper') {
+        toast((r && r.error) || '切换失败');
+        refreshVoiceEngine();
+        return;
+      }
+      // 选了 Whisper 但缺引擎或模型：自动补齐
+      if (!st || !st.bin || !st.bin.ok) {
+        toast('未检测到 whisper-cli，正在安装 whisper 引擎…');
+        if (els().voiceStatus) els().voiceStatus.textContent = '安装引擎中…';
+        const ir = await d.skydive.whisperInstallEngine();
+        if (!ir || !ir.ok) {
+          toast((ir && ir.error) || 'whisper 引擎安装失败');
+          applyVoiceStatus((ir && ir.status) || st);
+          return;
+        }
+        st = ir.status;
+      }
+      const m = st && st.models ? st.models.find((x) => x.id === patch.whisperModel) : null;
+      if (m && !m.installed) {
+        toast('正在下载 ' + m.name + '（' + m.sizeLabel + '）…');
+        const dr = await d.skydive.whisperDownload(patch.whisperModel);
+        if (!dr || !dr.ok) {
+          toast((dr && dr.error) || '模型下载失败');
+          applyVoiceStatus((dr && dr.status) || st);
+          return;
+        }
+        st = dr.status;
+      }
+      r = await d.skydive.voiceSet(patch);
+      if (r && r.ok) {
+        toast('语音引擎：Whisper 已启用');
+        applyVoiceStatus(r.status);
+      } else {
+        toast((r && r.error) || '切换失败');
+        applyVoiceStatus((r && r.status) || st);
+      }
+    } catch (e) {
+      toast('切换语音引擎失败：' + ((e && e.message) || e));
+      refreshVoiceEngine();
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
+  function refreshModelInfo() {
+    fillDeciderOptions();
+    refreshVoiceEngine();
+    const m = $('sdModel');
+    const o = $('sdOverlay');
+    if (m) {
+      const p = typeof activeProfile === 'function' ? activeProfile() : null;
+      m.textContent = p ? `${p.name} · ${p.model || '未填模型'}${p.vision === false ? '（未开启图片输入）' : ''}` : '未配置模型';
+    }
+    if (o) o.textContent = desktop() ? '已就绪（桌面端）' : '浏览器版不可用（请用桌面应用）';
+  }
+
+  function updateControls() {
+    const e = els();
+    if (!e.start) return;
+    e.start.classList.toggle('hidden', state.running);
+    e.pause.classList.toggle('hidden', !state.running);
+    e.stop.classList.toggle('hidden', !state.running);
+    e.pause.textContent = state.paused ? '▶ 继续' : '⏸ 暂停';
+    e.goal.disabled = state.running;
+    e.maxSteps.disabled = state.running;
+    e.sayInput.disabled = !state.running;
+    e.sayBtn.disabled = !state.running;
+    e.start.disabled = !desktop();
+    if (e.voiceGoal) e.voiceGoal.disabled = state.running || state.voiceBusy;
+    if (e.voiceSay) e.voiceSay.disabled = !state.running || state.voiceBusy;
+  }
+
+  /* ------------------------------ 语音（二期） ------------------------------ */
+
+  function speak(text) {
+    if (!optChecked('sdSpeakChk', true)) return;
+    try {
+      if (!('speechSynthesis' in window)) return;
+      const u = new SpeechSynthesisUtterance(String(text || '').slice(0, 160));
+      u.lang = 'zh-CN';
+      u.rate = 1.05;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(u);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function stopSpeak() {
+    try {
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  async function transcribe(seconds) {
+    const d = desktop();
+    try {
+      if (d && typeof d.skydive.stt === 'function') {
+        return await d.skydive.stt(seconds || 8);
+      }
+      const r = await postJson('/api/stt', { seconds: seconds || 8, locale: 'zh-CN' });
+      return r || { error: '语音服务无响应' };
+    } catch (err) {
+      return { error: err && err.message ? err.message : String(err) };
+    }
+  }
+
+  async function voiceInput(mode) {
+    if (state.voiceBusy) return;
+    const btn = mode === 'goal' ? els().voiceGoal : els().voiceSay;
+    state.voiceBusy = true;
+    if (btn) {
+      btn.classList.add('sd-listening');
+      btn.textContent = '● 聆听中…';
+    }
+    updateControls();
+    setStatus('正在聆听，请说话（约 15 秒内说完会自动停止）…', 'paused');
+    try {
+      const r = await transcribe(15);
+      if (r && r.error) {
+        const msg = String(r.error);
+        setStatus('语音识别失败：' + msg, 'warn');
+        log('语音', msg, 'warn');
+        toast('语音识别失败');
+        if (/NO_SPEECH_PERM|NO_MIC_PERM|权限/.test(msg)) {
+          log('语音', '首次使用语音需要在「系统设置 → 隐私与安全性 → 麦克风 / 语音识别」里允许 Astra 工作台，然后重启应用', 'warn');
+        }
+        return;
+      }
+      const text = r && r.text ? String(r.text).trim() : '';
+      if (!text) {
+        setStatus('没有听清，请靠近麦克风再试一次。', 'warn');
+        return;
+      }
+      if (mode === 'goal') {
+        const g = els().goal;
+        g.value = g.value.trim() ? g.value.trim() + ' ' + text : text;
+        setStatus('已填入语音目标：' + text);
+        log('语音', '语音目标：' + text, 'info');
+        speak('目标已填入');
+      } else {
+        addInterjection(text);
+      }
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      setStatus('语音识别出错：' + msg, 'error');
+    } finally {
+      state.voiceBusy = false;
+      if (btn) {
+        btn.classList.remove('sd-listening');
+        btn.textContent = mode === 'goal' ? '🎤 语音输入目标' : '🎤 语音插话';
+      }
+      updateControls();
+    }
+  }
+
+  /* ------------------------------ 权限检测与引导（macOS） ------------------------------ */
+
+  async function refreshPermissions() {
+    const d = desktop();
+    if (!d || typeof d.skydive.permissionStatus !== 'function') {
+      renderPermissions();
+      return null;
+    }
+    try {
+      state.perm = await d.skydive.permissionStatus();
+    } catch (_) {
+      /* 老版本主进程没有该接口时忽略 */
+    }
+    renderPermissions();
+    return state.perm;
+  }
+
+  function screenPermissionOk(st) {
+    if (!st) return true;
+    return st.screen === 'granted' || st.functionalScreen === true;
+  }
+
+  function permissionsReady(st, opts) {
+    if (!st) return true;
+    if (st.platform !== 'darwin') return true;
+    const needScreen = !(opts && opts.needScreen === false);
+    return (!needScreen || screenPermissionOk(st)) && st.accessibility;
+  }
+
+  function renderPermissions() {
+    const e = els();
+    if (!e.perm) return;
+    const st = state.perm || {};
+    if (st.platform !== 'darwin') {
+      e.perm.classList.add('hidden');
+      return;
+    }
+    const badScreen = !screenPermissionOk(st);
+    const badAx = !st.accessibility;
+    if (!badScreen && !badAx) {
+      e.perm.classList.add('hidden');
+      return;
+    }
+    e.perm.classList.remove('hidden');
+    const lines = [];
+    if (badScreen) {
+      const why = st.screen === 'denied' ? '系统记录为已拒绝 / 未授权' : st.screen === 'not-determined' ? '尚未授权' : '状态不可用（' + st.screen + '）';
+      let detail = why;
+      if (st.functionalScreen === false) detail += '，实际截图测试失败' + (st.screenError ? '：' + st.screenError : '');
+      lines.push('屏幕录制：' + detail + ' —— 请把「系统设置 → 隐私与安全性 → 录屏与系统录音」里「Astra 工作台」右侧开关点成开启（需要输密码/Touch ID），然后完全退出并重新打开本应用。');
+    } else if (st.functionalScreen === true && st.screen !== 'granted') {
+      lines.push('屏幕录制：实际截图测试成功 ✓（系统记录状态：' + st.screen + '，已可用）');
+    } else {
+      lines.push('屏幕录制：已授权 ✓（实际截图测试通过）');
+    }
+    if (badAx) {
+      lines.push('辅助功能：未授权 —— 不授权将无法模拟鼠标点击、拖拽和键盘输入');
+    } else {
+      lines.push('辅助功能：已授权 ✓');
+    }
+    if (e.permText) e.permText.innerHTML = lines.map((t) => esc(t)).join('<br>');
+    if (e.permScreen) e.permScreen.classList.toggle('hidden', !badScreen);
+    if (e.permGrant) e.permGrant.classList.toggle('hidden', !(badScreen && st.screen === 'not-determined'));
+    if (e.permRelaunch) e.permRelaunch.classList.toggle('hidden', false);
+    if (e.permAx) e.permAx.classList.toggle('hidden', !badAx);
+  }
+
+  function openModal(notice) {
+    state.open = true;
+    els().modal.classList.remove('hidden');
+    if (notice) state.voiceNotice = String(notice);
+    const d = desktop();
+    // 语音触发但需要用户处理（缺权限/缺模型等）时，面板可能是隐藏的：主动把主窗口唤出来，避免警告只画在隐藏窗口里
+    if (d && typeof d.skydive.restoreMain === 'function') {
+      try { d.skydive.restoreMain(); } catch (_) {}
+    }
+    if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(true);
+    refreshModelInfo();
+    refreshVoiceEngine();
+    updateControls();
+    refreshPermissions().then((st) => {
+      if (state.voiceNotice) {
+        setStatus(state.voiceNotice, 'warn');
+        state.voiceNotice = '';
+        return;
+      }
+      if (st && !permissionsReady(st) && !state.running) {
+        setStatus('macOS 尚未授予「屏幕录制」或「辅助功能」权限：请按上方提示授权并重启应用后再开始。', 'warn');
+      } else if (!state.running) {
+        setStatus('准备就绪：输入任务目标（或点 🎤 语音输入目标）后点击「开始」。运行时主窗口会自动最小化，由控制条和叠加层接管。');
+      }
+    });
+    if (!desktop()) {
+      setStatus('Skydive 模式需要在桌面应用里使用：浏览器版无法提供屏幕叠加层和全局急停。', 'warn');
+    }
+    if (!state.running) {
+      setTimeout(() => {
+        try {
+          els().goal.focus();
+        } catch (_) {
+          /* ignore */
+        }
+      }, 50);
+    }
+  }
+
+  function closeModal() {
+    // 运行中关闭面板不打断任务：后台继续由悬浮控制条 / 小图标控制，可随时再点图标打开查看
+    stopSpeak();
+    state.open = false;
+    els().modal.classList.add('hidden');
+    const d = desktop();
+    if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(false);
+  }
+
+  function barState(status, text) {
+    return { status, text: String(text || '').slice(0, 80), paused: state.paused };
+  }
+
+  function barEnabled() {
+    return optChecked('sdBarChk', false);
+  }
+
+  function pushBar(status, text) {
+    if (!barEnabled()) return;
+    const d = desktop();
+    if (d) d.skydive.barUpdate(barState(status, text));
+  }
+
+  /* ------------------------------ 模型输出解析与动作执行 ------------------------------ */
+
+  function normalizeActionName(raw) {
+    const s = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const map = {
+      left_click: 'click',
+      single_click: 'click',
+      leftclick: 'click',
+      doubleclick: 'double_click',
+      dblclick: 'double_click',
+      double: 'double_click',
+      rightclick: 'right_click',
+      middle_click: 'click',
+      clicktext: 'click_text',
+      click_label: 'click_text',
+      click_text_by_ocr: 'click_text',
+      text: 'type',
+      input: 'type',
+      type_text: 'type',
+      press: 'key',
+      keypress: 'key',
+      hotkey: 'key',
+      keys: 'key',
+      finish: 'done',
+      complete: 'done',
+      end: 'done',
+      stop: 'done',
+      speak: 'say',
+      answer: 'say',
+      ask_user: 'ask',
+      ask_question: 'ask',
+      question: 'ask',
+      clarify: 'ask',
+      openapp: 'open_app',
+      open_application: 'open_app',
+      launch_app: 'open_app',
+      launch: 'open_app',
+      look: 'see',
+      view: 'see',
+      view_screen: 'see',
+      need_screenshot: 'see',
+      request_screenshot: 'see',
+      screenshot: 'see',
+    };
+    return map[s] || s;
+  }
+
+  function extractJsonValues(text) {
+    const out = [];
+    const t = String(text || '');
+    let i = 0;
+    while (i < t.length) {
+      const ch = t[i];
+      if (ch === '{' || ch === '[') {
+        const open = ch;
+        const close = ch === '{' ? '}' : ']';
+        let depth = 0;
+        let inStr = false;
+        let esc = false;
+        let j = i;
+        for (; j < t.length; j++) {
+          const c = t[j];
+          if (inStr) {
+            if (esc) esc = false;
+            else if (c === '\\') esc = true;
+            else if (c === '"') inStr = false;
+          } else if (c === '"') inStr = true;
+          else if (c === open) depth++;
+          else if (c === close) {
+            depth--;
+            if (depth === 0) {
+              j++;
+              break;
+            }
+          }
+        }
+        if (depth === 0) {
+          const slice = t.slice(i, j);
+          try {
+            const v = JSON.parse(slice);
+            if (v && typeof v === 'object') {
+              out.push(v);
+              i = j;
+              continue;
+            }
+          } catch (_) {
+            /* try next start */
+          }
+        }
+      }
+      i++;
+    }
+    return out;
+  }
+
+  function parseModelOutput(raw) {
+    let t = String(raw || '').trim();
+    if (!t) return null;
+    t = t.replace(/```(?:json)?/gi, '').trim();
+    const values = extractJsonValues(t);
+    if (!values.length) return null;
+    const actions = [];
+    let say = '';
+    let sawDone = false;
+    const addSay = (v) => {
+      const x = String(v || '').trim();
+      if (!x) return;
+      if (!say) say = x;
+      else if (!say.includes(x) && !x.includes(say)) say = say + ' ' + x;
+    };
+    const pushObj = (o) => {
+      if (!o || typeof o !== 'object') return;
+      const list = Array.isArray(o.actions) ? o.actions : typeof o.action === 'string' ? [o] : [];
+      if (typeof o.say === 'string' && !list.some((a) => a && a.action === 'say')) addSay(o.say);
+      for (const a of list) {
+        if (sawDone) break;
+        if (!a || typeof a !== 'object' || typeof a.action !== 'string') continue;
+        const norm = Object.assign({}, a, { action: normalizeActionName(a.action) });
+        if (norm.action === 'say') {
+          addSay(norm.say || norm.text || norm.summary || '');
+          continue;
+        }
+        actions.push(norm);
+        if (norm.action === 'done') {
+          sawDone = true;
+          if (!norm.summary && norm.say) norm.summary = norm.say;
+          break;
+        }
+      }
+    };
+    for (const v of values) {
+      if (Array.isArray(v)) pushObj({ actions: v });
+      else pushObj(v);
+      if (sawDone) break;
+    }
+    say = say ? String(say).slice(0, 200) : '';
+    if (!actions.length) {
+      if (!say) return null;
+      return { actions: [{ action: 'say', say }], say };
+    }
+    let finalActions = actions;
+    if (finalActions.length > 5) {
+      finalActions = sawDone ? finalActions.slice(0, 4).concat(finalActions[finalActions.length - 1]) : finalActions.slice(0, 5);
+    }
+    return { actions: finalActions, say };
+  }
+
+  function num(v) {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : NaN;
+  }
+
+  function findOcrBox(boxes, query) {
+    const q = String(query || '').replace(/\s+/g, '').toLowerCase();
+    if (!q) return null;
+    let best = null;
+    let bestScore = Infinity;
+    for (const b of boxes || []) {
+      const t = String(b.text || '').replace(/\s+/g, '').toLowerCase();
+      if (!t) continue;
+      let score = Infinity;
+      if (t === q) score = 0;
+      else if (t.includes(q)) score = 1 + (t.length - q.length) * 0.01;
+      else if (q.length >= 3 && q.includes(t) && t.length >= 2) score = 2 + (q.length - t.length) * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  function findDomElement(elements, query) {
+    const q = String(query || '').replace(/\s+/g, '').toLowerCase();
+    if (!q) return null;
+    let best = null;
+    let bestScore = Infinity;
+    for (const el of elements || []) {
+      const t = String(el.text || '').replace(/\s+/g, '').toLowerCase();
+      if (!t) continue;
+      let score = Infinity;
+      if (t === q) score = 0;
+      else if (t.includes(q)) score = 1 + (t.length - q.length) * 0.01;
+      else if (q.length >= 2 && q.includes(t) && t.length >= 1) score = 2 + (q.length - t.length) * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function resolveClickText(a, imgW, imgH, ocrBoxes, domElements) {
+    const q = a.text || a.query || '';
+    const box = findOcrBox(ocrBoxes, q);
+    if (box) {
+      return {
+        x: Math.round((Number(box.x) + Number(box.w) / 2) * imgW),
+        y: Math.round((Number(box.y) + Number(box.h) / 2) * imgH),
+        text: String(box.text || ''),
+        source: 'OCR',
+      };
+    }
+    const domHit = findDomElement(domElements, q);
+    if (domHit) {
+      return { x: Math.round(Number(domHit.x)), y: Math.round(Number(domHit.y)), text: String(domHit.text || ''), source: 'DOM' };
+    }
+    return null;
+  }
+
+  function describeAction(a, imgW, imgH, ocrBoxes) {
+    switch (a.action) {
+      case 'click':
+        return `点击 (${Math.round(num(a.x))}, ${Math.round(num(a.y))})`;
+      case 'double_click':
+        return `双击 (${Math.round(num(a.x))}, ${Math.round(num(a.y))})`;
+      case 'right_click':
+        return `右键 (${Math.round(num(a.x))}, ${Math.round(num(a.y))})`;
+      case 'click_text': {
+        const q = String(a.text || a.query || '');
+        const hit = resolveClickText(a, imgW, imgH, ocrBoxes, state.lastDom);
+        return hit ? `点击文字「${q}」(${hit.x}, ${hit.y})` : `按文字点击「${q}」`;
+      }
+      case 'drag':
+        return `拖拽 (${Math.round(num(a.from_x))}, ${Math.round(num(a.from_y))}) → (${Math.round(num(a.to_x))}, ${Math.round(num(a.to_y))})`;
+      case 'type': {
+        const s = String(a.text == null ? '' : a.text);
+        return `输入「${s.length > 26 ? s.slice(0, 26) + '…' : s}」`;
+      }
+      case 'key':
+        return `按键 ${String(a.keys || a.key || '')}`;
+      case 'scroll':
+        return `滚动 ${a.direction || 'down'} ${clamp(Math.round(num(a.amount) || 3), 1, 30)} 格`;
+      case 'wait':
+        return `等待 ${clamp(Math.round(num(a.ms) || 800), 100, 10000)}ms`;
+      case 'open_app':
+        return `打开应用「${String(a.name || a.app || '').trim()}」`;
+      case 'say':
+        return `说「${String(a.say || a.text || '').slice(0, 30)}」`;
+      case 'ask':
+        return `询问「${String(a.question || a.text || '').slice(0, 30)}」`;
+      case 'done':
+        return '完成';
+      case 'see':
+        return '请求查看屏幕截图';
+      default:
+        return `未知动作 ${a.action}`;
+    }
+  }
+
+  async function callTool(name, args, signal) {
+    return postJson('/api/tool', { name, args, workspace: workspace() }, signal);
+  }
+
+  function pointInBounds(x, y, imgW, imgH, label) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return `坐标不是数字：${label}`;
+    if (x < 0 || y < 0 || x > imgW || y > imgH) return `坐标 (${x}, ${y}) 超出截图范围 ${imgW}x${imgH}`;
+    return '';
+  }
+
+  // P0：优先只截前台活动窗口区域，缩小截图与识别耗时；窗口异常/接近全屏时退回整屏
+  function pickWindowRegion(perception, screen) {
+    const ax = perception && perception.ax;
+    const win = ax && ax.window;
+    const scr = screen && screen.w && screen.h ? screen : ax && ax.screen && ax.screen.w ? ax.screen : null;
+    if (!win || !scr || !scr.w || !scr.h) return null;
+    const sw = Number(scr.w);
+    const sh = Number(scr.h);
+    const x = Math.round(Number(win.x));
+    const y = Math.round(Number(win.y));
+    const w = Math.round(Number(win.w));
+    const h = Math.round(Number(win.h));
+    if (![x, y, w, h].every(Number.isFinite) || w < 320 || h < 220) return null;
+    if (x < -4 || y < -4 || x + w > sw + 4 || y + h > sh + 4) return null;
+    if (w * h > sw * sh * 0.92) return null;
+    return { x: Math.max(0, x), y: Math.max(0, y), w: Math.min(w, sw - Math.max(0, x)), h: Math.min(h, sh - Math.max(0, y)) };
+  }
+
+  // P2：输入后用控件树的值校验输入是否生效，不再靠截图确认
+  async function verifyTypedByAx(text) {
+    const probe = String(text || '').trim();
+    if (!probe) return { ok: false, note: '' };
+    try {
+      const p = await postJson('/api/perception', { withAx: true, withScreen: true });
+      if (p && p.ax) state.lastAx = p.ax;
+      const els = p && p.ax && Array.isArray(p.ax.elements) ? p.ax.elements : [];
+      const needles = [probe.slice(0, Math.min(8, probe.length)), probe];
+      const hit = els.some((el) => {
+        const v = String(el.value || '') + '\n' + String(el.title || '') + '\n' + String(el.desc || '');
+        return needles.some((n) => n && v.includes(n));
+      });
+      if (hit) {
+        state.stats.axVerify = (state.stats.axVerify || 0) + 1;
+        return { ok: true, note: '控件树校验：输入内容已在控件值中生效' };
+      }
+      return { ok: false, note: '控件树暂未读到输入内容（部分应用不暴露输入值，下一步会确认）' };
+    } catch (_) {
+      return { ok: false, note: '' };
+    }
+  }
+
+  async function executeAction(a, imgW, imgH, signal, ocrBoxes) {
+    // 截图若是活动窗口区域，模型给出的坐标是窗口内局部坐标，执行时统一加回整屏偏移
+    const off = state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
+    switch (a.action) {
+      case 'click':
+      case 'double_click':
+      case 'right_click': {
+        const x = Math.round(num(a.x));
+        const y = Math.round(num(a.y));
+        const bad = pointInBounds(x, y, imgW, imgH, 'click');
+        if (bad) return { error: bad };
+        const button = a.action === 'right_click' ? 'right' : ['left', 'right', 'middle'].includes(a.button) ? a.button : 'left';
+        const count = a.action === 'double_click' ? 2 : clamp(Math.round(num(a.count) || 1), 1, 3);
+        // v0.6.0 · Background：先用辅助功能静默按下，真实鼠标指针一动不动
+        if ((state.runMode || 'act') === 'background' && button === 'left' && count === 1) {
+          const axr = await callTool('ax_act', { mode: 'press', x: Math.round(x + ox), y: Math.round(y + oy) }, signal);
+          if (axr && !axr.error) {
+            state.stats.silent = (state.stats.silent || 0) + 1;
+            return { result: '静默点击（真实指针未移动）：' + String(axr.result || '') };
+          }
+          state.stats.silentFail = (state.stats.silentFail || 0) + 1;
+          if (signal && signal.aborted) return { error: '已中止' };
+        }
+        return callTool('mouse_click', { x: Math.round(x + ox), y: Math.round(y + oy), button, count }, signal);
+      }
+      case 'click_text': {
+        const q = String(a.text || a.query || '').trim();
+        if (!q) return { error: 'click_text 动作缺少 text' };
+        const hit = resolveClickText(a, imgW, imgH, ocrBoxes);
+            if (!hit) return { error: `屏幕上没有找到文字「${q}」（可改用坐标 click）` };
+        if ((state.runMode || 'act') === 'background') {
+          const axr = await callTool('ax_act', { mode: 'press', x: Math.round(hit.x + ox), y: Math.round(hit.y + oy) }, signal);
+          if (axr && !axr.error) {
+            state.stats.silent = (state.stats.silent || 0) + 1;
+            return { result: '静默点击文字（真实指针未移动）：' + String(axr.result || '') };
+          }
+          state.stats.silentFail = (state.stats.silentFail || 0) + 1;
+        }
+        bumpAiInput();
+        return callTool('mouse_click', { x: Math.round(hit.x + ox), y: Math.round(hit.y + oy), button: 'left', count: 1 }, signal);
+      }
+      case 'drag': {
+        const fx = Math.round(num(a.from_x));
+        const fy = Math.round(num(a.from_y));
+        const tx = Math.round(num(a.to_x));
+        const ty = Math.round(num(a.to_y));
+        for (const [x, y, lb] of [
+          [fx, fy, 'from'],
+          [tx, ty, 'to'],
+        ]) {
+          const bad = pointInBounds(x, y, imgW, imgH, lb);
+          if (bad) return { error: bad };
+        }
+        return callTool('mouse_drag', { from_x: Math.round(fx + ox), from_y: Math.round(fy + oy), to_x: Math.round(tx + ox), to_y: Math.round(ty + oy) }, signal);
+      }
+      case 'type': {
+        const text = String(a.text == null ? '' : a.text);
+        if (!text) return { error: 'type 动作缺少 text' };
+        if (text.length > 4000) return { error: '单次输入文字过长（超过 4000 字），请分段输入' };
+        return callTool('type_text', { text }, signal);
+      }
+      case 'key': {
+        const keys = String(a.keys || a.key || '').trim();
+        if (!keys) return { error: 'key 动作缺少 keys' };
+        return callTool('key_press', { keys }, signal);
+      }
+      case 'scroll': {
+        const direction = ['up', 'down', 'left', 'right'].includes(a.direction) ? a.direction : 'down';
+        const amount = clamp(Math.round(num(a.amount) || 3), 1, 30);
+        return callTool('scroll', { direction, amount }, signal);
+      }
+      case 'wait': {
+        const ms = clamp(Math.round(num(a.ms) || 800), 100, 10000);
+        await sleep(ms);
+        return { result: `等待 ${ms}ms` };
+      }
+      case 'open_app': {
+        const nm = String(a.name || a.app || '').trim();
+        if (!nm) return { error: 'open_app 动作缺少 name' };
+        bumpAiInput();
+        return callTool('open_app', { name: nm }, signal);
+      }
+      default:
+        return { error: `不支持的 action：${a.action}` };
+    }
+  }
+
+  function formatPerceptionHints(perception, imgW, imgH, offset) {
+    const off = offset || state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
+    const blocks = [];
+    const ocr = perception && perception.ocr;
+    if (ocr && Array.isArray(ocr.boxes) && ocr.boxes.length) {
+      const lines = [];
+      const sorted = ocr.boxes
+        .slice()
+        .sort((a, b) => Number(a.y) - Number(b.y) || Number(a.x) - Number(b.x))
+        .slice(0, 55);
+      for (const b of sorted) {
+        const cx = Math.round((Number(b.x) + Number(b.w) / 2) * imgW);
+        const cy = Math.round((Number(b.y) + Number(b.h) / 2) * imgH);
+        const txt = String(b.text || '').replace(/\s+/g, ' ').trim();
+        if (!txt) continue;
+        lines.push(`- 「${txt.slice(0, 60)}」 中心(${cx}, ${cy})`);
+      }
+      if (lines.length) {
+        blocks.push(`【屏幕文字 OCR（当前截图坐标，可用 click_text 按文字点击，或直接点坐标）】\n${lines.join('\n')}`);
+      }
+    } else if (ocr && ocr.error) {
+      blocks.push(`【屏幕文字 OCR】不可用：${ocr.error}`);
+    }
+
+    const br = perception && perception.browser;
+    if (br && Array.isArray(br.elements)) {
+      const lines = [];
+      if (br.url) lines.push(`页面：${br.title || ''} ${br.url}`.trim());
+      if (br.text) lines.push('页面文字摘要：' + br.text.replace(/\s+/g, ' ').slice(0, 700));
+      for (const el of br.elements.slice(0, 40)) {
+        const label = String(el.text || '').replace(/\s+/g, ' ').trim();
+        lines.push(`- [${el.role || 'element'}]${label ? '「' + label.slice(0, 50) + '」' : ''} 中心(${Math.round(Number(el.x))}, ${Math.round(Number(el.y))}) 尺寸${Math.round(Number(el.w))}x${Math.round(Number(el.h))}`);
+      }
+      blocks.push(`【浏览器 DOM${br.app ? '：' + br.app : ''}（网页任务优先用这里的元素和坐标，比像素更准）】\n${lines.join('\n')}`);
+    } else if (br && br.error) {
+      blocks.push(`【浏览器 DOM】读不到页面 DOM（${br.error}），可改用控件树/OCR/截图。`);
+    }
+
+    const ax = perception && perception.ax;
+    if (ax && Array.isArray(ax.elements) && ax.elements.length) {
+      const lines = [];
+      let staticUsed = 0;
+      for (const el of ax.elements) {
+        if (lines.length >= 55) break;
+        const role = String(el.role || '');
+        const title = String(el.title || '').replace(/\s+/g, ' ').trim();
+        const value = String(el.value || '').replace(/\s+/g, ' ').trim();
+        const desc = String(el.desc || '').replace(/\s+/g, ' ').trim();
+        const label = title || value || desc;
+        if (role === 'StaticText') {
+          if (staticUsed >= 10) continue;
+          staticUsed += 1;
+        }
+        const cx = Math.round(Number(el.x) + Number(el.w) / 2 - ox);
+        const cy = Math.round(Number(el.y) + Number(el.h) / 2 - oy);
+        const parts = [`[${role || 'Element'}]`];
+        if (label) parts.push(`「${label.slice(0, 50)}」`);
+        if (value && value !== label) parts.push(`值「${value.slice(0, 40)}」`);
+        if (desc && desc !== label) parts.push(`说明「${desc.slice(0, 40)}」`);
+        parts.push(`中心(${cx}, ${cy}) 尺寸${Math.round(Number(el.w))}x${Math.round(Number(el.h))}`);
+        lines.push('- ' + parts.join(' '));
+      }
+      if (lines.length) {
+        blocks.push(`【前台应用控件树${ax.app ? '：' + ax.app : ''}（控件坐标 = 当前截图坐标，可直接 click 其中心）】\n${lines.join('\n')}`);
+      }
+    } else if (ax && ax.error) {
+      blocks.push(`【前台应用控件树】不可用：${ax.error}`);
+    }
+    return blocks.length ? '\n\n' + blocks.join('\n\n') : '';
+  }
+
+  function isImageUnsupportedError(msg) {
+    const t = String(msg || '');
+    return /content\.type|取值范围\s*\[?\s*['"]?text['"]?\s*\]?|messages\.content|does not support (images?|vision|multimodal)|not support (images?|vision)|unsupported.*(image|vision)|(image|vision).*unsupported|invalid image|multimodal|not a vision|only supports? text|仅支持文本|不支持图片|不支持多模态/i.test(
+      t
+    );
+  }
+
+  function rememberTextOnly(profile) {
+    try {
+      if (profile) profile.vision = false;
+      if (typeof save === 'function') save();
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function buildPrompt(goal, imgW, imgH, history, interjections, perception) {
+    const parts = [];
+    parts.push('用户目标：' + goal);
+    let nowText = '';
+    try {
+      nowText = new Date().toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+    } catch (_) {
+      nowText = new Date().toString();
+    }
+    parts.push(`当前本机时间：${nowText}（用户问时间、日期、星期时直接以此为准，不要点击电脑）。`);
+    let isMac = false;
+    try {
+      isMac = /Mac|iPhone|iPad/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAgent || '');
+    } catch (_) {
+      isMac = false;
+    }
+    parts.push(
+      isMac
+        ? '当前操作系统：macOS。应用名/快捷键用 macOS 习惯：没有 notepad、记事本、Windows 开始菜单；打开应用优先用 {"action":"open_app","name":"应用名"}（如「文本编辑器」「计算器」「系统设置」），失败再 cmd+space 聚焦搜索 → type 应用名 → wait 约 700ms → Enter。'
+        : '当前操作系统：Windows。应用名/快捷键用 Windows 习惯：打开应用优先用 {"action":"open_app","name":"notepad"}（记事本）等，失败再按 Win 键开始菜单搜索；没有 cmd+space 聚焦搜索。'
+    );
+    if (perception && perception.browser && Array.isArray(perception.browser.elements)) {
+      parts.push('当前前台是浏览器：已在【浏览器 DOM】给出页面元素和坐标，网页任务优先按 DOM 的 click_text / 坐标操作，不要凭像素乱点。');
+    }
+    if (interjections.length) {
+      parts.push('\n【用户刚刚插话，必须优先遵守】\n' + interjections.map((t, i) => `${i + 1}. ${t}`).join('\n'));
+    }
+    if (history.length) {
+      parts.push('\n最近操作记录（按时间顺序，供避免重复失败）：\n' + history.slice(-8).join('\n'));
+    } else {
+      parts.push('\n最近操作记录：还没有执行任何动作，这是第一步。');
+    }
+    const off = state.captureOffset || { x: 0, y: 0 };
+    const hasImage = Boolean(state.lastHadImage);
+    if (hasImage) {
+      parts.push(`\n当前屏幕截图尺寸：${imgW}x${imgH} 像素（左上角 0,0）。`);
+      if (off.x || off.y) {
+        parts.push(
+          `本次截图是前台活动窗口区域（整屏偏移 x=${Math.round(off.x)}, y=${Math.round(off.y)}）：图中坐标是窗口内局部坐标，点击坐标直接按图中位置填写，系统会自动加回偏移。`
+        );
+      }
+    } else {
+      parts.push(
+        `\n本次没有截图：只提供前台应用的控件树/DOM 等文字信息，屏幕逻辑尺寸 ${imgW}x${imgH}。请优先按文字坐标操作；如果确实需要看屏幕画面，输出 {"action":"see"}。`
+      );
+    }
+    parts.push(formatPerceptionHints(perception, imgW, imgH, off));
+    parts.push('\n请只输出下一个动作或一批动作的 JSON（不要 markdown 代码块）。');
+    return parts.join('\n');
+  }
+
+  /* ------------------------------ 四期增强：流式、快速通道、复核、审批、提问、回放 ------------------------------ */
+
+  function bumpAiInput() {
+    const d = desktop();
+    try {
+      if (d && typeof d.skydive.aiInput === 'function') d.skydive.aiInput();
+    } catch (_) {}
+  }
+
+  function firstCompleteJson(text) {
+    let t = String(text || '').trim().replace(/^```(?:json)?\s*/i, '');
+    if (!t.startsWith('{')) return '';
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let j = 0; j < t.length; j++) {
+      const c = t[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === '{') depth++;
+      else if (c === '}') {
+        depth--;
+        if (depth === 0) return t.slice(0, j + 1);
+      }
+    }
+    return '';
+  }
+
+  // P0：流式 LLM 请求（SSE），边收边检测完整动作 JSON，完整后立即返回执行（减少等待尾巴）
+  async function streamLlm(body, signal, onDelta) {
+    const res = await fetch('/api/llm/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!res.ok) {
+      let j = null;
+      try {
+        j = await res.json();
+      } catch (_) {}
+      throw new Error((j && j.error) || `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let text = '';
+    let final = null;
+    let errMsg = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+          let ev;
+          try {
+            ev = JSON.parse(line.slice(5).trim());
+          } catch (_) {
+            continue;
+          }
+          if (ev.type === 'text') {
+            text += ev.delta || '';
+            if (typeof onDelta === 'function') {
+              const early = onDelta(text);
+              if (typeof early === 'string' && early) {
+                try { await reader.cancel(); } catch (_) {}
+                return { text: early };
+              }
+            }
+          } else if (ev.type === 'done') {
+            final = ev;
+            if (typeof ev.text === 'string' && ev.text) text = ev.text;
+          } else if (ev.type === 'error') {
+            errMsg = ev.error || '模型返回错误';
+          }
+        }
+      }
+    } catch (err) {
+      if (!(err && err.name === 'AbortError') || !signal || !signal.aborted) throw err;
+      throw err;
+    }
+    if (final && final.error) throw new Error(final.error);
+    if (errMsg && !final) throw new Error(errMsg);
+    return { text: final && typeof final.text === 'string' && final.text ? final.text : text };
+  }
+
+  async function callModelStream(body, signal, onDelta) {
+    try {
+      return await streamLlm(body, signal, onDelta);
+    } catch (err) {
+      const emsg = err && err.message ? err.message : String(err);
+      if ((!signal || !signal.aborted) && /stream/i.test(emsg) && !isImageUnsupportedError(emsg)) {
+        // 兼容不支持 stream:true 的中转/本地服务：自动回退非流式
+        const data = await postJson('/api/llm', body, signal);
+        return { text: String((data && data.text) || '') };
+      }
+      throw err;
+    }
+  }
+
+  // P1：智能等待——优先轮询控件树/窗口/DOM 变化，不再反复截图；变化稳定后提前结束
+  function perceptionSignature(p) {
+    if (!p) return '';
+    const ax = p.ax;
+    const br = p.browser;
+    const parts = [];
+    if (ax) {
+      parts.push('app:' + String(ax.app || ''));
+      if (ax.window) parts.push('win:' + [ax.window.x, ax.window.y, ax.window.w, ax.window.h].join(','));
+      const els = Array.isArray(ax.elements) ? ax.elements : [];
+      parts.push(
+        'ax:' +
+          els
+            .slice(0, 80)
+            .map((e) => [e.role, e.title || '', e.value || '', e.desc || '', e.x, e.y, e.w, e.h].join('|'))
+            .join(';')
+      );
+    }
+    if (br) {
+      parts.push('url:' + String(br.url || ''));
+      const els = Array.isArray(br.elements) ? br.elements : [];
+      parts.push(
+        'dom:' +
+          els
+            .slice(0, 40)
+            .map((e) => [e.role, e.text || '', e.x, e.y].join('|'))
+            .join(';')
+      );
+    }
+    return parts.join('||');
+  }
+
+  async function perceptionTextOnly() {
+    try {
+      return await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function smartWait(ms) {
+    const maxMs = clamp(Math.round(Number(ms) || 800), 100, 10000);
+    if (maxMs <= 650) {
+      await sleep(maxMs);
+      return { result: `等待 ${maxMs}ms` };
+    }
+    const t0 = Date.now();
+    const first = await perceptionTextOnly();
+    const sig0 = perceptionSignature(first);
+    if (!sig0 || !first || (!first.ax && !first.browser)) {
+      await sleep(maxMs);
+      return { result: `等待 ${maxMs}ms` };
+    }
+    let lastSig = sig0;
+    let changed = false;
+    let stableSince = 0;
+    await sleep(180);
+    while (Date.now() - t0 < maxMs) {
+      const cur = await perceptionTextOnly();
+      const sig = perceptionSignature(cur);
+      if (sig && sig !== lastSig) {
+        lastSig = sig;
+        changed = true;
+        stableSince = Date.now();
+      } else if (changed && Date.now() - stableSince >= 340) {
+        break;
+      }
+      await sleep(200);
+    }
+    const waited = Date.now() - t0;
+    return {
+      result: changed
+        ? `检测到界面控件/窗口变化并已稳定，提前结束等待（${waited}ms / 上限 ${maxMs}ms，未截图）`
+        : `等待完成（${maxMs}ms 内界面无明显变化，未截图）`,
+    };
+  }
+
+  // P0：坐标复核（双脑思路：用 OCR / 控件树 / DOM 候选独立校验坐标并吸附到候选中心）
+  function verifyClickTarget(a, imgW, imgH, desc) {
+    const isClick = a.action === 'click' || a.action === 'double_click' || a.action === 'right_click';
+    if (!isClick) return { action: a };
+    const x = num(a.x);
+    const y = num(a.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return { action: a };
+    const cands = [];
+    for (const b of state.lastOcr || []) {
+      if (!b) continue;
+      cands.push({ label: String(b.text || ''), x: Math.round((Number(b.x) + Number(b.w) / 2) * imgW), y: Math.round((Number(b.y) + Number(b.h) / 2) * imgH), src: 'OCR' });
+    }
+    const ax = state.lastAx;
+    const off = state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
+    if (ax && Array.isArray(ax.elements)) {
+      for (const el of ax.elements) {
+        const label = String(el.title || el.value || el.desc || '').trim();
+        if (!label) continue;
+        cands.push({ label, x: Math.round(Number(el.x) + Number(el.w) / 2 - ox), y: Math.round(Number(el.y) + Number(el.h) / 2 - oy), src: '控件树' });
+      }
+    }
+    for (const el of state.lastDom || []) {
+      if (!el || !el.text) continue;
+      cands.push({ label: String(el.text), x: Math.round(Number(el.x)), y: Math.round(Number(el.y)), src: 'DOM' });
+    }
+    // 如果动作显式给了 target，独立找目标位置并检查冲突
+    const target = String(a.target || a.expected || '').trim();
+    if (target) {
+      let hit = findOcrBox(state.lastOcr || [], target);
+      let tx = hit ? Math.round((Number(hit.x) + Number(hit.w) / 2) * imgW) : NaN;
+      let ty = hit ? Math.round((Number(hit.y) + Number(hit.h) / 2) * imgH) : NaN;
+      if (!hit) {
+        const domHit = findDomElement(state.lastDom || [], target);
+        if (domHit) {
+          tx = Math.round(Number(domHit.x));
+          ty = Math.round(Number(domHit.y));
+        }
+      }
+      if (Number.isFinite(tx) && Number.isFinite(ty)) {
+        const d = Math.hypot(tx - x, ty - y);
+        if (d > 40) {
+          return { error: `坐标复核冲突：要点击的「${target}」实际在 (${tx}, ${ty})，与模型给的 (${Math.round(x)}, ${Math.round(y)}) 相差 ${Math.round(d)}px，已取消本次点击` };
+        }
+        if (d > 4) return { action: { ...a, x: tx, y: ty }, changed: true, note: `吸附到「${target}」中心 (${tx}, ${ty})` };
+      }
+    }
+    let best = null;
+    let bestD = Infinity;
+    for (const c of cands) {
+      const d = Math.hypot(c.x - x, c.y - y);
+      if (d < bestD) {
+        bestD = d;
+        best = c;
+      }
+    }
+    if (best && bestD >= 5 && bestD <= 26) {
+      return { action: { ...a, x: best.x, y: best.y }, changed: true, note: `坐标复核：吸附到 ${best.src}「${best.label.slice(0, 16)}」中心 (${best.x}, ${best.y})，原坐标 (${Math.round(x)}, ${Math.round(y)})` };
+    }
+    if (best && bestD > 90) {
+      // 仅记录，不取消（可能有意点击空白处）
+      return { action: a, note: `坐标复核：离最近候选「${best.label.slice(0, 12)}」约 ${Math.round(bestD)}px` };
+    }
+    return { action: a };
+  }
+
+  const RISKY_RE = /发送|提交|支付|付款|购买|下单|删除|移除|清空|转账|发布|上传|注销|解绑|格式化|覆盖保存|退出登录|退出账号|卸载|永久删除|立即支付|\bsend\b|\bsubmit\b|\bpay\b|\bbuy\b|\bdelete\b|\bremove\b|\bpublish\b|\bupload\b|\blogout\b|\bcheckout\b|\bpurchase\b/i;
+
+  function detectRiskReason(a, desc, say, imgW, imgH) {
+    if (!['click', 'double_click', 'right_click', 'click_text', 'key'].includes(a.action)) return '';
+    let label = `${say || ''} ${a.say || ''} ${a.reason || ''} ${a.target || ''} ${desc || ''} ${a.text || ''}`;
+    if (a.action === 'click' || a.action === 'double_click' || a.action === 'right_click') {
+      const x = num(a.x);
+      const y = num(a.y);
+      let near = '';
+      let nearD = 32;
+      for (const b of state.lastOcr || []) {
+        if (!b) continue;
+        const cx = (Number(b.x) + Number(b.w) / 2) * imgW;
+        const cy = (Number(b.y) + Number(b.h) / 2) * imgH;
+        const d = Math.hypot(cx - x, cy - y);
+        if (d < nearD) {
+          nearD = d;
+          near = String(b.text || '');
+        }
+      }
+      for (const el of state.lastDom || []) {
+        if (!el || !el.text) continue;
+        const d = Math.hypot(Number(el.x) - x, Number(el.y) - y);
+        if (d < nearD) {
+          nearD = d;
+          near = String(el.text);
+        }
+      }
+      if (near) label += ' ' + near;
+    }
+    if (RISKY_RE.test(label)) {
+      const m = label.match(RISKY_RE);
+      return `命中高风险关键词「${m ? m[0] : '敏感操作'}」`;
+    }
+    return '';
+  }
+
+  async function confirmRisky(desc, reason) {
+    const d = desktop();
+    if (d && typeof d.skydive.confirm === 'function') {
+      try {
+        const r = await d.skydive.confirm({
+          title: 'Astra 请求确认高风险操作',
+          message: `即将执行：${desc}`,
+          detail: `${reason}。这可能是发送、删除、支付或提交等不可逆操作，请确认是否允许 Astra 继续。`,
+        });
+        return Boolean(r && r.ok);
+      } catch (_) {
+        return false;
+      }
+    }
+    try {
+      return window.confirm(`Astra 请求确认高风险操作：${desc}\n${reason}\n确定允许执行吗？`);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function showAsk(question, options) {
+    const box = $('sdAskBox');
+    if (!box) return;
+    const qt = $('sdAskText');
+    if (qt) qt.textContent = '❓ ' + question;
+    const opts = $('sdAskOptions');
+    if (opts) {
+      opts.innerHTML = '';
+      for (const op of options || []) {
+        const b = document.createElement('button');
+        b.className = 'sd-ask-opt';
+        b.textContent = String(op).slice(0, 40);
+        b.addEventListener('click', () => resolveAsk(op));
+        opts.appendChild(b);
+      }
+    }
+    box.classList.remove('hidden');
+  }
+
+  function hideAsk() {
+    const box = $('sdAskBox');
+    if (box) box.classList.add('hidden');
+    const opts = $('sdAskOptions');
+    if (opts) opts.innerHTML = '';
+  }
+
+  function resolveAsk(text) {
+    const r = state.askResolver;
+    if (!r) return;
+    state.askResolver = null;
+    hideAsk();
+    r(String(text || '').trim());
+  }
+
+  async function askUser(question, options) {
+    const q = String(question || '需要你确认一下').slice(0, 320);
+    log('提问', q, 'interject');
+    speak(q);
+    setStatus('等待你的回答：' + q + '（可在下方输入或点 🎤 语音插话回答）', 'paused');
+    pushBar('paused', '❓ ' + q.slice(0, 46));
+    showAsk(q, Array.isArray(options) ? options.filter((x) => typeof x === 'string').slice(0, 5) : []);
+    const answer = await new Promise((resolve) => {
+      state.askResolver = resolve;
+      state._askTimer = setTimeout(() => {
+        if (state.askResolver === resolve) {
+          state.askResolver = null;
+          hideAsk();
+          resolve('');
+        }
+      }, 120000);
+    });
+    if (state._askTimer) clearTimeout(state._askTimer);
+    state._askTimer = null;
+    return String(answer || '').trim();
+  }
+
+  // P2：运行记录（每步截图 + 动作 + 耗时）→ 服务端 data/skydive-runs
+  async function saveRun(status, message) {
+    if (!state.runId || !state.goal) return;
+    const frames = (state.runFrames || []).slice(-30).map((f) => ({
+      step: f.step,
+      desc: f.desc || '',
+      ok: f.ok !== false,
+      ms: f.ms || 0,
+      at: f.at || 0,
+      image: f.image || '',
+    }));
+    try {
+      await postJson('/api/skydive/runs', {
+        id: state.runId,
+        title: state.goal.slice(0, 80),
+        goal: state.goal,
+        model: state.profile ? `${state.profile.name || ''} · ${state.profile.model || ''}` : '',
+        status,
+        summary: String(message || '').slice(0, 500),
+        durationMs: state.runStart ? Date.now() - state.runStart : 0,
+        frames,
+      });
+    } catch (_) {
+      /* 回放保存失败不影响主流程 */
+    }
+  }
+
+  // P0：本地快速通道（不经过大模型直接执行明确指令）
+  async function runFastPath(goal) {
+    const g = String(goal || '').trim().replace(/^[，。！？\s]+|[。！？\s]+$/g, '');
+    if (!g) return { done: false };
+    const stripQuote = (t) => String(t || '').trim().replace(/^["'“”‘’「」]+|["'“”‘’「」]+$/g, '');
+
+    // 1) 打开应用（可选跟一个「输入/键入 XXX」）
+    const openM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|启动|开启|launch|open)\s*(?:一下)?\s*([A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5 .]{0,14}?)(?=\s*(?:然后|并且|并|再|随意|随便|输入|键入|打字|，|,|。|$))/i);
+    if (openM && openM[1]) {
+      const app = openM[1].trim();
+      if (app && !/^(搜索|查找|文件|网页|网址|链接)/.test(app)) {
+        let rest = g.slice(openM[0].length).replace(/^[\s，,。:：]+/, '').trim();
+        log('快速通道', `识别到明确指令：直接打开应用「${app}」（跳过模型）`, 'info');
+        pushBar('running', `快速通道 · 打开 ${app}`);
+        const r = await callTool('open_app', { name: app });
+        if (r && !r.error) {
+          let typed = '';
+          const typeM = rest.match(/^(?:然后|并且|并|再)?\s*(?:随意|随便|帮我|请)?\s*(?:输入|键入|打字|写)\s*(?:一些)?\s*(?:文字|内容|字)?[：: ]?\s*(.*)$/);
+          if (typeM) {
+            let t = stripQuote(typeM[1]);
+            if (!t) t = '你好，Astra 工作台';
+            await sleep(1100);
+            bumpAiInput();
+            const tr = await callTool('type_text', { text: t });
+            if (tr && !tr.error) typed = t;
+            else log('快速通道', '应用已打开，但自动输入失败，交给模型继续：' + ((tr && tr.error) || '未知错误'), 'warn');
+          }
+          if (!rest) {
+            await sleep(500);
+            pendingFastFrames(app, '');
+            return { done: true, summary: `已打开「${app}」` };
+          }
+          if (typed) {
+            pendingFastFrames(app, typed);
+            return { done: true, summary: `已打开「${app}」并输入「${typed}」` };
+          }
+          state.history.push(`快速通道：已直接打开应用「${app}」（不需要再用 Spotlight/开始菜单）`);
+          log('快速通道', `已直接打开「${app}」，剩余任务交给模型继续`, 'info');
+          await sleep(700);
+          return { done: false };
+        }
+        log('快速通道', `直接打开「${app}」失败（${(r && r.error) || '未知错误'}），继续交给模型处理`, 'warn');
+      }
+    }
+
+    // 1.5) 系统级即时命令：固定键位，不截图、不调模型（对齐 Freefall 的 instant commands）
+    const isMac = /Mac/i.test((typeof navigator !== 'undefined' && navigator.platform) || '');
+    const mod = isMac ? 'cmd' : 'ctrl';
+    const quickCmds = [
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:复制|拷贝)(?:一下)?[。！]?$/, mod + '+c', '已复制'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*粘贴(?:一下)?[。！]?$/, mod + '+v', '已粘贴'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*剪切(?:一下)?[。！]?$/, mod + '+x', '已剪切'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*撤销(?:一下|上一步)?[。！]?$/, mod + '+z', '已撤销'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:重做)[。！]?$/, mod + '+shift+z', '已重做'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*全选[。！]?$/, mod + '+a', '已全选'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*保存(?:一下)?[。！]?$/, mod + '+s', '已保存'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:回车|确认|确定)(?:一下)?[。！]?$/, 'Enter', '已按回车'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:取消|退出输入)[。！]?$/, 'Escape', '已按 Esc'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*退格[。！]?$/, 'Backspace', '已退格'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:关闭窗口|关掉窗口)[。！]?$/, mod + '+w', '已关闭窗口'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*最小化(?:窗口)?[。！]?$/ , mod + '+m', '已最小化'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:切换应用|切到上一个应用|切应用)[。！]?$/, mod + '+tab', '已切换应用'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:下一个标签页?|下个标签)[。！]?$/, 'ctrl+tab', '已切到下一个标签'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:上一个标签页?|上个标签)[。！]?$/, 'ctrl+shift+tab', '已切到上一个标签'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:新建标签页?|新标签)[。！]?$/, mod + '+t', '已新建标签'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:新建窗口)[。！]?$/, mod + '+n', '已新建窗口'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:放大|放大一点|放大页面)[。！]?$/, mod + '+=', '已放大'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:缩小|缩小一点|缩小页面)[。！]?$/, mod + '+-', '已缩小'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:刷新|刷新页面)[。！]?$/, mod + '+r', '已刷新'],
+      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:回到桌面|显示桌面)[。！]?$/, 'F11', '已显示桌面'],
+    ];
+    for (const [re, keys, summary] of quickCmds) {
+      if (!re.test(g)) continue;
+      log('快速通道', `即时命令：${summary}（${keys}，不截图不调模型）`, 'info');
+      pushBar('running', `即时命令 · ${summary}`);
+      bumpAiInput();
+      const r = await callTool('key_press', { keys });
+      if (r && !r.error) {
+        state.runFrames.push({ step: 0, desc: `快速通道：${summary}（${keys}）`, ok: true, ms: 0, at: 0, image: '' });
+        return { done: true, summary };
+      }
+      log('快速通道', `即时命令执行失败（${(r && r.error) || '未知错误'}），交给模型处理`, 'warn');
+      break;
+    }
+
+    // 2) 纯滚动
+    const scrollM = g.match(/^(?:请|帮我|帮忙|麻烦)?\s*(向上|往上|向下|往下|向左|往左|向右|往右|上|下|左|右)?\s*(?:滚动|滚|滑动|滑)\s*(.*)$/);
+    if (scrollM && !/打开|输入|搜索|点击|保存/.test(scrollM[2] || '')) {
+      const dirRaw = scrollM[1] || '下';
+      const direction = /上/.test(dirRaw) ? 'up' : /左/.test(dirRaw) ? 'left' : /右/.test(dirRaw) ? 'right' : 'down';
+      const numM = String(scrollM[2] || '').match(/(\d+)/);
+      const amount = clamp(numM ? Number(numM[1]) : 5, 1, 30);
+      log('快速通道', `识别到明确指令：滚动 ${direction} ${amount} 格（跳过模型）`, 'info');
+      pushBar('running', `快速通道 · 滚动 ${direction}`);
+      bumpAiInput();
+      const r = await callTool('scroll', { direction, amount });
+      if (r && !r.error) {
+        state.runFrames.push({ step: 0, desc: `快速通道：滚动 ${direction} ${amount} 格`, ok: true, ms: 0, at: 0, image: '' });
+        return { done: true, summary: `已${direction === 'up' ? '向上' : direction === 'down' ? '向下' : direction === 'left' ? '向左' : '向右'}滚动 ${amount} 格` };
+      }
+    }
+
+    // 3) 纯输入
+    const typeM = g.match(/^(?:请|帮我|帮忙|麻烦)?\s*(?:输入|键入|打字)\s*(?:一下)?\s*[：: ]?\s*(.+)$/);
+    if (typeM && !/打开|窗口|应用|浏览器/.test(typeM[1])) {
+      const t = stripQuote(typeM[1]);
+      if (t) {
+        await guardFront('快速通道输入');
+        log('快速通道', `识别到明确指令：直接输入文字（跳过模型）`, 'info');
+        pushBar('running', '快速通道 · 输入文字');
+        bumpAiInput();
+        const r = await callTool('type_text', { text: t });
+        if (r && !r.error) {
+          state.runFrames.push({ step: 0, desc: `快速通道：输入「${t.slice(0, 30)}」`, ok: true, ms: 0, at: 0, image: '' });
+          return { done: true, summary: `已输入「${t.slice(0, 60)}」` };
+        }
+      }
+    }
+    return { done: false };
+  }
+
+  function pendingFastFrames(app, typed) {
+    state.runFrames.push({
+      step: 0,
+      desc: typed ? `快速通道：打开「${app}」并输入「${typed.slice(0, 30)}」` : `快速通道：打开「${app}」`,
+      ok: true,
+      ms: 0,
+      at: 0,
+      image: '',
+    });
+  }
+
+  /* ------------------------------ P2：固定流程宏（成功流程自动保存，下次同目标零模型零截图回放） ------------------------------ */
+
+  const MACRO_KEY = 'astra.sd.macros';
+
+  function normalizeGoalText(g) {
+    return String(g || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function loadMacros() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(MACRO_KEY) || '[]');
+      return Array.isArray(arr) ? arr.filter((m) => m && m.goal && Array.isArray(m.actions)) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function persistMacros(list) {
+    try {
+      localStorage.setItem(MACRO_KEY, JSON.stringify(list));
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
+  function macroRecordAction(a) {
+    if (state.macroReplay || state.macroInvalid || !a || typeof a.action !== 'string') return;
+    const off = state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
+    const t = a.action;
+    let rec = null;
+    if (t === 'click' || t === 'double_click' || t === 'right_click') {
+      const x = Math.round(num(a.x) + ox);
+      const y = Math.round(num(a.y) + oy);
+      if (Number.isFinite(x) && Number.isFinite(y)) rec = { action: t, x, y };
+    } else if (t === 'drag') {
+      const fx = Math.round(num(a.from_x) + ox);
+      const fy = Math.round(num(a.from_y) + oy);
+      const tx = Math.round(num(a.to_x) + ox);
+      const ty = Math.round(num(a.to_y) + oy);
+      if ([fx, fy, tx, ty].every(Number.isFinite)) rec = { action: 'drag', from_x: fx, from_y: fy, to_x: tx, to_y: ty };
+    } else if (t === 'click_text') {
+      const hit = resolveClickText(a, state.stepW || 1, state.stepH || 1, state.lastOcr, state.lastDom);
+      if (hit) rec = { action: 'click', x: Math.round(hit.x + ox), y: Math.round(hit.y + oy), button: 'left', count: 1 };
+      else state.macroInvalid = true;
+    } else if (t === 'type' || t === 'key' || t === 'scroll' || t === 'open_app' || t === 'wait') {
+      rec = JSON.parse(JSON.stringify(a));
+    }
+    if (rec) {
+      state.macroActions.push(rec);
+      if (state.macroActions.length > 40) state.macroInvalid = true;
+    }
+  }
+
+  function saveMacroFromRun() {
+    if (state.fastPathUsed || state.macroReplay || state.macroInvalid || !state.goal) return false;
+    if (!Array.isArray(state.macroActions) || !state.macroActions.length) return false;
+    const list = loadMacros().filter((m) => normalizeGoalText(m.goal) !== normalizeGoalText(state.goal));
+    list.unshift({ goal: String(state.goal).trim(), actions: state.macroActions.slice(0, 40), savedAt: Date.now() });
+    persistMacros(list.slice(0, 30));
+    return true;
+  }
+
+  async function runMacro(goal) {
+    const list = loadMacros();
+    const m = list.find((x) => normalizeGoalText(x.goal) === normalizeGoalText(goal));
+    if (!m || !m.actions.length) return { done: false };
+    state.macroReplay = true;
+    state.fastPathUsed = true;
+    state.captureOffset = { x: 0, y: 0 };
+    let dims = { w: 0, h: 0 };
+    try {
+      const p = await postJson('/api/perception', { withScreen: true });
+      if (p && p.screen) dims = p.screen;
+    } catch (_) {}
+    const fullW = Number(dims.w) || 9999;
+    const fullH = Number(dims.h) || 9999;
+    state.screenW = fullW;
+    state.screenH = fullH;
+    state.lastOcr = [];
+    state.lastDom = [];
+    state.lastAx = null;
+    log('宏', `命中已保存的宏「${goal.slice(0, 40)}」，共 ${m.actions.length} 步：不调用大模型、不截图`, 'info');
+    pushBar('running', `宏模式 · ${m.actions.length} 步`);
+    for (let i = 0; i < m.actions.length; i++) {
+      if (state.stopped || !state.running) return { done: true };
+      await waitWhilePaused();
+      if (state.stopped || !state.running) return { done: true };
+      const action = m.actions[i];
+      state.step = i + 1;
+      state.stats.macro = (state.stats.macro || 0) + 1;
+      const desc = describeAction(action, fullW, fullH, []);
+      const risk = detectRiskReason(action, desc, '', fullW, fullH);
+      if (risk) {
+        pushBar('paused', `⚠ 等待确认：${desc.slice(0, 36)}`);
+        setStatus(`⚠ 宏里的高风险操作需要你确认：${desc}（${risk}）`, 'paused');
+        const ok = await confirmRisky(desc, risk);
+        if (state.stopped || !state.running) return { done: true };
+        if (!ok) {
+          log('宏', `用户取消高风险操作：${desc}`, 'warn');
+          state.history.push(`宏：${desc} → 用户取消`);
+          return { done: false };
+        }
+      }
+      pushOverlayForAction(action, fullW, fullH, desc, '', []);
+      setStatus(`宏 ${i + 1}/${m.actions.length}：${desc}`);
+      pushBar('running', `宏 ${i + 1}/${m.actions.length} · ${desc}`);
+      let res;
+      try {
+        if (action.action === 'wait') {
+          const sw = await smartWait(clamp(Math.round(num(action.ms) || 800), 100, 10000));
+          res = { result: sw.result };
+        } else {
+          res = await executeAction(action, fullW, fullH, state.controller ? state.controller.signal : undefined, []);
+        }
+      } catch (err) {
+        res = { error: err && err.message ? err.message : String(err) };
+      }
+      if (state.stopped || !state.running) return { done: true };
+      if (res && res.error) {
+        log('宏', `${desc} → 失败：${res.error}`, 'error');
+        state.history.push(`宏 ${i + 1}. ${desc} → 失败：${res.error}`);
+        state.needVisualNext = true;
+        return { done: false };
+      }
+      const rtext = res && res.result ? String(res.result) : '成功';
+      log('宏', `${desc} → ${rtext}`, 'ok');
+      state.history.push(`宏 ${i + 1}. ${desc} → ${rtext}`);
+      state.runFrames.push({ step: i + 1, desc: `宏：${desc}`, ok: true, ms: 0, at: Date.now(), image: '' });
+      renderStats();
+      await sleep(100);
+    }
+    return { done: true, summary: `已按宏完成「${goal}」（${m.actions.length} 步，未调用模型/未截图）` };
+  }
+
+  /* ------------------------------ 回放 UI（P2） ------------------------------ */
+  const replay = { runs: [], meta: null, index: 0, timer: null };
+  function stopReplayTimer() {
+    if (replay.timer) clearInterval(replay.timer);
+    replay.timer = null;
+    const b = $('sdReplayPlay');
+    if (b) b.textContent = '▶ 播放';
+  }
+  function renderReplayFrame() {
+    const frames = (replay.meta && replay.meta.frames) || [];
+    const img = $('sdReplayImg');
+    const empty = $('sdReplayEmpty');
+    const desc = $('sdReplayDesc');
+    const pos = $('sdReplayPos');
+    if (!frames.length) {
+      if (img) img.classList.add('hidden');
+      if (empty) {
+        empty.classList.remove('hidden');
+        empty.textContent = replay.meta ? '这次运行没有记录截图帧' : '暂无回放记录，先运行一次 Skydive 任务吧';
+      }
+      if (desc) desc.textContent = '';
+      if (pos) pos.textContent = '0 / 0';
+      return;
+    }
+    replay.index = clamp(replay.index, 0, frames.length - 1);
+    const f = frames[replay.index];
+    if (img) {
+      if (f.data) {
+        img.src = f.data;
+        img.classList.remove('hidden');
+        if (empty) empty.classList.add('hidden');
+      } else {
+        img.classList.add('hidden');
+        if (empty) {
+          empty.classList.remove('hidden');
+          empty.textContent = '这一步没有截图（快速通道/纯文本步骤）';
+        }
+      }
+    }
+    if (desc) desc.textContent = `第 ${f.step || replay.index + 1} 帧 · ${f.desc || '（无描述）'}\n耗时：${f.ms ? f.ms + ' ms' : '—'} · 状态：${f.ok ? '成功' : '失败'}${replay.meta.summary ? '\n任务结果：' + replay.meta.summary : ''}`;
+    if (pos) pos.textContent = `${replay.index + 1} / ${frames.length}`;
+  }
+  async function loadReplayRun(id) {
+    stopReplayTimer();
+    try {
+      const r = await fetch('/api/skydive/runs/' + encodeURIComponent(id));
+      replay.meta = await r.json();
+      if (!r.ok) replay.meta = null;
+    } catch (_) {
+      replay.meta = null;
+    }
+    replay.index = 0;
+    renderReplayFrame();
+  }
+  async function openReplay() {
+    const modal = $('sdReplayModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    let runs = [];
+    try {
+      const r = await fetch('/api/skydive/runs');
+      const j = await r.json();
+      runs = Array.isArray(j.runs) ? j.runs : [];
+    } catch (_) {
+      runs = [];
+    }
+    replay.runs = runs;
+    const sel = $('sdReplaySelect');
+    if (sel) {
+      sel.innerHTML = '';
+      if (!runs.length) {
+        const o = document.createElement('option');
+        o.value = '';
+        o.textContent = '暂无历史记录';
+        sel.appendChild(o);
+      }
+      for (const run of runs) {
+        const o = document.createElement('option');
+        o.value = run.id;
+        const dt = run.savedAt ? new Date(run.savedAt).toLocaleString('zh-CN', { hour12: false }) : '';
+        o.textContent = `${dt} · ${run.title || run.goal || run.id}（${(run.frames || []).length} 帧）`;
+        sel.appendChild(o);
+      }
+    }
+    replay.meta = null;
+    replay.index = 0;
+    renderReplayFrame();
+    if (runs.length) await loadReplayRun(runs[0].id);
+  }
+  function bindReplay() {
+    const openBtn = $('sdReplayBtn');
+    const modal = $('sdReplayModal');
+    if (!openBtn || !modal) return;
+    openBtn.addEventListener('click', openReplay);
+    const close = $('sdReplayClose');
+    if (close) close.addEventListener('click', () => { stopReplayTimer(); modal.classList.add('hidden'); });
+    modal.addEventListener('click', (e) => { if (e.target === modal) { stopReplayTimer(); modal.classList.add('hidden'); } });
+    const sel = $('sdReplaySelect');
+    if (sel) sel.addEventListener('change', () => { if (sel.value) loadReplayRun(sel.value); });
+    const prev = $('sdReplayPrev');
+    if (prev) prev.addEventListener('click', () => { stopReplayTimer(); replay.index -= 1; renderReplayFrame(); });
+    const next = $('sdReplayNext');
+    if (next) next.addEventListener('click', () => { stopReplayTimer(); replay.index += 1; renderReplayFrame(); });
+    const play = $('sdReplayPlay');
+    if (play) play.addEventListener('click', () => {
+      if (replay.timer) { stopReplayTimer(); return; }
+      const frames = (replay.meta && replay.meta.frames) || [];
+      if (frames.length < 2) return;
+      play.textContent = '⏸ 暂停';
+      replay.timer = setInterval(() => {
+        const total = (replay.meta && replay.meta.frames && replay.meta.frames.length) || 0;
+        if (replay.index >= total - 1) { stopReplayTimer(); return; }
+        replay.index += 1;
+        renderReplayFrame();
+      }, 1300);
+    });
+  }
+
+  let lastEscAt = 0;
+  function bindDoctor() {
+    const b = $('sdDoctor');
+    if (!b || b.dataset.bound === '1') return;
+    b.dataset.bound = '1';
+    b.addEventListener('click', () => {
+      runDoctor();
+    });
+  }
+
+  function bindEscapeInterrupt() {
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !state.running) return;
+      const now = Date.now();
+      if (now - lastEscAt <= 650) {
+        lastEscAt = 0;
+        stopSkydive('已中断（连按 Esc）');
+      } else {
+        lastEscAt = now;
+      }
+    });
+  }
+
+  function pushOverlayForAction(a, imgW, imgH, desc, say, ocrBoxes) {
+    const d = desktop();
+    if (!d) return;
+    // 默认不在屏幕上画动作标记，只保留顶部监听小图标；勾选「显示动作标记」后才画
+    if (!optChecked('sdOverlayChk', false) && state.runMode !== 'dry' && state.runMode !== 'guide') return;
+    const label = (say ? say + ' · ' : '') + desc;
+    const off = state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
+    const fullW = Number(state.screenW) || imgW + ox || 1;
+    const fullH = Number(state.screenH) || imgH + oy || 1;
+    if (a.action === 'click_text') {
+      const hit = resolveClickText(a, imgW, imgH, ocrBoxes, state.lastDom);
+      if (hit) {
+        d.skydive.overlayShow({ kind: 'click', nx: clamp((hit.x + ox) / fullW, 0, 1), ny: clamp((hit.y + oy) / fullH, 0, 1), label }).catch(() => {});
+        return;
+      }
+    }
+    if (a.action === 'click' || a.action === 'double_click' || a.action === 'right_click') {
+      const x = num(a.x);
+      const y = num(a.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        d.skydive.overlayShow({ kind: 'click', nx: clamp((x + ox) / fullW, 0, 1), ny: clamp((y + oy) / fullH, 0, 1), label }).catch(() => {});
+        return;
+      }
+    }
+    if (a.action === 'drag') {
+      const fx = num(a.from_x);
+      const fy = num(a.from_y);
+      const tx = num(a.to_x);
+      const ty = num(a.to_y);
+      if ([fx, fy, tx, ty].every(Number.isFinite)) {
+        d.skydive.overlayShow({
+          kind: 'drag',
+          nx: clamp((fx + ox) / fullW, 0, 1),
+          ny: clamp((fy + oy) / fullH, 0, 1),
+          tnx: clamp((tx + ox) / fullW, 0, 1),
+          tny: clamp((ty + oy) / fullH, 0, 1),
+          label,
+        }).catch(() => {});
+        return;
+      }
+    }
+    d.skydive.overlayShow({ kind: 'label', label }).catch(() => {});
+  }
+
+  /* ------------------------------ 主循环 ------------------------------ */
+
+  async function waitWhilePaused() {
+    while (state.paused && !state.stopped) {
+      await sleep(120);
+    }
+  }
+
+  function skydiveSystem() {
+    return SKYDIVE_SYSTEM_PROMPT + (state.lineMode ? LINE_MODE_PROMPT : '');
+  }
+
+  /* ============ v0.6.0 · P0：流式动作队列（写出一行就执行一行） ============ */
+
+  // 从流式文本里取出下一个完整 JSON 值（NDJSON 一行一动作 / 单个对象都能识别）
+  function extractNextJson(text, from) {
+    let i = Math.max(0, from || 0);
+    while (i < text.length && text[i] !== '{') i += 1;
+    if (i >= text.length) return null;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let j = i; j < text.length; j++) {
+      const c = text[j];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === '\\') esc = true;
+        else if (c === '"') inStr = false;
+        continue;
+      }
+      if (c === '"') inStr = true;
+      else if (c === '{') depth += 1;
+      else if (c === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const raw = text.slice(i, j + 1);
+          try {
+            return { value: JSON.parse(raw), end: j + 1 };
+          } catch (_) {
+            return { value: null, end: j + 1 };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function createLiveStream() {
+    const live = { actions: [], say: '', raw: '', ended: false, error: null, cursor: 0, firstAt: 0 };
+    live.wake = () => {
+      const w = live.tick;
+      live.tick = null;
+      if (w) w();
+    };
+    live.feed = (text) => {
+      live.raw = String(text || '');
+      let guard = 0;
+      while (guard++ < 200) {
+        const next = extractNextJson(live.raw, live.cursor);
+        if (!next) break;
+        live.cursor = next.end;
+        const v = next.value;
+        if (!v || typeof v !== 'object') continue;
+        if (v.say && !live.say) live.say = String(v.say);
+        const list = Array.isArray(v.actions) ? v.actions : v.action ? [v] : [];
+        for (const a of list) {
+          if (a && typeof a === 'object' && a.action) {
+            live.actions.push(a);
+            if (!live.firstAt) live.firstAt = Date.now();
+          }
+        }
+        live.wake();
+      }
+    };
+    return live;
+  }
+
+  async function waitForAction(live, index) {
+    for (;;) {
+      if (live.actions.length > index) return true;
+      if (live.ended) return false;
+      await new Promise((resolve) => {
+        live.tick = resolve;
+        setTimeout(() => {
+          if (live.tick === resolve) live.tick = null;
+          resolve();
+        }, 1500);
+      });
+    }
+  }
+
+  /* ============ v0.6.0 · P0：决策模型（规划 / 判断分工） ============ */
+
+  function resolveDeciderProfile() {
+    const sel = $('sdDecider');
+    const v = sel ? String(sel.value || '') : '';
+    if (v === 'off') return null;
+    if (v && v !== 'main') {
+      const list = typeof allProfiles === 'function' ? allProfiles() : [];
+      const hit = list.find((x) => x && x.id === v);
+      if (hit) return hit;
+    }
+    return state.profile || null;
+  }
+
+  function axDigest() {
+    const ax = state.lastAx;
+    if (ax && Array.isArray(ax.elements) && ax.elements.length) {
+      return ax.elements
+        .slice(0, 24)
+        .map((el) => `${el.role || ''}「${String(el.title || el.value || el.desc || '').slice(0, 30)}」`)
+        .filter((t) => !/「」$/.test(t))
+        .join('；');
+    }
+    if (state.lastOcr && state.lastOcr.length) {
+      return state.lastOcr
+        .slice(0, 24)
+        .map((b) => String(b.text || '').slice(0, 24))
+        .join(' / ');
+    }
+    return '';
+  }
+
+  async function askDecider(question) {
+    const p = state.deciderProfile;
+    if (!p || !state.deciderEnabled) return null;
+    const system =
+      '你是桌面操作任务的结果校验器。只根据给出的证据判断“用户目标是否已经在界面上真的完成”，不要臆测、不要替主模型找理由。只输出一个 JSON：{"done":true 或 false,"hint":"未完成时用一句话说明还差什么"}';
+    const msg = [
+      '用户目标：' + state.goal,
+      question,
+      '最近操作记录：',
+      state.history.slice(-8).join('\n') || '（无）',
+      '当前界面控件/文字：' + (axDigest() || '（无）'),
+      '当前本机时间：' + new Date().toLocaleString('zh-CN'),
+    ].join('\n');
+    try {
+      const out = await postJson('/api/llm', {
+        provider: Object.assign({}, p, { maxTokens: 120, temperature: 0 }),
+        system,
+        messages: [{ role: 'user', content: msg }],
+        tools: [],
+      });
+      const text = String((out && out.text) || '').trim();
+      const m = text.match(/\{[\s\S]*\}/);
+      if (!m) return null;
+      const j = JSON.parse(m[0]);
+      state.stats.decide = (state.stats.decide || 0) + 1;
+      return { done: j.done === true || j.done === 'true', hint: String(j.hint || '').slice(0, 120) };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* ============ v0.6.0 · P0：变化帧感知（模型思考期间只留变化画面） ============ */
+
+  function stopFrameWatch() {
+    if (state.watch && state.watch.timer) {
+      clearTimeout(state.watch.timer);
+      state.watch.timer = null;
+    }
+  }
+
+  function startFrameWatch(step, perception, screenInfo) {
+    stopFrameWatch();
+    if (!state.frameWatch) return;
+    if (state.privateMode) return;
+    const mode = state.shotMode || 'auto';
+    if (mode === 'text') return;
+    const myToken = state.token;
+    state.watch.timer = setTimeout(async () => {
+      if (state.stopped || myToken !== state.token || !state.running) return;
+      try {
+        const region = pickWindowRegion(perception, screenInfo);
+        const args = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
+        const shot = await callTool('screenshot', args);
+        if (!shot || shot.error || !shot.images || !shot.images[0] || !shot.images[0].data) return;
+        const img = shot.images[0];
+        const fp = String(img.data.length) + ':' + img.data.slice(0, 160) + ':' + img.data.slice(-160);
+        const prev = state.watch.last;
+        if (prev && prev.fp === fp) {
+          prev.at = Date.now();
+          return;
+        }
+        const dims = String(shot.result || '').match(/(\d+)\s*x\s*(\d+)\s*像素/);
+        state.watch.last = {
+          img,
+          fp,
+          w: dims ? Number(dims[1]) : 0,
+          h: dims ? Number(dims[2]) : 0,
+          region,
+          at: Date.now(),
+          step,
+        };
+        state.watch.seq = (state.watch.seq || 0) + 1;
+        state.stats.frames = (state.stats.frames || 0) + 1;
+        if (state.lastShotFp && state.lastShotFp !== fp) {
+          state.watchChanged = true;
+        }
+      } catch (_) {}
+    }, 900);
+  }
+
+  function takeFreshFrame(maxAgeMs) {
+    const w = state.watch && state.watch.last;
+    if (!w) return null;
+    if (Date.now() - w.at > (maxAgeMs || 2500)) return null;
+    return w;
+  }
+
+  async function loop() {
+    const myToken = state.token;
+    const profile = state.profile;
+    try {
+      // P0：先最小化主窗口再截首帧，避免“截图→最小化→再截图”的重复全屏截图
+      if (!state.firstShotDone && !state.macroReplay) {
+        const d0 = desktop();
+        if (d0 && typeof d0.skydive.minimizeMain === 'function') {
+          try { d0.skydive.minimizeMain(); } catch (_) {}
+          await sleep(260);
+        }
+        state.firstShotDone = true;
+      }
+
+      for (let step = 1; step <= state.maxSteps; step++) {
+        if (state.stopped || myToken !== state.token) return;
+        await waitWhilePaused();
+        if (state.stopped || myToken !== state.token) return;
+
+        state.step = step;
+        const wantOcr = optChecked('sdOcrChk', true) && state.shotMode !== 'text';
+        const wantAx = optChecked('sdAxChk', true);
+        const shotMode = state.shotMode || 'auto';
+        const e = els();
+
+        // 1) 先做不截图的感知：控件树 + 浏览器 DOM + 主屏尺寸
+        setStatus(`第 ${step} 步：读取界面控件…`);
+        pushBar('running', `第 ${step} 步 · 控件/DOM…`);
+        let perception = { ocr: null, ax: null, browser: null, screen: null };
+        const tPer0 = Date.now();
+        try {
+          perception = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false });
+        } catch (_) {
+          perception = { ocr: null, ax: null, browser: null, screen: null };
+        }
+        state.stats.ax = (state.stats.ax || 0) + 1;
+        state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tPer0);
+        if (state.stopped || myToken !== state.token) return;
+
+        const screenInfo =
+          perception && perception.screen && perception.screen.w
+            ? perception.screen
+            : perception && perception.ax && perception.ax.screen && perception.ax.screen.w
+            ? perception.ax.screen
+            : null;
+        if (screenInfo && screenInfo.w) {
+          state.screenW = Number(screenInfo.w);
+          state.screenH = Number(screenInfo.h);
+        }
+
+        // 感知阶段就发现工作台自己站在前台（面板被拉起 / 对话框 / 系统激活）：先把它收回去，再截图与点击
+        if (perception && perception.ax && /astra|工作台/i.test(String(perception.ax.app || '')) && !state.macroReplay) {
+          await guardFront('感知到工作台在前台');
+          if (state.stopped || myToken !== state.token) return;
+        }
+        const axCount = perception.ax && Array.isArray(perception.ax.elements) ? perception.ax.elements.length : 0;
+        const domCount = perception.browser && Array.isArray(perception.browser.elements) ? perception.browser.elements.length : 0;
+        const usableText = (wantAx && axCount >= 2) || domCount >= 2;
+
+        // 2) 按截图策略决定是否截图：自动按需 / 视觉每步 / 文本不截图
+        let needShot = false;
+        if (shotMode === 'vision') needShot = true;
+        else if (shotMode === 'text') needShot = false;
+        else needShot = !usableText || Boolean(state.needVisualNext);
+
+        let img = null;
+        let imgW = screenInfo ? Number(screenInfo.w) || 0 : 0;
+        let imgH = screenInfo ? Number(screenInfo.h) || 0 : 0;
+        let shotResult = '';
+        let shotFile = '';
+        let region = null;
+
+        if (needShot) {
+          setStatus(`第 ${step} 步：截取屏幕…`);
+          pushBar('running', `第 ${step} 步 · 截图…`);
+          const tShot = Date.now();
+          let shot = null;
+          const wf = takeFreshFrame(2500);
+          if (wf && wf.img && wf.w) {
+            // v0.6.0：模型思考期间刚抓到的变化帧仍然新鲜，直接复用，省一次截屏往返
+            region = wf.region || null;
+            shot = { images: [wf.img], result: `截图：${wf.w}x${wf.h} 像素（复用思考期间的变化帧）` };
+            state.stats.frameReuse = (state.stats.frameReuse || 0) + 1;
+            log(`#${step}`, '复用思考期间捕获的变化帧（本次未重新截屏）', 'info');
+          } else {
+            region = pickWindowRegion(perception, screenInfo);
+            if (state.privateMode && !region) {
+              throw new Error('私有模式只截取前台应用窗口，但读不到前台窗口边框（前台可能没有应用窗口），已拒绝整屏截图');
+            }
+            const shotArgs = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
+            shot = await callTool('screenshot', shotArgs);
+            if ((!shot || shot.error) && region && !state.privateMode) {
+              log(`#${step}`, '活动窗口截图失败，改用整屏截图：' + ((shot && shot.error) || '未知错误'), 'warn');
+              region = null;
+              shot = await callTool('screenshot', {});
+            }
+            state.stats.screenshots += 1;
+          }
+          if (state.stopped || myToken !== state.token) return;
+          if (!shot || shot.error) throw new Error('截图失败：' + ((shot && shot.error) || '未知错误'));
+          img = shot.images && shot.images[0];
+          if (!img || !img.data) throw new Error('截图没有返回图片数据');
+          shotResult = String(shot.result || '');
+          const dims = shotResult.match(/(\d+)\s*x\s*(\d+)\s*像素/);
+          imgW = dims ? Number(dims[1]) : 0;
+          imgH = dims ? Number(dims[2]) : 0;
+          if (!imgW || !imgH) throw new Error('无法从截图结果解析屏幕尺寸');
+          state.screenW = state.screenW || imgW;
+          state.screenH = state.screenH || imgH;
+          state.captureOffset = region ? { x: region.x, y: region.y } : { x: 0, y: 0 };
+          state.needVisualNext = false;
+          state.lastHadImage = true;
+          state.stats.shotMs = (state.stats.shotMs || 0) + (Date.now() - tShot);
+
+          if (e && e.preview) {
+            e.preview.src = `data:${img.mime || 'image/jpeg'};base64,${img.data}`;
+            e.preview.classList.remove('hidden');
+            if (e.previewEmpty) e.previewEmpty.classList.add('hidden');
+            if (e.previewBadge) {
+              e.previewBadge.classList.remove('hidden');
+              e.previewBadge.textContent = region ? 'LIVE · 窗口' : 'LIVE';
+            }
+          }
+
+          const fp = String(img.data.length) + ':' + img.data.slice(0, 160) + ':' + img.data.slice(-160);
+          const sameFrame =
+            step > 1 &&
+            state.lastShotFp === fp &&
+            state.lastFrameMeta &&
+            state.lastFrameMeta.w === imgW &&
+            state.lastFrameMeta.h === imgH &&
+            state.lastFrameMeta.offset &&
+            state.lastFrameMeta.offset.x === state.captureOffset.x &&
+            state.lastFrameMeta.offset.y === state.captureOffset.y;
+          if (step > 1 && state.lastShotFp) {
+            if (fp === state.lastShotFp) {
+              const lastH = state.history[state.history.length - 1] || '';
+              if (!/动作后截图对比/.test(lastH)) {
+                state.history.push('⚠️ 动作后截图对比：屏幕画面与上一步完全相同，上一步操作可能没有生效，下一步请换一种方法，不要重复同样的动作；确实做不到就输出 done。');
+                log(`#${step}`, '动作后截图对比：屏幕没有变化，已提醒模型换方法', 'warn');
+              }
+            } else {
+              state.history.push('动作后截图对比：屏幕已发生变化 ✓');
+            }
+          }
+          state.lastShotFp = fp;
+
+          // P0：缓存与变化检测——画面和区域都没变时复用上一步 OCR 结果
+          if (wantOcr) {
+            const fm = shotResult.match(/截图文件：([^\n]+)/);
+            shotFile = fm ? fm[1].trim() : '';
+          }
+          if (wantOcr && shotFile) {
+            const cachedOcr =
+              sameFrame && state.lastFrameOcr && state.lastFrameOcr.fp === fp && state.lastFrameOcr.w === imgW && state.lastFrameOcr.h === imgH
+                ? state.lastFrameOcr.ocr
+                : null;
+            if (cachedOcr) {
+              perception.ocr = cachedOcr;
+              state.stats.reused += 1;
+              log(`#${step}`, '画面与上一步一致，复用缓存的 OCR 文字坐标（未重复识别）', 'info');
+            } else {
+              const tOcr = Date.now();
+              try {
+                const o = await postJson('/api/perception', { file: shotFile, withOcr: true });
+                perception.ocr = o && o.ocr ? o.ocr : null;
+              } catch (_) {
+                perception.ocr = null;
+              }
+              state.stats.ocr = (state.stats.ocr || 0) + 1;
+              state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tOcr);
+              state.lastFrameOcr = { fp, w: imgW, h: imgH, ocr: perception.ocr };
+            }
+          }
+          state.lastFrameMeta = { w: imgW, h: imgH, offset: { x: state.captureOffset.x, y: state.captureOffset.y }, fp };
+        } else {
+          // 不截图：仅用控件树/DOM 文字感知
+          state.captureOffset = { x: 0, y: 0 };
+          state.lastHadImage = false;
+          state.needVisualNext = false;
+          state.stats.textSteps += 1;
+          if (!imgW || !imgH) {
+            imgW = 1728;
+            imgH = 1117;
+          }
+          if (e && e.preview) {
+            e.preview.classList.add('hidden');
+            if (e.previewEmpty) {
+              e.previewEmpty.classList.remove('hidden');
+              e.previewEmpty.textContent =
+                shotMode === 'text' ? '文本感知模式：本步未截图，仅使用控件树/DOM 坐标' : '本步文字信息足够，未截图（需要看图时模型会请求见 see）';
+            }
+            if (e.previewBadge) {
+              e.previewBadge.classList.remove('hidden');
+              e.previewBadge.textContent = 'TEXT · 未截图';
+            }
+          }
+        }
+
+        if (state.stopped || myToken !== state.token) return;
+
+        // v0.6.0：私有模式过滤密码框等敏感控件
+        if (state.privateMode && perception.ax && Array.isArray(perception.ax.elements)) {
+          const before = perception.ax.elements.length;
+          perception.ax.elements = perception.ax.elements.filter(
+            (el) => !/secure|password|密码/i.test(String(el.role || '') + ' ' + String(el.subrole || '') + ' ' + String(el.desc || ''))
+          );
+          const removed = before - perception.ax.elements.length;
+          if (removed > 0) log(`#${step}`, `私有模式已屏蔽 ${removed} 个密码类控件`, 'info');
+        }
+        // 若用户关闭了「控件树」，不把仅用于取窗口边框的 AX 元素喂给模型
+        if (!wantAx && perception.ax) {
+          perception.ax = Object.assign({}, perception.ax, { elements: [] });
+        }
+        state.lastOcr = perception && perception.ocr && Array.isArray(perception.ocr.boxes) ? perception.ocr.boxes : [];
+        state.lastAx = perception && perception.ax ? perception.ax : null;
+        state.lastDom = perception && perception.browser && Array.isArray(perception.browser.elements) ? perception.browser.elements : [];
+        state.stepW = imgW;
+        state.stepH = imgH;
+        renderStats();
+
+        setStatus(`第 ${step} 步：思考下一步…`);
+        pushBar('running', `第 ${step} 步 · 思考中…`);
+
+        const prompt = buildPrompt(state.goal, imgW, imgH, state.history, state.interjections, perception);
+        state.interjections = [];
+        const hasImage = Boolean(state.lastHadImage && img && img.data);
+        const makeBody = (withImage) => {
+          const msg = { role: 'user', content: prompt };
+          if (withImage && img) msg.images = [{ mime: img.mime || 'image/jpeg', data: img.data }];
+          return { provider: profile, system: skydiveSystem(), messages: [msg], tools: [] };
+        };
+
+        // v0.6.0 · P0：逐行流式执行 —— 模型每写出一行完整动作就立刻执行，不等整段生成完
+        state.controller = new AbortController();
+        const signal = state.controller.signal;
+        const tModel = Date.now();
+
+        const runStream = (withImage) => {
+          const live = createLiveStream();
+          live.p = callModelStream(makeBody(!state.textOnly && withImage), signal, (partialText) => {
+            if (state.stopped || myToken !== state.token) return '';
+            live.feed(partialText);
+            // 与 Freefall 一致：首个动作一到就返回，不再等整段；其余动作边收边执行
+            setStatus(`第 ${step} 步：思考中…（已收到 ${live.actions.length} 个动作，动作到齐即执行）`);
+            return '';
+          })
+            .then((r) => {
+              if (!live.raw) live.raw = String((r && r.text) || '');
+            })
+            .catch((e) => {
+              live.error = e;
+            })
+            .finally(() => {
+              live.ended = true;
+              live.wake();
+            });
+          return live;
+        };
+
+        // 变化帧：模型开始规划就挂上帧监听（只保留变化画面，下一步可直接复用）
+        startFrameWatch(step, perception, screenInfo);
+
+        let cur = runStream(Boolean(hasImage));
+        await waitForAction(cur, 0);
+        if (state.stopped || myToken !== state.token) return;
+
+        if (!cur.actions.length) {
+          const emsg = cur.error && cur.error.message ? cur.error.message : cur.error ? String(cur.error) : '';
+          if (!state.textOnly && hasImage && emsg && isImageUnsupportedError(emsg)) {
+            const hasPerception =
+              (state.lastOcr && state.lastOcr.length > 0) ||
+              (state.lastDom && state.lastDom.length > 0) ||
+              Boolean(state.lastAx && Array.isArray(state.lastAx.elements) && state.lastAx.elements.length);
+            if (!hasPerception) {
+              throw new Error(
+                `当前模型「${profile.model || profile.name}」不支持图片输入，且这一步没有拿到 OCR 文字、控件树或网页 DOM（${emsg}）。请换用支持图片的视觉模型（如智谱 glm-4v-flash / glm-4.5v、qwen3-vl:8b），或在面板开启「OCR 文字定位」「控件树」后重试。`
+              );
+            }
+            state.textOnly = true;
+            state.autoTextOnly = true;
+            rememberTextOnly(profile);
+            log(
+              `#${step}`,
+              `当前模型「${profile.model || profile.name}」不接受图片输入，已自动切换为纯文本模式（OCR 文字 + 控件树 + DOM 坐标）；建议换用视觉模型（如智谱 glm-4v-flash、qwen3-vl:8b）`,
+              'warn'
+            );
+            setStatus(`第 ${step} 步：当前模型不支持图片，自动改用 OCR/控件树文字模式…`, 'warn');
+            state.controller = new AbortController();
+            cur = runStream(false);
+            await waitForAction(cur, 0);
+            if (state.stopped || myToken !== state.token) return;
+          } else if (cur.error) {
+            throw cur.error;
+          }
+        }
+
+        state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel);
+        renderStats();
+
+        const rawTrim = String(cur.raw || '').trim();
+        if (!cur.actions.length) {
+          state.controller = null;
+          state.history.push(`${step}. 模型输出无法解析为 JSON：${rawTrim.slice(0, 120).replace(/\s+/g, ' ')}`);
+          log(`#${step}`, '模型输出不是合法动作 JSON，下一步重试：' + rawTrim.slice(0, 100).replace(/\s+/g, ' '), 'warn');
+          continue;
+        }
+        // 模型思考期间用户刚插话：放弃这次动作，立刻按新指令重新思考
+        if (state.interjections.length) {
+          try { state.controller.abort(); } catch (_) {}
+          state.controller = null;
+          log(`#${step}`, '收到用户插话，放弃本次动作并重新规划', 'interject');
+          continue;
+        }
+
+        // 防止模型卡死循环：连续返回同样的动作
+        const sigOf = (list) => list.map((a) => JSON.stringify(a)).join('|');
+        const sig = sigOf(cur.actions.slice(0, 3));
+        if (sig && sig === state.lastSig) state.sameSigCount += 1;
+        else {
+          state.lastSig = sig;
+          state.sameSigCount = 1;
+        }
+        if (state.sameSigCount >= 4) {
+          log(`#${step}`, `连续 ${state.sameSigCount} 步重复完全相同的操作，可能没有生效，已自动停止`, 'warn');
+          try { state.controller.abort(); } catch (_) {}
+          state.controller = null;
+          finish('done', `没能完成：连续 ${state.sameSigCount} 步重复相同操作但仍未生效，已自动停止（最近动作：${describeAction(cur.actions[0], imgW, imgH, state.lastOcr)}）。`);
+          return;
+        }
+        if (state.sameSigCount === 2) {
+          state.history.push('⚠️ 刚才连续两步是完全相同的动作；如果屏幕没有变化，下一步必须换方法，不要重复。');
+        }
+        // 卡住时让决策模型判断是“已完成后台”还是“该换方法”
+        if (state.sameSigCount === 3 && state.deciderEnabled && state.deciderProfile && state.decideCount < 2) {
+          const verd = await askDecider('主模型连续输出完全相同的动作，界面可能没有反应。请判断用户目标现在是否已经完成？');
+          if (state.stopped || myToken !== state.token) return;
+          if (verd && verd.done) {
+            try { state.controller.abort(); } catch (_) {}
+            state.controller = null;
+            log(`#${step}`, '决策模型判断任务其实已经完成，提前收尾', 'info');
+            finish('done', `任务已完成（决策模型复核确认，界面已呈现结果）`);
+            return;
+          }
+          state.decideCount += 1;
+        }
+
+        const frame = { step, desc: '', ok: true, ms: 0, at: Date.now(), image: img ? img.data : '' };
+        state.runFrames.push(frame);
+        if (state.runFrames.length > 30) state.runFrames.shift();
+
+        // 逐行消费动作队列：写出一行执行一行
+        for (let i = 0; ; i++) {
+          const hasAction = await waitForAction(cur, i);
+          if (!hasAction) break;
+          if (state.stopped || myToken !== state.token) return;
+          await waitWhilePaused();
+          if (state.stopped || myToken !== state.token) return;
+
+          const actions = cur.actions;
+          const batchTotal = actions.length;
+          const say = cur.say;
+          const action = actions[i];
+          if (!action) continue;
+          // 模型请求查看屏幕（按需截图）
+          if (action.action === 'see') {
+            if (state.shotMode === 'text') {
+              state.seeCount = (state.seeCount || 0) + 1;
+              log(`#${step}`, '当前是「文本感知（不截图）」模式，忽略模型的查看屏幕请求；请依据控件树/DOM 继续', 'warn');
+              state.history.push(`${step}. 当前为文本感知模式，不截图；请依据控件树/DOM 继续，信息不足就直接输出 done 说明原因。`);
+              if (state.seeCount >= 2) {
+                finish('error', '当前为「文本感知（不截图）」模式，但模型需要查看屏幕才能继续：请把截图策略切换为「自动按需」或「视觉模式」，或确认控件树/DOM 信息足够。');
+                return;
+              }
+            } else if (state.lastHadImage) {
+              log(`#${step}`, '模型请求查看屏幕，但本步已经提供了截图，已忽略该请求', 'warn');
+              state.history.push(`${step}. 已提供截图，忽略重复的 see 请求`);
+            } else {
+              state.needVisualNext = true;
+              state.history.push(`${step}. 请求查看当前屏幕截图（下一步按需提供）`);
+              log(`#${step}`, '模型请求查看屏幕截图，下一步将按需截图', 'info');
+              setStatus(`第 ${step} 步：模型需要查看屏幕，下一步截图…`);
+            }
+            break;
+          }
+          if (action.action === 'say') {
+            const msgSay = String(action.say || action.text || action.summary || say || '').trim();
+            if (msgSay) {
+              log(`#${step}`, msgSay, 'ok');
+              state.history.push(`${step}. 回答：${msgSay}`);
+            }
+            // 逐行模式下 say 可能只是进度说明：给后面还没写完的动作一点时间
+            if (!cur.ended) {
+              await sleep(700);
+              if (state.stopped || myToken !== state.token) return;
+              if (cur.actions.length > i + 1) continue;
+            }
+            if (i === cur.actions.length - 1) {
+              frame.desc = frame.desc || `回答：${msgSay.slice(0, 40)}`;
+              finish('done', msgSay || say || '好的');
+              return;
+            }
+            continue;
+          }
+          if (action.action === 'done') {
+            const summary = String(action.summary || action.say || say || '任务已完成').slice(0, 500);
+            // v0.6.0 · P0：决策模型复核完成度，避免主模型“自说自话”地宣布完成
+            if (state.deciderEnabled && state.deciderProfile && state.decideCount < 2 && step >= 2) {
+              setStatus(`第 ${step} 步：决策模型复核是否真的完成…`);
+              const verd = await askDecider('主模型认为任务已经完成，请复核界面上是否真的达成用户目标。');
+              if (state.stopped || myToken !== state.token) return;
+              if (verd && verd.done === false && verd.hint) {
+                state.decideCount += 1;
+                log(`#${step}`, `决策模型复核：还没完成（${verd.hint}），继续执行`, 'warn');
+                state.history.push(`${step}. 决策模型复核：任务尚未完成 —— ${verd.hint}`);
+                setStatus(`决策模型判断还差一步：${verd.hint}`, 'warn');
+                break;
+              }
+              if (verd) log(`#${step}`, '决策模型复核：确认已完成', 'info');
+            }
+            frame.desc = frame.desc ? frame.desc + ' → 完成' : '完成';
+            finish('done', summary);
+            return;
+          }
+          // P1：模型主动提问，等用户语音/输入回答后继续
+          if (action.action === 'ask') {
+            const q = String(action.question || action.text || action.say || '需要你确认一下').trim();
+            frame.desc = frame.desc ? frame.desc + ' → 提问' : '向用户提问';
+            const ans = await askUser(q, action.options);
+            if (state.stopped || myToken !== state.token) return;
+            if (ans) {
+              log(`#${step}`, `用户回答：${ans}`, 'ok');
+              state.history.push(`${step}. 提问：${q.slice(0, 80)} → 用户回答：${ans}`);
+              setStatus(`已收到回答，继续执行：${ans}`);
+              pushBar('running', `已收到回答：${ans.slice(0, 34)}`);
+            } else {
+              state.history.push(`${step}. 提问：${q.slice(0, 80)} → 用户没有回答（已跳过）`);
+            }
+            break; // 让下一步模型带着回答重新规划
+          }
+
+          const batchTag = batchTotal > 1 ? `批处理 ${i + 1}/${batchTotal} · ` : '';
+          let desc = describeAction(action, imgW, imgH, state.lastOcr);
+          const subSay = i === 0 ? say : '';
+          frame.desc = frame.desc ? frame.desc + ' → ' + desc : desc;
+
+          // P0：坐标复核 + 吸附
+          const ver = verifyClickTarget(action, imgW, imgH, desc);
+          if (ver.error) {
+            log(`#${step}`, ver.error, 'error');
+            state.history.push(`${step}. ${desc} → 失败：${ver.error}`);
+            frame.ok = false;
+            frame.desc = frame.desc + '（复核冲突已取消）';
+            state.needVisualNext = true;
+            state.macroInvalid = true;
+            break;
+          }
+          if (ver.action) action.x = ver.action.x !== undefined ? ver.action.x : action.x;
+          if (ver.action) action.y = ver.action.y !== undefined ? ver.action.y : action.y;
+          if (ver.changed && ver.note) {
+            log(`#${step}`, ver.note, 'info');
+            desc = describeAction(action, imgW, imgH, state.lastOcr);
+          } else if (ver.note) {
+            log(`#${step}`, ver.note, 'info');
+          }
+
+          // P1：不可逆操作审批（发送 / 删除 / 支付 / 提交等）
+          const risk = detectRiskReason(action, desc, subSay || say, imgW, imgH);
+          if (risk) {
+            pushBar('paused', `⚠ 等待确认：${desc.slice(0, 36)}`);
+            setStatus(`⚠ 高风险操作需要你确认：${desc}（${risk}）`, 'paused');
+            log(`#${step}`, `⚠ 不可逆操作审批：${desc}（${risk}）`, 'warn');
+            const ok = await confirmRisky(desc, risk);
+            if (state.stopped || myToken !== state.token) return;
+            if (!ok) {
+              log(`#${step}`, '用户取消了这次高风险操作，已跳过并重新规划', 'warn');
+              state.history.push(`${step}. ${desc} → 用户取消（高风险操作未执行）`);
+              frame.ok = false;
+              frame.desc = frame.desc + '（用户取消）';
+              state.macroInvalid = true;
+              setStatus('已取消高风险操作，下一步重新规划…', 'paused');
+              pushBar('running', '已取消高风险操作，重新规划…');
+              break;
+            }
+            log(`#${step}`, '已确认执行高风险操作', 'ok');
+            pushBar('running', `第 ${step} 步 · ${desc}`);
+          }
+
+          // v0.6.0 · P1：运行模式门控 —— 预演/讲解只标注，不产生任何真实输入
+          const runMode = state.runMode || 'act';
+          if (runMode === 'dry' || runMode === 'guide') {
+            const explain = String(subSay || say || action.say || '').trim();
+            const label = runMode === 'guide' ? `讲解：${explain || desc}` : `预演：${desc}`;
+            pushOverlayForAction(action, imgW, imgH, batchTag + label, '', state.lastOcr);
+            state.stats.preview = (state.stats.preview || 0) + 1;
+            state.macroInvalid = true;
+            log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式' : '预演模式'}，未执行真实操作）`, 'info');
+            if (runMode === 'guide' && explain) speak(explain);
+            state.history.push(`${step}${batchTotal > 1 ? '.' + (i + 1) : ''}. [${runMode === 'guide' ? '讲解' : '预演'}] ${desc}${explain ? '：' + explain : ''}（未执行）`);
+            frame.desc = frame.desc + (runMode === 'guide' ? '（讲解）' : '（预演）');
+            await sleep(600);
+            continue;
+          }
+
+          if (/^(click|double_click|right_click|click_text|drag|type|key|scroll)$/.test(String(action.action))) {
+            await guardFront(desc);
+            if (state.stopped || myToken !== state.token) return;
+          }
+
+          macroRecordAction(action);
+          pushOverlayForAction(action, imgW, imgH, batchTag + desc, subSay, state.lastOcr);
+          setStatus(`第 ${step} 步${batchTotal > 1 ? '（' + (i + 1) + '/' + batchTotal + '）' : ''}：${desc}${subSay ? '（' + subSay + '）' : ''}`);
+          pushBar('running', `第 ${step} 步${batchTotal > 1 ? ' · ' + (i + 1) + '/' + batchTotal : ''} · ${desc}`);
+
+          // P2：先预览再执行（可选）
+          if (optChecked('sdDryChk', false)) {
+            log(`#${step}`, `动作预览（1.2 秒后执行）：${desc}`, 'info');
+            await sleep(1200);
+            if (state.stopped || myToken !== state.token) return;
+          }
+
+          const tAct = Date.now();
+          let res;
+          try {
+            if (desktop() && typeof desktop().skydive.setActing === 'function') desktop().skydive.setActing(true);
+            bumpAiInput();
+            if (action.action === 'wait') {
+              const sw = await smartWait(clamp(Math.round(num(action.ms) || 800), 100, 10000));
+              res = { result: sw.result };
+            } else {
+              res = await executeAction(action, imgW, imgH, state.controller ? state.controller.signal : undefined, state.lastOcr);
+            }
+          } catch (err) {
+            if (state.stopped || myToken !== state.token) return;
+            res = { error: err && err.message ? err.message : String(err) };
+          }
+          frame.ms += Date.now() - tAct;
+          if (state.stopped || myToken !== state.token) return;
+
+          const tag = `#${step}${batchTotal > 1 ? '·' + (i + 1) : ''}`;
+          if (res && res.error) {
+            frame.ok = false;
+            state.needVisualNext = true;
+            state.macroInvalid = true;
+            log(tag, `${desc} → 失败：${res.error}${subSay ? '（' + subSay + '）' : ''}`, 'error');
+            state.history.push(`${step}${batchTotal > 1 ? '.' + (i + 1) : ''}. ${desc} → 失败：${res.error}`);
+            setStatus(`第 ${step} 步执行失败：${res.error}`);
+            break; // 批处理中某步失败：停止本批剩余动作，下一步重新观察屏幕
+          } else {
+            let rtext = res && res.result ? String(res.result) : '成功';
+            if (action.action === 'type') {
+              const v = await verifyTypedByAx(action.text);
+              if (v.note) {
+                rtext += '（' + v.note + '）';
+                log(tag, v.note, v.ok ? 'info' : 'warn');
+                if (!v.ok) state.needVisualNext = true;
+              }
+            }
+            if (action.action === 'open_app') {
+              await sleep(450);
+            }
+            log(tag, `${desc} → ${rtext}${subSay ? '（' + subSay + '）' : ''}`, 'ok');
+            state.history.push(`${step}${batchTotal > 1 ? '.' + (i + 1) : ''}. ${desc} → ${rtext}`);
+          }
+          if (state.interjections.length) {
+            log(`#${step}`, '收到用户插话，本批剩余动作取消，下一步优先按插话执行', 'interject');
+            break;
+          }
+          await sleep(60);
+        }
+        // 队列消费完毕（或中途失败/插话）：立刻终止还没写完的生成，省 token 也省等待
+        try {
+          if (state.controller && !cur.ended) state.controller.abort();
+        } catch (_) {}
+        state.controller = null;
+        renderStats();
+        await sleep(100);
+      }
+      if (state.stopped || myToken !== state.token) return;
+      finish('done', `已达到最大步数 ${state.maxSteps}，已自动停止。`);
+    } catch (err) {
+      if (state.stopped || myToken !== state.token) return;
+      let msg = err && err.name === 'AbortError' ? '已中止' : err && err.message ? err.message : String(err);
+      if (/截图失败|could not create image|screencapture/i.test(msg)) {
+        refreshPermissions();
+        msg += ' —— 请检查 macOS「屏幕录制」权限：点上方「重新检测」或授权后重启应用。';
+      } else if (!/纯文本模式|视觉模型/.test(msg) && (isImageUnsupportedError(msg) || /support.*image|image.*support|not.*vision|invalid image|multimodal|does not support images/i.test(msg))) {
+        msg = `当前模型「${profile.model || profile.name}」不支持图片输入：Skydive 需要能看屏幕的视觉模型（如智谱 glm-4v-flash / glm-4.5v、本地 qwen3-vl:8b），或在面板开启「OCR 文字定位」/「控件树」自动改用纯文本模式。原始错误：${msg}`;
+      }
+      finish('error', msg);
+    }
+  }
+
+  async function startSkydive(opts) {
+    if (state.running) return;
+    const voiceText = opts && typeof opts === 'object' && typeof opts.voiceText === 'string' ? opts.voiceText.trim() : '';
+    const d = desktop();
+    if (!d) {
+      toast('Skydive 模式需要在桌面应用里使用（浏览器版缺少叠加层和全局急停）');
+      return;
+    }
+    const profile = activeProfile();
+    if (!profile) {
+      toast('请先在「模型与设置」里配置一个支持图片输入的模型');
+      return;
+    }
+    const shotMode = els().shotMode ? els().shotMode.value : 'auto';
+    if (d && d.skydive && typeof d.skydive.barPref === 'function') {
+      try { d.skydive.barPref(barEnabled()); } catch (_) {}
+    }
+    const wantOcrOpt = optChecked('sdOcrChk', true) && shotMode !== 'text';
+    const wantAxOpt = optChecked('sdAxChk', true);
+    if (shotMode === 'text' && !wantAxOpt) {
+      toast('「文本感知（不截图）」需要勾选「控件树」，否则没有可用的界面信息');
+      return;
+    }
+    const textOnlyMode = profile.vision === false;
+    if (textOnlyMode && shotMode !== 'text' && !(wantOcrOpt || wantAxOpt)) {
+      toast('当前模型未开启「支持图片输入」：请勾选「OCR 文字定位」或「控件树」以纯文本模式运行，或换用支持图片的视觉模型');
+      return;
+    }
+    const needScreen = shotMode !== 'text' && !(textOnlyMode && !wantOcrOpt);
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(profile.baseUrl || '');
+    if (!profile.apiKey && !local) {
+      toast('当前模型还没有填写 API Key，请先在设置里配置');
+      return;
+    }
+    const goal = els().goal.value.trim();
+    if (!goal) {
+      toast('请先填写任务目标（或点 🎤 语音输入目标）');
+      els().goal.focus();
+      return;
+    }
+    const maxSteps = clamp(Math.round(Number(els().maxSteps.value) || 30), 1, 100);
+
+    let perm = await refreshPermissions();
+    if (needScreen && perm && perm.platform === 'darwin' && perm.screen === 'not-determined' && typeof d.skydive.requestScreenPermission === 'function') {
+      try {
+        await d.skydive.requestScreenPermission();
+      } catch (_) {
+        /* ignore */
+      }
+      await sleep(350);
+      perm = await refreshPermissions();
+    }
+    if (!permissionsReady(perm, { needScreen })) {
+      const warn = needScreen
+        ? 'macOS 还没有授予「屏幕录制」或「辅助功能」权限：请按上方提示授权并重启应用后再开始。'
+        : 'macOS 还没有授予「辅助功能」权限：文本感知模式不截图，但点击/键盘操作仍需要辅助功能权限。';
+      setStatus(warn, 'warn');
+      toast(needScreen ? '请先授予 macOS 屏幕录制和辅助功能权限，并重启应用' : '请先授予 macOS 辅助功能权限');
+      if (voiceText) {
+        openModal(`收到语音指令「${voiceText}」，但${warn}`);
+        speak(needScreen ? '请先授予屏幕录制权限' : '请先授予辅助功能权限');
+      }
+      if (els().perm) els().perm.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return;
+    }
+
+    state.token += 1;
+    state.running = true;
+    state.paused = false;
+    state.stopped = false;
+    state.goal = goal;
+    state.maxSteps = maxSteps;
+    state.profile = profile;
+    state.step = 0;
+    state.history = [];
+    state.interjections = [];
+    state.controller = null;
+    state.lastDone = false;
+    state.lastOcr = [];
+    state.lastAx = null;
+    state.lastSig = '';
+    state.sameSigCount = 0;
+    state.lastShotFp = '';
+    state.lastFrameMeta = null;
+    state.lastFrameOcr = null;
+    state.captureOffset = { x: 0, y: 0 };
+    state.screenW = 0;
+    state.screenH = 0;
+    state.shotMode = shotMode;
+    state.needVisualNext = false;
+    state.firstShotDone = false;
+    state.lastHadImage = false;
+    state.stepW = 0;
+    state.stepH = 0;
+    state.macroActions = [];
+    state.macroInvalid = false;
+    state.macroReplay = false;
+    state.macroSavedThisRun = false;
+    state.fastPathUsed = false;
+    state.seeCount = 0;
+    state.lastDom = [];
+    state.runId = 'run-' + Date.now();
+    state.runStart = Date.now();
+    state.runFrames = [];
+    state.askResolver = null;
+    state.pendingVerify = null;
+    state.fastPathUsed = false;
+    state.textOnly = textOnlyMode;
+    state.autoTextOnly = false;
+    // v0.6.0：Freefall 借鉴的四组能力开关
+    const rmEl = $('sdRunMode');
+    state.runMode = rmEl && ['act', 'background', 'dry', 'guide'].includes(rmEl.value) ? rmEl.value : 'act';
+    state.lineMode = optChecked('sdLineChk', true);
+    state.frameWatch = optChecked('sdFrameChk', true);
+    state.privateMode = optChecked('sdPrivateChk', false);
+    state.deciderEnabled = optChecked('sdDecideChk', true);
+    state.deciderProfile = state.deciderEnabled ? resolveDeciderProfile() : null;
+    state.decideCount = 0;
+    state.watch = { timer: null, last: null, seq: 0 };
+    stopFrameWatch();
+    resetStats();
+    stopSpeak();
+
+    $('sdLog').innerHTML = '';
+    $('sdPreview').classList.add('hidden');
+    $('sdPreviewEmpty').classList.remove('hidden');
+    $('sdPreviewEmpty').textContent = '正在启动…';
+    $('sdPreviewBadge').classList.add('hidden');
+    $('sdPreviewBadge').textContent = 'LIVE';
+    updateControls();
+    setStatus('正在启动 Skydive 模式…');
+    if (voiceText) log('语音', '语音指令：' + voiceText, 'info');
+    log('开始', `任务目标：${goal}（最多 ${maxSteps} 步，模型：${profile.name} · ${profile.model}）`, 'info');
+    const feat = [];
+    if (optChecked('sdOcrChk', true)) feat.push('OCR 定位');
+    if (optChecked('sdAxChk', true)) feat.push('控件树');
+    if (state.lineMode) feat.push('逐行流式执行');
+    else feat.push('批处理');
+    feat.push('流式动作');
+    feat.push('本地快速通道/宏');
+    feat.push('坐标复核');
+    feat.push('高风险审批');
+    feat.push(
+      shotMode === 'text'
+        ? '文本感知模式（不截图）'
+        : shotMode === 'vision'
+        ? '视觉模式（每步截图）'
+        : '自动按需截图（控件树/DOM 优先，窗口截图）'
+    );
+    if (optChecked('sdSpeakChk', true)) feat.push('语音播报');
+    if (optChecked('sdDryChk', false)) feat.push('先预览再执行');
+    if (state.runMode === 'background') feat.push('后台静默操作（不动指针）');
+    if (state.runMode === 'dry') feat.push('预演模式（不真实执行）');
+    if (state.runMode === 'guide') feat.push('讲解模式（只标注讲解）');
+    if (state.frameWatch) feat.push('变化帧感知');
+    if (state.privateMode) feat.push('私有模式（只截前台窗口）');
+    if (state.deciderProfile && state.deciderEnabled) feat.push('决策模型复核：' + (state.deciderProfile.name || state.deciderProfile.model || '同主模型'));
+    if (textOnlyMode || shotMode === 'text') feat.push('纯文本模型模式（不发送截图）');
+    log('模式', '已启用：' + feat.join(' + '), 'info');
+    iconState('running', goal.slice(0, 60));
+    // 语音指令触发的任务不再播报「Skydive 开始」，安静执行后只播报结果
+    if (!voiceText) speak('Skydive 开始');
+
+    try {
+      const keys = await d.skydive.setActive(true);
+      if (!keys || !keys.stop) {
+        log('提示', '全局急停快捷键注册失败（可能被其他软件占用），请用悬浮控制条上的停止按钮', 'warn');
+      }
+      if (barEnabled()) await d.skydive.barShow({ status: 'running', text: '准备开始…', paused: false });
+      await sleep(250);
+      if (typeof d.skydive.setActing === 'function') d.skydive.setActing(true);
+      // 先最小化主窗口，避免宏/快速输入/首屏截图作用在 Astra 自己的窗口上
+      try {
+        if (typeof d.skydive.minimizeMain === 'function') d.skydive.minimizeMain();
+        await sleep(260);
+      } catch (_) {}
+      state.firstShotDone = true;
+      // 记住启动前用户正在用的应用：之后工作台若被系统激活/对话框拉到前台，就把这个应用重新拉回来
+      await guardFront('任务开始');
+      // P2：先尝试已保存的固定流程宏（完全不调用模型、不截图）
+      try {
+        const mac = await runMacro(goal);
+        if (state.stopped || !state.running) return;
+        if (mac && mac.done) {
+          finish('done', mac.summary || '已完成');
+          return;
+        }
+        if (state.macroReplay) {
+          // 宏执行失败：清除本轮宏记录，继续走快速通道/模型循环
+          state.macroReplay = false;
+          state.macroActions = [];
+          state.macroInvalid = false;
+          state.fastPathUsed = false;
+        }
+      } catch (err) {
+        log('宏', '宏回放异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
+        state.macroReplay = false;
+        state.macroActions = [];
+        state.macroInvalid = false;
+        state.fastPathUsed = false;
+      }
+      // P0：再尝试本地快速通道（打开应用/滚动/纯输入），未命中再走模型循环
+      try {
+        const fast = await runFastPath(goal);
+        if (state.stopped || !state.running) return;
+        if (fast && fast.done) {
+          finish('done', fast.summary || '已完成');
+          return;
+        }
+      } catch (err) {
+        log('快速通道', '快速通道异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
+      }
+      await loop();
+    } catch (err) {
+      if (!state.stopped) {
+        finish('error', err && err.message ? err.message : String(err));
+      }
+    }
+  }
+
+  function togglePause() {
+    if (!state.running) return;
+    state.paused = !state.paused;
+    updateControls();
+    if (state.paused) {
+      setStatus('已暂停。可以修改目标或语音插话，点「继续」恢复；或点「停止」「接管」。', 'paused');
+      pushBar('paused', '已暂停（AI 已停止操作）');
+      log('暂停', '用户暂停了 Skydive 模式', 'warn');
+    } else {
+      setStatus('继续运行…');
+      pushBar('running', '继续运行…');
+      log('继续', '恢复运行', 'info');
+    }
+  }
+
+  function stopSkydive(reason) {
+    if (!state.running) return;
+    state.stopped = true;
+    try {
+      if (state.controller) state.controller.abort();
+    } catch (_) {
+      /* ignore */
+    }
+    finish('stopped', reason || '已停止');
+  }
+
+  // 前台守卫：动作执行前确认工作台自己没有挡在目标应用前面（系统激活/审批对话框/面板被拉起都可能造成）
+  async function guardFront(reason) {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.guardFront !== 'function') return null;
+    try {
+      const r = await d.skydive.guardFront();
+      if (r && r.self) {
+        state.stats.guard = (state.stats.guard || 0) + 1;
+        const how = r.switched === 'still-front' ? '工作台仍在前台，请在面板里检查权限' : '已把工作台收回到后台';
+        log('守卫', `检测到工作台自己站在前台（${reason || '动作前'}），${how}，避免点到自己`, 'warn');
+      }
+      return r;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function iconState(st, detail) {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.iconState !== 'function') return;
+    try {
+      d.skydive.iconState(st, detail);
+    } catch (_) {}
+  }
+
+  function finish(status, message) {
+    stopFrameWatch();
+    if (!state.running && state.lastDone) return;
+    state.lastDone = true;
+    if (status === 'done' && !/已达到最大步数/.test(String(message || ''))) {
+      try {
+        if (saveMacroFromRun()) {
+          log('宏', '本次成功流程已保存为宏：下次输入相同目标将直接回放（不调用模型、不截图）', 'info');
+          state.macroSavedThisRun = true;
+        }
+      } catch (_) {}
+    }
+    stopSpeak();
+    renderStats();
+    if (state.askResolver) {
+      const r = state.askResolver;
+      state.askResolver = null;
+      hideAsk();
+      try { r(''); } catch (_) {}
+    }
+    if (state._askTimer) {
+      clearTimeout(state._askTimer);
+      state._askTimer = null;
+    }
+    const d = desktop();
+    state.running = false;
+    state.paused = false;
+    state.stopped = true;
+    state.token += 1;
+    const myToken = state.token;
+    try {
+      if (state.controller) state.controller.abort();
+    } catch (_) {
+      /* ignore */
+    }
+    state.controller = null;
+    saveRun(status, message).catch(() => {});
+    updateControls();
+    const kind = status === 'done' ? 'done' : status === 'error' ? 'error' : 'stopped';
+    setStatus(message, kind);
+    if (status === 'done') {
+      log('完成', message, 'done');
+      speak(message);
+    } else if (status === 'error') {
+      log('错误', message, 'error');
+      speak('出错了：' + message);
+    } else {
+      log('停止', message, 'warn');
+    }
+    if (d) {
+      try { if (typeof d.skydive.setActing === 'function') d.skydive.setActing(false); } catch (_) {}
+      if (barEnabled()) d.skydive.barUpdate({ status, text: message.slice(0, 70), paused: false });
+      // 伴侣状态机：完成=绿色对勾，出错=红色，停止=灰
+      if (status === 'done') iconState('done', message.slice(0, 60));
+      else if (status === 'error') iconState('blocked', message.slice(0, 60));
+      else iconState('idle', '已停止');
+      setTimeout(() => {
+        if (myToken === state.token + 1) return;
+        iconState('idle', '');
+      }, 5200);
+      d.skydive.overlayHide().catch(() => {});
+      d.skydive.setActive(false).catch(() => {});
+      setTimeout(() => {
+        if (myToken !== state.token) return;
+        d.skydive.barHide();
+        // 只有面板开着时才把主窗口拉回来；语音待命模式在后台跑完只收起控制条，回到悬浮小图标
+        if (state.open) d.skydive.restoreMain();
+      }, status === 'done' ? 900 : 200);
+    }
+    const previewEmpty = $('sdPreviewEmpty');
+    if (previewEmpty) previewEmpty.textContent = '本次运行已结束，开始新任务后会重新显示实时屏幕';
+  }
+
+  function addInterjection(text) {
+    const t = String(text || '').trim();
+    if (!t) return;
+    // 模型正在用 ask 提问：用户的话就是回答
+    if (state.askResolver) {
+      log('回答', t, 'ok');
+      resolveAsk(t);
+      return;
+    }
+    if (!state.running) {
+      toast('当前没有运行中的 Skydive 任务');
+      return;
+    }
+    state.interjections.push(t);
+    log('插话', t, 'interject');
+    setStatus(`已收到插话，下一步会优先遵守：${t}`);
+    pushBar(state.paused ? 'paused' : 'running', `已收到插话：${t.slice(0, 30)}`);
+    speak('收到');
+  }
+
+  async function handleVoiceCommand(cmd) {
+    const text = String((cmd && cmd.text) || '').trim();
+    if (!text) return;
+    const d = desktop();
+    const report = (ok, reason) => {
+      try {
+        if (d && typeof d.skydive.voiceResult === 'function') d.skydive.voiceResult(Boolean(ok), reason || '');
+      } catch (_) {
+        /* ignore */
+      }
+    };
+    if (state.running) {
+      report(false);
+      return;
+    }
+    els().goal.value = text;
+    const profile = activeProfile();
+    const local = profile && /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(profile.baseUrl || '');
+    const vShotMode = els().shotMode ? els().shotMode.value : 'auto';
+    const vAxOn = optChecked('sdAxChk', true);
+    const vOcrOn = optChecked('sdOcrChk', true) && vShotMode !== 'text';
+    const perceptionOn = vOcrOn || vAxOn;
+    let why = '';
+    if (vShotMode === 'text' && !vAxOn) why = '「文本感知（不截图）」模式需要开启「控件树」';
+    else if (!profile) why = '还没有配置模型';
+    else if (!profile.apiKey && !local) why = '当前模型没有填写 API Key';
+    else if (profile.vision === false && !perceptionOn) why = '当前模型未开启「支持图片输入」，且 OCR 文字定位和控件树都关闭了';
+    const needScreen = vShotMode !== 'text' && !(profile && profile.vision === false && !vOcrOn);
+    if (why) {
+      log('语音', '收到语音指令：' + text, 'info');
+      openModal(`收到语音指令「${text}」，但${why}：请配置支持图片输入的视觉模型（如智谱 glm-4v-flash、qwen3-vl:8b），或在面板打开「OCR 文字定位」/「控件树」使用纯文本模式。`);
+      speak('请先配置模型');
+      report(false, why);
+      return;
+    }
+    let perm = null;
+    try {
+      perm = await refreshPermissions();
+    } catch (_) {
+      perm = null;
+    }
+    if (perm && perm.platform === 'darwin' && !permissionsReady(perm, { needScreen })) {
+      log('语音', '收到语音指令：' + text, 'info');
+      const what = needScreen ? '「屏幕录制」或「辅助功能」' : '「辅助功能」';
+      openModal(`收到语音指令「${text}」，但 macOS 还没有授予${what}权限：请按上方提示授权并重启应用后再试。`);
+      speak(needScreen ? '请先授予屏幕权限' : '请先授予辅助功能权限');
+      report(false, needScreen ? '缺少屏幕录制或辅助功能权限' : '缺少辅助功能权限');
+      return;
+    }
+    report(true);
+    startSkydive({ voiceText: text });
+  }
+
+  function handleCommand(cmd) {
+    if (!cmd || !cmd.type) return;
+    switch (cmd.type) {
+      case 'stop':
+        stopSkydive('已停止（快捷键或控制条）');
+        break;
+      case 'takeover':
+        stopSkydive('已检测到你的操作（鼠标/按键接管），AI 已停止，控制权交还给你');
+        break;
+      case 'toggle-pause':
+      case 'pause':
+      case 'resume':
+        if (cmd.type === 'toggle-pause') togglePause();
+        else if (cmd.type === 'pause' && !state.paused) togglePause();
+        else if (cmd.type === 'resume' && state.paused) togglePause();
+        break;
+      case 'say':
+        addInterjection(cmd.text);
+        break;
+      default:
+        break;
+    }
+  }
+
+  function bind() {
+    const btn = $('skydiveBtn');
+    if (!btn) return;
+    btn.addEventListener('click', openModal);
+    els().close.addEventListener('click', closeModal);
+    els().start.addEventListener('click', startSkydive);
+    els().pause.addEventListener('click', togglePause);
+    els().stop.addEventListener('click', () => stopSkydive('已停止（手动）'));
+    els().sayBtn.addEventListener('click', () => {
+      const input = els().sayInput;
+      const t = input.value.trim();
+      if (!t) return;
+      addInterjection(t);
+      input.value = '';
+    });
+    els().sayInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        els().sayBtn.click();
+      }
+    });
+    if (els().clearMacros) {
+      els().clearMacros.addEventListener('click', () => {
+        try { localStorage.removeItem(MACRO_KEY); } catch (_) {}
+        toast('已清空保存的固定流程宏');
+        log('宏', '已清空保存的固定流程宏', 'info');
+      });
+    }
+    if (els().voiceEngine) els().voiceEngine.addEventListener('change', onVoiceEngineChange);
+    if (els().voiceGoal) els().voiceGoal.addEventListener('click', () => voiceInput('goal'));
+    if (els().voiceSay) els().voiceSay.addEventListener('click', () => voiceInput('say'));
+    if (els().permScreen) els().permScreen.addEventListener('click', () => { const d = desktop(); if (d) d.skydive.openPermission('screen'); });
+    if (els().permAx) els().permAx.addEventListener('click', () => { const d = desktop(); if (d) d.skydive.openPermission('accessibility'); });
+    if (els().permGrant) els().permGrant.addEventListener('click', async () => {
+      const d = desktop();
+      if (!d) return;
+      const r = await d.skydive.requestScreenPermission();
+      log('权限', '系统屏幕录制授权状态：' + (r && r.screen ? r.screen : '未知'), 'info');
+      await refreshPermissions();
+      if (state.perm && state.perm.screen !== 'granted') {
+        setStatus('如果刚刚在系统弹窗里点了允许，请点「重启应用」让权限生效；若没弹出弹窗，请点「打开屏幕录制设置」手动勾选。', 'warn');
+      }
+    });
+    if (els().permRelaunch) els().permRelaunch.addEventListener('click', () => { const d = desktop(); if (d) d.skydive.relaunch(); });
+    if (els().permRecheck) els().permRecheck.addEventListener('click', async () => {
+      const st = await refreshPermissions();
+      if (permissionsReady(st)) {
+        setStatus('权限已就绪，可以开始 Skydive。');
+        toast('权限已就绪');
+      } else {
+        const detail = st ? '屏幕录制实际截图' + (screenPermissionOk(st) ? '成功' : '仍失败') + '，辅助功能' + (st.accessibility ? '已授权' : '未授权') : '无法读取权限状态';
+        setStatus('权限仍未生效（' + detail + '）：在系统设置里打开开关后，请完全退出并重新打开应用（或点「重启应用」）；若开关打不开，先点「−」移除再点「+」重新添加 /Applications 里的 Astra 工作台。', 'warn');
+      }
+    });
+    els().goal.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        startSkydive();
+      }
+    });
+    // 点击遮罩空白处关闭（运行中会先停止）
+    els().modal.addEventListener('click', (e) => {
+      if (e.target === els().modal) closeModal();
+    });
+    refreshModelInfo();
+    bindReplay();
+    bindDoctor();
+    bindEscapeInterrupt();
+    if (desktop()) {
+      cmdUnsubscribe = desktop().skydive.onCommand(handleCommand);
+      if (typeof desktop().skydive.onVoiceCommand === 'function') {
+        voiceCmdUnsubscribe = desktop().skydive.onVoiceCommand(handleVoiceCommand);
+      }
+      if (typeof desktop().skydive.onVoiceProgress === 'function') {
+        desktop().skydive.onVoiceProgress((p) => {
+          const tip = els().voiceStatus;
+          if (!tip || !p) return;
+          if (p.phase === 'downloading') {
+            tip.textContent = '下载 ' + (p.model === 'turbo' ? 'Turbo' : 'Small') + ' ' + (p.percent || 0) + '%';
+          } else if (p.phase === 'done') {
+            tip.textContent = '下载完成';
+            setTimeout(refreshVoiceEngine, 800);
+          } else if (p.phase === 'error') {
+            tip.textContent = '下载失败';
+          } else if (p.phase === 'engine') {
+            tip.textContent = p.msg || '安装引擎中…';
+          }
+        });
+      }
+      if (typeof desktop().skydive.onOpenPanel === 'function') {
+        openPanelUnsubscribe = desktop().skydive.onOpenPanel((payload) => {
+          openModal(payload && payload.warning ? payload.warning : '');
+        });
+      }
+      void cmdUnsubscribe;
+      void voiceCmdUnsubscribe;
+      void openPanelUnsubscribe;
+    }
+    const modelSelect = $('modelSelect');
+    if (modelSelect) modelSelect.addEventListener('change', refreshModelInfo);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bind);
+  } else {
+    bind();
+  }
+})();

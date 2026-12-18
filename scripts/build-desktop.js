@@ -1,0 +1,251 @@
+'use strict';
+
+/**
+ * 构建 Astra 工作台桌面端安装包（Electron）
+ * 用法：
+ *   node scripts/build-desktop.js mac   # macOS .dmg（仅能在 macOS 上构建）
+ *   node scripts/build-desktop.js win   # Windows 免安装 zip（可在 macOS / Windows 上构建，无需 Wine）
+ *   node scripts/build-desktop.js all   # 两者都构建
+ * 产物输出到 dist/ 目录。
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const { packager } = require('@electron/packager');
+
+const ROOT = path.resolve(__dirname, '..');
+const pkg = require(path.join(ROOT, 'package.json'));
+const APP_NAME = pkg.productName || 'Astra 工作台';
+const VERSION = pkg.version;
+const DIST = path.join(ROOT, 'dist');
+const MIRROR = process.env.ELECTRON_MIRROR || 'https://npmmirror.com/mirrors/electron/';
+
+function run(cmd, args, opts = {}) {
+  console.log('  $ ' + cmd + ' ' + args.join(' '));
+  return execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+}
+
+function rmrf(p) {
+  fs.rmSync(p, { recursive: true, force: true });
+}
+
+const IGNORE = [
+  /^\/dist($|\/)/,
+  /^\/node_modules($|\/)/,
+  /^\/test($|\/)/,
+  /^\/build($|\/)/,
+  /^\/data($|\/)/,
+  /^\/scripts($|\/)/,
+  /^\/.*\.zip$/,
+  /^\/package-lock\.json$/,
+  /^\/\.DS_Store$/,
+  /^\/tmp_/,
+];
+
+async function buildMac() {
+  if (process.platform !== 'darwin') {
+    throw new Error('macOS 安装包只能在 macOS 上构建');
+  }
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  console.log(`\n▶ 构建 macOS (${arch}) 应用…`);
+  rmrf(path.join(DIST, `${APP_NAME}-darwin-${arch}`));
+  const paths = await packager({
+    dir: ROOT,
+    out: DIST,
+    overwrite: true,
+    platform: 'darwin',
+    arch,
+    name: APP_NAME,
+    appBundleId: 'local.astra.workbench',
+    appVersion: VERSION,
+    icon: path.join(ROOT, 'build', 'icon.icns'),
+    ignore: IGNORE,
+    prune: false,
+    asar: false,
+    osxSign: false,
+    extendInfo: {
+      NSMicrophoneUsageDescription: 'Astra 工作台需要使用麦克风来听取你的语音指令（Skydive 模式语音输入 / 语音插话）。',
+      NSSpeechRecognitionUsageDescription: 'Astra 工作台需要使用系统语音识别把你的语音指令转成文字（Skydive 模式语音输入 / 语音插话）。',
+    },
+    download: { mirrorOptions: { mirror: MIRROR } },
+  });
+  const appPath = path.join(paths[0], `${APP_NAME}.app`);
+  if (!fs.existsSync(appPath)) throw new Error('未找到打包产物：' + appPath);
+
+  // P1：优先使用固定本机签名证书（如 Apple Development），这样每次重新打包后 macOS TCC
+  // （屏幕录制 / 辅助功能 / 麦克风 / 语音识别）权限不会因 ad-hoc 签名变化而失效；找不到证书时回退 ad-hoc。
+  console.log('▶ 本机代码签名…');
+  let signIdentity = process.env.ASTRA_SIGN_IDENTITY || '';
+  if (!signIdentity) {
+    try {
+      const out = require('child_process').execFileSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const m = out.match(/"([^"]+)"/);
+      if (m) signIdentity = m[1];
+    } catch (_) {
+      signIdentity = '';
+    }
+  }
+  let signed = false;
+  if (signIdentity) {
+    // 预检：先用小文件试签，8 秒内没完成说明私钥需要钥匙串密码/界面确认（或证书不可用于非交互构建），
+    // 直接跳过，避免构建卡死在 codesign 等待弹窗。
+    let usable = false;
+    try {
+      const probe = path.join(require('os').tmpdir(), `astra-sign-probe-${process.pid}`);
+      fs.copyFileSync('/usr/bin/true', probe);
+      fs.chmodSync(probe, 0o755);
+      run('codesign', ['--force', '--sign', signIdentity, probe], { timeout: 8000, killSignal: 'SIGKILL' });
+      usable = true;
+      try { fs.unlinkSync(probe); } catch (_) {}
+    } catch (err) {
+      console.warn(`  ⚠ 签名身份「${signIdentity}」无法在非交互构建中直接使用（需要钥匙串授权或未解锁），回退 ad-hoc`);
+      usable = false;
+    }
+    if (usable) {
+      try {
+        console.log(`  使用签名身份：${signIdentity}`);
+        run('codesign', ['--force', '--deep', '--sign', signIdentity, appPath], { timeout: 150000, killSignal: 'SIGKILL' });
+        signed = true;
+        console.log('  ✓ 已使用固定证书签名（重装后 TCC 权限可保留）');
+      } catch (err) {
+        console.warn('  ⚠ 证书签名失败，回退 ad-hoc：' + String(err.message || err).slice(0, 160));
+      }
+    }
+  }
+  if (!signed) {
+    console.log('  （未配置固定签名证书，使用 ad-hoc 签名；每次重装可能需要在系统设置里重新授权）');
+    try {
+      run('codesign', ['--force', '--deep', '--sign', '-', appPath]);
+    } catch (err) {
+      console.warn('  ⚠ 签名失败（不影响本机运行，但分发到其他 Mac 可能被 Gatekeeper 拦截）：' + err.message);
+    }
+  }
+
+  console.log('▶ 生成 DMG 安装包…');
+  const stage = path.join(DIST, 'dmg-stage');
+  rmrf(stage);
+  fs.mkdirSync(stage, { recursive: true });
+  run('cp', ['-R', appPath, stage]);
+  try {
+    fs.symlinkSync('/Applications', path.join(stage, 'Applications'));
+  } catch (_) {
+    /* ignore */
+  }
+  const dmg = path.join(DIST, `Astra-Workbench-${VERSION}-mac-${arch}.dmg`);
+  rmrf(dmg);
+  run('hdiutil', ['create', '-volname', APP_NAME, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg]);
+  rmrf(stage);
+  const mb = (fs.statSync(dmg).size / 1024 / 1024).toFixed(1);
+  console.log(`✅ macOS 安装包：${dmg}（${mb} MB）`);
+  return dmg;
+}
+
+async function buildWin() {
+  console.log('\n▶ 构建 Windows (x64) 应用…');
+  rmrf(path.join(DIST, `${APP_NAME}-win32-x64`));
+  const paths = await packager({
+    dir: ROOT,
+    out: DIST,
+    overwrite: true,
+    platform: 'win32',
+    arch: 'x64',
+    name: APP_NAME,
+    appVersion: VERSION,
+    icon: path.join(ROOT, 'build', 'icon.ico'),
+    ignore: IGNORE,
+    prune: false,
+    asar: false,
+    download: { mirrorOptions: { mirror: MIRROR } },
+  });
+  const outDir = paths[0];
+  console.log('  产物目录：' + outDir);
+  fs.writeFileSync(
+    path.join(outDir, '使用说明.txt'),
+    [
+      `Astra 工作台 v${VERSION}（Windows 免安装版）`,
+      '',
+      '1. 将整个文件夹解压到任意目录（例如 D:\\Astra 工作台），不要直接在压缩包里运行。',
+      '2. 双击「Astra 工作台.exe」启动；首次打开 Windows SmartScreen 提示「未知发布者」时，点「更多信息」→「仍要运行」。',
+      '3. 右键「Astra 工作台.exe」→ 发送到 → 桌面快捷方式，即可从桌面启动。',
+      '4. 应用自带 Chromium 浏览器与本地服务，不需要另外安装 Node.js；对话记录与 API Key 保存在本机用户数据目录。',
+      '5. 如需使用 GitHub Copilot，仍按 README 用 start-copilot.bat 启动本地代理（需要 Node.js）；也可直接在设置里使用其他大模型的 API Key。',
+      '',
+      '若浏览器安全软件拦截，请把本文件夹加入信任白名单。',
+    ].join('\r\n'),
+    'utf8'
+  );
+  const zipName = `Astra-Workbench-${VERSION}-win-x64-portable.zip`;
+  const zipPath = path.join(DIST, zipName);
+  rmrf(zipPath);
+  // 用 node 内置能力之外的 zip 命令（macOS/Linux 自带；Windows 10+ 也有 tar 可解压 zip）
+  try {
+    run('zip', ['-r', '-q', zipPath, path.basename(outDir)], { cwd: DIST });
+  } catch (err) {
+    // 退回到 PowerShell 压缩（Windows 环境没有 zip 命令时）
+    run('powershell', [
+      '-NoProfile',
+      '-Command',
+      `Compress-Archive -Path '${path.join(outDir, '*')}' -DestinationPath '${zipPath}' -Force`,
+    ]);
+  }
+  const mb = (fs.statSync(zipPath).size / 1024 / 1024).toFixed(1);
+  console.log(`✅ Windows 便携版：${zipPath}（${mb} MB）`);
+
+  // 如果本机有 NSIS 编译器（macOS: brew install nsis；Windows: 安装 NSIS），顺便生成 .exe 安装向导
+  const makensis = findMakensis();
+  const setupExe = path.join(DIST, `Astra-Workbench-${VERSION}-win-x64-setup.exe`);
+  if (makensis) {
+    console.log('▶ 生成 Windows 安装向导（NSIS）…');
+    rmrf(setupExe);
+    const relOut = '../dist/' + path.basename(setupExe);
+    run(makensis, [`-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
+    if (fs.existsSync(setupExe)) {
+      const smb = (fs.statSync(setupExe).size / 1024 / 1024).toFixed(1);
+      console.log(`✅ Windows 安装包：${setupExe}（${smb} MB）`);
+    }
+  } else {
+    console.log('   提示：未找到 makensis（NSIS），跳过 .exe 安装向导；可安装 NSIS 后重跑，或直接使用上面的便携 zip。');
+  }
+  return { zipPath, setupExe: fs.existsSync(setupExe) ? setupExe : null };
+}
+
+function findMakensis() {
+  if (process.env.MAKENSIS && fs.existsSync(process.env.MAKENSIS)) return process.env.MAKENSIS;
+  const candidates = [
+    'makensis',
+    '/opt/homebrew/bin/makensis',
+    '/usr/local/bin/makensis',
+    'C:\\Program Files (x86)\\NSIS\\makensis.exe',
+    'C:\\Program Files\\NSIS\\makensis.exe',
+  ];
+  for (const c of candidates) {
+    if (c === 'makensis') {
+      try {
+        execFileSync('makensis', ['-VERSION'], { stdio: 'ignore' });
+        return c;
+      } catch (_) {
+        /* try next */
+      }
+    } else if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+async function main() {
+  const target = process.argv[2] || 'all';
+  fs.mkdirSync(DIST, { recursive: true });
+  const made = [];
+  if (target === 'mac' || target === 'all') made.push(await buildMac());
+  if (target === 'win' || target === 'all') {
+    const winOut = await buildWin();
+    made.push(winOut.zipPath, ...(winOut.setupExe ? [winOut.setupExe] : []));
+  }
+  console.log('\n完成：');
+  for (const f of made.flat()) console.log('  - ' + (typeof f === 'string' ? f : f.zipPath));
+}
+
+main().catch((err) => {
+  console.error('\n构建失败：', err && err.message ? err.message : err);
+  process.exit(1);
+});

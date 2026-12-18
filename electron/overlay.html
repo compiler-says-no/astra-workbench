@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Skydive Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+      pointer-events: none;
+    }
+    #stage { position: fixed; inset: 0; }
+    #dragSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    #dragLine {
+      stroke: rgba(34, 211, 238, 0.9);
+      stroke-width: 3;
+      stroke-linecap: round;
+      stroke-dasharray: 10 8;
+      filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.9));
+      display: none;
+    }
+    #ring {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 64px;
+      height: 64px;
+      margin: -32px 0 0 -32px;
+      border-radius: 50%;
+      border: 2.5px solid rgba(34, 211, 238, 0.95);
+      box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.16), 0 0 26px rgba(34, 211, 238, 0.85), inset 0 0 18px rgba(124, 108, 255, 0.45);
+      display: none;
+      transition: left 0.12s ease-out, top 0.12s ease-out;
+    }
+    #ring::before, #ring::after {
+      content: "";
+      position: absolute;
+      background: rgba(34, 211, 238, 0.95);
+      box-shadow: 0 0 8px rgba(34, 211, 238, 0.9);
+    }
+    #ring::before { left: 50%; top: 50%; width: 18px; height: 2px; margin: -1px 0 0 -9px; }
+    #ring::after { left: 50%; top: 50%; width: 2px; height: 18px; margin: -9px 0 0 -1px; }
+    #ring .core {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 10px;
+      height: 10px;
+      margin: -5px 0 0 -5px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #ffffff 0%, #67e8f9 45%, rgba(34, 211, 238, 0) 75%);
+    }
+    #ring.pulse {
+      animation: ringPulse 0.55s ease-out;
+    }
+    @keyframes ringPulse {
+      0% { transform: scale(0.55); opacity: 0.35; }
+      45% { transform: scale(1.08); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    #ripple {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 64px;
+      height: 64px;
+      margin: -32px 0 0 -32px;
+      border-radius: 50%;
+      border: 2px solid rgba(124, 108, 255, 0.85);
+      display: none;
+      animation: ripple 0.75s ease-out forwards;
+    }
+    @keyframes ripple {
+      0% { transform: scale(0.4); opacity: 0.95; }
+      100% { transform: scale(2.3); opacity: 0; }
+    }
+    #label {
+      position: absolute;
+      left: 0;
+      top: 0;
+      max-width: 70vw;
+      padding: 6px 12px;
+      border-radius: 10px;
+      background: rgba(10, 13, 22, 0.88);
+      border: 1px solid rgba(34, 211, 238, 0.55);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 16px rgba(34, 211, 238, 0.22);
+      color: #e6f9ff;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      display: none;
+    }
+    #label .tag {
+      display: inline-block;
+      margin-right: 6px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: linear-gradient(135deg, #7c6cff, #22d3ee);
+      color: #061019;
+      font-size: 10.5px;
+      font-weight: 800;
+      vertical-align: 1px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <svg id="dragSvg"><line id="dragLine" x1="0" y1="0" x2="0" y2="0" /></svg>
+    <div id="ripple"></div>
+    <div id="ring"><div class="core"></div></div>
+    <div id="label"></div>
+  </div>
+  <script>
+    const ring = document.getElementById('ring');
+    const ripple = document.getElementById('ripple');
+    const label = document.getElementById('label');
+    const dragLine = document.getElementById('dragLine');
+
+    function hideAll() {
+      ring.style.display = 'none';
+      ripple.style.display = 'none';
+      label.style.display = 'none';
+      dragLine.style.display = 'none';
+    }
+
+    function showLabel(text, x, y) {
+      if (!text) { label.style.display = 'none'; return; }
+      label.innerHTML = '<span class="tag">Skydive</span>' + escapeHtml(text);
+      label.style.display = 'block';
+      const rect = label.getBoundingClientRect();
+      let lx = x - rect.width / 2;
+      let ly = y;
+      lx = Math.max(10, Math.min(window.innerWidth - rect.width - 10, lx));
+      ly = Math.max(10, Math.min(window.innerHeight - rect.height - 10, ly));
+      label.style.left = lx + 'px';
+      label.style.top = ly + 'px';
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    window.skydiveOverlay.onDraw((p) => {
+      hideAll();
+      const text = String(p.label || '');
+      if (p.kind === 'label' || p.nx == null || p.ny == null) {
+        showLabel(text, window.innerWidth / 2, 64);
+        return;
+      }
+      const x = Math.max(0, Math.min(window.innerWidth, Number(p.nx) * window.innerWidth));
+      const y = Math.max(0, Math.min(window.innerHeight, Number(p.ny) * window.innerHeight));
+
+      ring.style.left = x + 'px';
+      ring.style.top = y + 'px';
+      ring.style.display = 'block';
+      ring.classList.remove('pulse');
+      void ring.offsetWidth;
+      ring.classList.add('pulse');
+
+      ripple.style.left = x + 'px';
+      ripple.style.top = y + 'px';
+      ripple.style.display = 'block';
+      ripple.style.animation = 'none';
+      void ripple.offsetWidth;
+      ripple.style.animation = '';
+
+      if (p.tnx != null && p.tny != null) {
+        const tx = Math.max(0, Math.min(window.innerWidth, Number(p.tnx) * window.innerWidth));
+        const ty = Math.max(0, Math.min(window.innerHeight, Number(p.tny) * window.innerHeight));
+        dragLine.setAttribute('x1', x);
+        dragLine.setAttribute('y1', y);
+        dragLine.setAttribute('x2', tx);
+        dragLine.setAttribute('y2', ty);
+        dragLine.style.display = 'block';
+        showLabel(text, (x + tx) / 2, Math.min(y, ty) - 44);
+      } else {
+        showLabel(text, x, y + 44);
+      }
+    });
+
+    window.skydiveOverlay.onClear(() => hideAll());
+  </script>
+</body>
+</html>

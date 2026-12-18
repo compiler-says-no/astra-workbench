@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Skydive 控制条</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+    }
+    .bar {
+      position: absolute;
+      left: 6px;
+      right: 6px;
+      top: 6px;
+      bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      border-radius: 15px;
+      background: rgba(12, 15, 25, 0.94);
+      border: 1px solid rgba(124, 108, 255, 0.5);
+      box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55), 0 0 22px rgba(34, 211, 238, 0.14);
+      color: #e8ebf4;
+      font-size: 12.5px;
+      -webkit-app-region: drag;
+    }
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #22d3ee;
+      box-shadow: 0 0 10px rgba(34, 211, 238, 0.9);
+      flex-shrink: 0;
+      animation: blink 1.1s ease-in-out infinite;
+    }
+    .bar.paused .dot { background: #fbbf24; box-shadow: 0 0 10px rgba(251, 191, 36, 0.85); animation: none; }
+    .bar.done .dot { background: #34d399; box-shadow: 0 0 10px rgba(52, 211, 153, 0.85); animation: none; }
+    .bar.error .dot { background: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.85); animation: none; }
+    @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .brand {
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.4px;
+      background: linear-gradient(135deg, #a99cff, #67e8f9);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      flex-shrink: 0;
+    }
+    #status {
+      width: 175px;
+      flex-shrink: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: #cfd6e8;
+    }
+    #sayInput {
+      flex: 1;
+      min-width: 80px;
+      height: 30px;
+      border-radius: 9px;
+      border: 1px solid #2c3348;
+      background: #121726;
+      color: #e8ebf4;
+      padding: 0 9px;
+      font-size: 12px;
+      outline: none;
+      -webkit-app-region: no-drag;
+    }
+    #sayInput:focus { border-color: #22d3ee; }
+    button {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: 9px;
+      border: 1px solid #2e354a;
+      background: #181d2d;
+      color: #dfe4f2;
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+      -webkit-app-region: no-drag;
+      white-space: nowrap;
+    }
+    button:hover { border-color: #7c6cff; color: #fff; }
+    button.primary { background: linear-gradient(135deg, #7c6cff, #22d3ee); border: none; color: #071018; font-weight: 700; }
+    button.danger:hover { border-color: #f87171; color: #ffdada; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.listening { border-color: #f87171; color: #fecaca; background: rgba(248, 113, 113, 0.18); animation: micPulse 1s ease-in-out infinite; }
+    @keyframes micPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.5); } 50% { box-shadow: 0 0 0 6px rgba(248, 113, 113, 0); } }
+  </style>
+</head>
+<body>
+  <div id="bar" class="bar">
+    <span class="dot"></span>
+    <span class="brand">SKYDIVE</span>
+    <span id="status">准备中…</span>
+    <input id="sayInput" placeholder="插话纠偏…" autocomplete="off" />
+    <button id="micBtn" title="语音插话（点击后说话，约 8 秒内说完自动停止）">🎤</button>
+    <button id="sayBtn" class="primary">发送</button>
+    <button id="pauseBtn">⏸ 暂停</button>
+    <button id="takeoverBtn">接管</button>
+    <button id="stopBtn" class="danger">⏹ 停止</button>
+  </div>
+  <script>
+    const bar = document.getElementById('bar');
+    const statusEl = document.getElementById('status');
+    const sayInput = document.getElementById('sayInput');
+    const sayBtn = document.getElementById('sayBtn');
+    const micBtn = document.getElementById('micBtn');
+    let listening = false;
+    const pauseBtn = document.getElementById('pauseBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const takeoverBtn = document.getElementById('takeoverBtn');
+    let paused = false;
+    let running = true;
+
+    window.skydiveBar.onState((s) => {
+      paused = Boolean(s.paused);
+      running = s.status === 'running' || s.status === 'paused';
+      statusEl.textContent = s.text || (s.status === 'paused' ? '已暂停' : '运行中…');
+      bar.className = 'bar' + (s.status === 'paused' || (s.status === 'running' && paused) ? ' paused' : '') + (s.status === 'done' ? ' done' : '') + (s.status === 'error' ? ' error' : '');
+      pauseBtn.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+      pauseBtn.disabled = !running;
+      stopBtn.disabled = !running;
+      takeoverBtn.disabled = !running;
+      sayBtn.disabled = !running;
+      sayInput.disabled = !running;
+      if (!listening) micBtn.disabled = !running;
+    });
+
+    micBtn.addEventListener('click', async () => {
+      if (listening || !running) return;
+      if (!window.skydiveBar.stt) {
+        statusEl.textContent = '当前版本不支持语音';
+        return;
+      }
+      listening = true;
+      micBtn.disabled = true;
+      micBtn.classList.add('listening');
+      micBtn.textContent = '●';
+      statusEl.textContent = '正在聆听，请说话…';
+      try {
+        const r = await window.skydiveBar.stt(8);
+        if (r && r.text) {
+          window.skydiveBar.send({ type: 'say', text: r.text, source: 'voice' });
+          statusEl.textContent = '已发送语音插话：' + r.text.slice(0, 30);
+        } else {
+          const msg = (r && r.error) || '没有听清';
+          statusEl.textContent = '语音：' + String(msg).slice(0, 60);
+        }
+      } catch (err) {
+        statusEl.textContent = '语音识别出错';
+      } finally {
+        listening = false;
+        micBtn.disabled = !running;
+        micBtn.classList.remove('listening');
+        micBtn.textContent = '🎤';
+      }
+    });
+
+    pauseBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'toggle-pause' }));
+    stopBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'stop', source: 'bar' }));
+    takeoverBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'takeover', source: 'bar' }));
+    function sendSay() {
+      const text = sayInput.value.trim();
+      if (!text) return;
+      window.skydiveBar.send({ type: 'say', text });
+      sayInput.value = '';
+    }
+    sayBtn.addEventListener('click', sendSay);
+    sayInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); sendSay(); }
+    });
+  </script>
+</body>
+</html>
