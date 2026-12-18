@@ -37,6 +37,7 @@ const IGNORE = [
   /^\/build($|\/)/,
   /^\/data($|\/)/,
   /^\/scripts($|\/)/,
+  /^\/\.github($|\/)/,
   /^\/.*\.zip$/,
   /^\/package-lock\.json$/,
   /^\/\.DS_Store$/,
@@ -47,7 +48,7 @@ async function buildMac() {
   if (process.platform !== 'darwin') {
     throw new Error('macOS 安装包只能在 macOS 上构建');
   }
-  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const arch = process.env.ASTRA_ARCH || (process.arch === 'arm64' ? 'arm64' : 'x64');
   console.log(`\n▶ 构建 macOS (${arch}) 应用…`);
   rmrf(path.join(DIST, `${APP_NAME}-darwin-${arch}`));
   const paths = await packager({

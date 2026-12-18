@@ -1,0 +1,101 @@
+name: Build Desktop Packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+
+jobs:
+  mac:
+    name: macOS (${{ matrix.arch }}) DMG
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests
+        run: npm test
+      - name: Build macOS DMG
+        env:
+          ASTRA_ARCH: ${{ matrix.arch }}
+        run: node scripts/build-desktop.js mac
+      - name: Verify signature
+        run: codesign --verify --deep --strict "dist/Astra 工作台-darwin-${{ matrix.arch }}/Astra 工作台.app"
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-workbench-mac-${{ matrix.arch }}
+          path: dist/Astra-Workbench-*-mac-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+
+  win:
+    name: Windows (x64) Setup + Portable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: npm ci
+      - name: Ensure NSIS
+        shell: pwsh
+        run: |
+          $paths = @(
+            "C:\Program Files (x86)\NSIS\makensis.exe",
+            "C:\Program Files\NSIS\makensis.exe"
+          )
+          if (-not ($paths | Where-Object { Test-Path $_ })) {
+            choco install nsis -y --no-progress
+          }
+      - name: Build Windows portable zip + setup exe
+        run: node scripts/build-desktop.js win
+      - name: Verify artifacts
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist -Filter "Astra-Workbench-*-win-x64-setup.exe"
+          $portable = Get-ChildItem dist -Filter "Astra-Workbench-*-win-x64-portable.zip"
+          if (-not $setup) { throw "Windows setup.exe 未生成" }
+          if (-not $portable) { throw "Windows portable.zip 未生成" }
+          $setup, $portable | ForEach-Object { "{0}  {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+      - name: Upload Windows packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-workbench-win-x64
+          path: |
+            dist/Astra-Workbench-*-win-x64-setup.exe
+            dist/Astra-Workbench-*-win-x64-portable.zip
+          if-no-files-found: error
+
+  release:
+    name: Attach packages to GitHub Release
+    needs: [mac, win]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Astra 工作台 ${GITHUB_REF_NAME}" \
+            --generate-notes
