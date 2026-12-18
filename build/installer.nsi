@@ -1,4 +1,4 @@
-; Astra 工作台 Windows 安装脚本（NSIS 3，可在 macOS / Windows / Linux 上编译）
+﻿; Astra 工作台 Windows 安装脚本（NSIS 3，可在 macOS / Windows / Linux 上编译）
 Unicode true
 !include "MUI2.nsh"
 

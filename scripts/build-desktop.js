@@ -200,7 +200,7 @@ async function buildWin() {
     console.log('▶ 生成 Windows 安装向导（NSIS）…');
     rmrf(setupExe);
     const relOut = '../dist/' + path.basename(setupExe);
-    run(makensis, [`-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
+    run(makensis, ['-INPUTCHARSET', 'UTF8', `-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
     if (fs.existsSync(setupExe)) {
       const smb = (fs.statSync(setupExe).size / 1024 / 1024).toFixed(1);
       console.log(`✅ Windows 安装包：${setupExe}（${smb} MB）`);
