@@ -9,7 +9,7 @@ Unicode true
 !define APP_PUBLISHER "Astra Workbench"
 !define APP_EXE "Astra 工作台.exe"
 !ifndef APPDIR
-  !define APPDIR "../dist/*"
+  !define APPDIR "../dist/Astra 工作台-win32-x64/*.*"
 !endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AstraWorkbench"
 
@@ -39,7 +39,7 @@ SetCompressor /SOLID lzma
 
 Section "安装 ${APP_NAME}"
   SetOutPath "$INSTDIR"
-  File /r "${APPDIR}/*.*"
+  File /r "${APPDIR}"
 
   WriteRegStr HKCU "Software\AstraWorkbench" "InstallDir" "$INSTDIR"
   WriteUninstaller "$INSTDIR\Uninstall.exe"

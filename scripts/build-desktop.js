@@ -204,8 +204,11 @@ async function buildWin() {
     const stageDir = path.join(DIST, 'win-stage');
     rmrf(stageDir);
     fs.renameSync(outDir, stageDir);
+    // Windows 版 makensis 的 File 通配路径需要用反斜杠
+    const isWin = process.platform === 'win32';
+    const stageGlob = isWin ? (stageDir.replace(/\//g, '\\') + '\\*.*') : path.join(stageDir, '*.*');
     try {
-      run(makensis, ['-INPUTCHARSET', 'UTF8', `-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, '-DAPPDIR=../dist/win-stage', path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
+      run(makensis, ['-INPUTCHARSET', 'UTF8', `-DAPP_VERSION=${VERSION}`, `-DOUTFILE=${relOut}`, `-DAPPDIR=${stageGlob}`, path.join(ROOT, 'build', 'installer.nsi')], { cwd: path.join(ROOT, 'build') });
     } finally {
       try { fs.renameSync(stageDir, outDir); } catch (_) {}
     }
