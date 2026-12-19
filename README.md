@@ -145,9 +145,9 @@ GitHub Copilot 本身没有对外的 OpenAI 兼容 API，需要用本地代理 `
 
 | 安装包 | 适用系统 | 用法 |
 | --- | --- | --- |
-| `dist/Astra-Workbench-0.8.0-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
-| `dist/Astra-Workbench-0.8.0-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
-| `dist/Astra-Workbench-0.8.0-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+| `dist/Astra-Workbench-0.8.1-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
+| `dist/Astra-Workbench-0.8.1-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `dist/Astra-Workbench-0.8.1-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
 
 使用说明：
 
@@ -372,4 +372,40 @@ npm test
 
 补充更新（v0.7.0）：新增首次启动设置向导（参照 Freefall 的首启引导）。第一次打开应用时不再直接进入待命模式，而是显示主窗口走一遍向导：① 欢迎 → ② 选择模型（内置各模型档案，可在线填 Key 并「测试连接」；自动检测本机 Ollama 已拉取的模型，一键启用「Ollama 本机」离线档案）→ ③ 权限（辅助功能 / 屏幕录制 / 麦克风实时状态，可直接请求权限、打开设置、重启应用）→ ④ 语音（本机 Apple 识别、可现场试录；开关「启动后语音待命」「语音播报结果」）→ ⑤ 屏幕范围（整个屏幕 / 仅当前窗口私有模式，并说明截图发给哪个模型）→ ⑥ 安全地试一试（内置练习窗口演示点击流程，不碰真实屏幕；也可在自己的屏幕上发起一次「只观察」任务；可选「先预览再执行」「登录时自动打开」）→ 完成。向导完成后才进入「顶部小图标 + 语音聆听」待命模式；之后可在「模型与设置 → 首次设置向导」里重新运行。
 
+补充更新（v0.8.1）：Astra Bridge 升级到 v0.2.0，补齐 computer use 14 项能力（AX/UIA 重试与 OCR 降级、全局操作锁/取消/急停、`wait_for` 与校验重试、OCR 坐标与 `click_text`、只读/审批/Token/审计、后台双击/右键/拖拽与输入模式、多窗口/多屏、控件树裁剪、输入后校验、截图/OCR/属性断言与失败诊断、MCP progress/cancel/SSE、Windows UIA helper、设置页「Astra Bridge」、Skydive 复用 Bridge 后台引擎）；详见 `bridge/README.md`。
+
 补充更新（v0.8.0）：语音识别新增可选第二引擎 Whisper（whisper.cpp）。首次向导「语音」页和 Skydive 面板的「语音引擎」下拉都可以在「Apple 本机识别」和「Whisper Small / Whisper Turbo」之间切换：Whisper 引擎依赖 whisper-cli（macOS 可点「安装 whisper 引擎」自动 `brew install whisper.cpp`，或在终端手动装），模型（Small 181 MB / Turbo 547 MB，ggml 量化）下载到用户数据目录 `models/whisper/`，选 Whisper 时若没下载会自动下载并显示进度；录音由内置 `astra-rec`（16kHz 单声道 WAV）完成，再交给 whisper-cli 识别，全程不出本机。Windows 仍使用系统自带语音识别。
+
+## 十五、Astra Bridge（v0.2.0 · OpenSkydive 风格多 Agent MCP 服务）
+
+参考 [OpenSkydive.bot](https://openskydive.bot)，在 `bridge/` 下提供一个独立运行的本地电脑操作 MCP 服务：暴露 `observe`、`act`、`control` 三个工具，**一次意图一次调用**，供 Claude Code、WorkBuddy、豆包工作、DeepSeek Harness、TRAE、Cursor 等任意 MCP 客户端接入。详见 [bridge/README.md](bridge/README.md)。
+
+**启动方式**：启动 Astra 工作台（桌面 App 或 `npm start`）时会自动启动 Astra Bridge（默认 `http://127.0.0.1:18791/mcp`），已有实例会自动复用；也可双击 `start-bridge.command`（macOS）/ `start-bridge.bat`（Windows）独立启动。`ASTRA_NO_BRIDGE=1` 关闭自动启动，`ASTRA_BRIDGE_PORT` 改端口，`ASTRA_BRIDGE_TOKEN` 设 Token。
+
+```bash
+node bridge/bin/astra-bridge.js doctor       # 权限/环境自检
+node bridge/bin/astra-bridge.js serve        # 启动 HTTP MCP：http://127.0.0.1:18791/mcp
+node bridge/bin/astra-bridge.js status       # 运行状态（busy/stopped/config）
+node bridge/bin/astra-bridge.js stop|resume|cancel   # 全局停止 / 恢复 / 取消当前操作
+node bridge/bin/astra-bridge.js audit --limit 50     # 审计日志
+node bridge/bin/astra-bridge.js config claude-code   # 查看客户端配置（trae / workbuddy / 豆包工作 / deepseek 等）
+node bridge/test/smoke.js                    # 冒烟测试（39 项）
+```
+
+**v0.2.0 新增能力（14 项）**：
+1. AX/UIA 首读为空自动重试 3 次，仍为空自动截图 + OCR 降级并在结果标记 `incomplete`；
+2. 全局操作锁与互斥排队（默认等 30s，可调 `lock_timeout_ms`），`cancel` 可中止当前动作与 `wait_for`，`stop`/`resume` 全局急停；
+3. 新增 `{type:"wait_for", ...}`（`element_exists/element_gone/contains/ocr_contains/window_changed/screenshot_changed/pixel_diff/min_elements/element_attr/focused_title`，`timeout_ms`/`interval_ms`），每步 `verify` 带超时重试；
+4. `observe ocr:true` 返回带整屏坐标的 `ocr_boxes`，`act` 可用 `{type:"click_text", text:"..."}` 按文字点击（未预先 OCR 会自动截图识别）；
+5. 安全与审计：`data/bridge-config.json` 管理启用/只读/危险动作审批/端口/Token/审计大小；`data/bridge-audit.log` 记录 observe/act/control/config（不记输入正文）并轮转；只读模式只允许 verify/wait/wait_for/dry_run；`require_approval` 拦截 `cmd/ctrl+q/w`、`alt+f4` 等并要求 `approve:true`；支持 Bearer Token；
+6. 后台动作补齐：macOS 后台双击（AXPress x2 回退）、右键、拖拽（不移动真实指针）；`type` 支持 `replace/append/clear`，`AX set-value` 失败自动回退剪贴板粘贴并恢复剪贴板；
+7. 多窗口/多显示器/隐藏窗口：`observe` 返回 `windows`（含隐藏窗）与 `screens`，`observe`/`act` 可传 `window`（序号/id/标题片段/`list`）；
+8. 控件树去重、可交互控件优先；`interactive_only`、`fields` 裁剪；新增 `interactive/value/placeholder/enabled/focused/editable` 字段；
+9. 输入模式 `replace/append/clear` 与输入后校验 `expect_text`（默认警告，`strict_input_verify:true` 才失败）；
+10. 校验增强：截图 hash 对比（`screenshot_changed`/`pixel_diff`）、OCR 断言（`ocr_contains/ocr_not_contains`）、元素属性断言（`element_attr`）、`focused_title`；失败自动附控件树前 12 条 + 当前窗口 + 诊断截图；
+11. MCP 协议：`notifications/progress` 进度通知、`notifications/cancelled` 实时取消、会话上限 32/30 分钟清理、`DELETE /mcp`、`tools.listChanged`、HTTP Streamable SSE（POST/GET）；stdio 通知即时处理；
+12. Windows 新增 `src/uia-win.js`（PowerShell + UIAutomationClient + PostMessage），参数与 macOS helper 对齐，支持后台点击/右键/双击/拖拽与控件树/窗口/多屏；
+13. Astra 设置新增「Astra Bridge」页签：状态与权限检查、启用/只读/审批开关、端口/Token、保存并重启、停止/恢复/取消、各 Agent 配置一键复制、审计日志查看；
+14. Skydive「后台静默」模式优先复用 Bridge 的 `act` 引擎（定位、AX/UIA、定向事件、校验），Bridge 不可用时回退原有工具。
+
+**HTTP 接口补充**：`/health`（含 `action` 与 `config` 摘要）、`GET /control/status`、`POST /control/stop|resume|cancel`、`GET /audit`、`GET/POST /config`；Astra 本地服务新增 `/api/bridge/status|config|audit|clients|control|restart|tool`，设置界面与 Skydive 均通过这些接口与 Bridge 交互。

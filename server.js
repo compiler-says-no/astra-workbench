@@ -10,13 +10,15 @@ const { listTools, executeTool } = require('./src/tools');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
 const speech = require('./src/speech');
+const bridgeSettings = require('./bridge/lib/settings');
+const bridgeClientConfig = require('./bridge/lib/config');
 
 const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.8.0';
+const VERSION = '0.8.1';
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
@@ -173,6 +175,22 @@ function buildDoctorReport() {
   }
   if (!binaries.every((b) => b.ok)) hints.push('辅助工具还没编译出来：首次运行会自动编译，等几秒再自检一次');
   if (!dataWritable) hints.push('数据目录不可写，请检查磁盘权限或空间');
+  let bridgeInfo = { ok: false, detail: '未启动' };
+  try {
+    const cfg = bridgeSettings.readConfig();
+    bridgeInfo = {
+      ok: Boolean(bridgeRuntime && bridgeRuntime.running),
+      detail: bridgeRuntime && bridgeRuntime.running
+        ? `Astra Bridge v${bridgeRuntime.version || ''} 运行中（${bridgeRuntime.endpoint || ''}${bridgeRuntime.owned ? '，随应用启动' : '，外部运行'}）`
+        : (cfg.enabled ? 'Astra Bridge 未运行' : 'Astra Bridge 已在设置中禁用'),
+      port: cfg.port,
+      host: cfg.host,
+      running: Boolean(bridgeRuntime && bridgeRuntime.running),
+      read_only: cfg.read_only,
+      require_approval: cfg.require_approval,
+      has_token: Boolean(cfg.token),
+    };
+  } catch (_) {}
   return {
     version: VERSION,
     platform: process.platform,
@@ -181,6 +199,7 @@ function buildDoctorReport() {
     dataWritable,
     binaries,
     mcp: mcpInfo,
+    bridge: bridgeInfo,
     hints,
   };
 }
@@ -429,6 +448,99 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { status: mcp.status(), config: mcp.getConfig() });
     }
 
+    // ── Astra Bridge 设置面板 API ──
+    if (req.method === 'GET' && pathname === '/api/bridge/status') {
+      const cfg = bridgeSettings.readConfig();
+      const health = await bridgeHealth();
+      const status = health && health.status ? health.status : null;
+      const checks = [
+        { name: 'Astra Bridge 服务', ok: Boolean(health && health.ok), detail: health && health.ok ? `v${health.version || ''} · ${health.endpoint || ''}` : (bridgeRuntime.error || '未运行') },
+        { name: '平台', ok: Boolean(status && status.ok), detail: status ? `${status.platform}${status.background ? ' · 后台模式可用' : ' · 仅前台'} ` : '未知' },
+      ];
+      if (process.platform === 'darwin') {
+        checks.push({ name: '辅助功能权限 (Accessibility)', ok: Boolean(status && status.trusted), detail: status && status.trusted ? '已授权' : '未授权：系统设置 → 隐私与安全性 → 辅助功能，勾选 Astra 工作台 / 终端' });
+        checks.push({ name: '屏幕录制权限 (Screen Recording)', ok: Boolean(status && status.screenRecording), detail: status && status.screenRecording ? '已授权' : '未授权：系统设置 → 隐私与安全性 → 屏幕录制，勾选 Astra 工作台 / 终端' });
+      }
+      checks.push({ name: '只读 / 审批保护', ok: true, detail: `${cfg.read_only ? '只读模式开启' : '可执行操作'} · ${cfg.require_approval ? '危险动作需 approve:true' : '无需审批'} · ${cfg.token ? '已启用 Token' : '未设置 Token'}` });
+      return sendJson(res, 200, {
+        ok: true,
+        running: Boolean(health && health.ok),
+        owned: Boolean(bridgeRuntime.owned),
+        version: (health && health.version) || bridgeRuntime.version || '',
+        endpoint: (health && health.endpoint) || bridgeRuntime.endpoint || '',
+        host: cfg.host,
+        port: cfg.port,
+        config: cfg,
+        health: health || null,
+        checks,
+        log_file: bridgeSettings.auditPath(),
+        config_file: bridgeSettings.configPath(),
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/bridge/config') {
+      const body = await readJsonBody(req);
+      const patch = {};
+      for (const k of ['enabled', 'read_only', 'require_approval', 'host', 'port', 'token', 'audit_max_mb']) if (body[k] !== undefined) patch[k] = body[k];
+      if (patch.port !== undefined) patch.port = Number(patch.port) || 18791;
+      if (patch.token !== undefined) patch.token = String(patch.token || '').trim();
+      const old = bridgeSettings.readConfig();
+      const next = bridgeSettings.writeConfig(patch);
+      const needRestart = (patch.port !== undefined && Number(patch.port) !== Number(old.port))
+        || (patch.host !== undefined && String(patch.host) !== String(old.host))
+        || (patch.enabled !== undefined && Boolean(patch.enabled) !== Boolean(old.enabled));
+      let restarted = false;
+      if (needRestart) {
+        try { await restartAstraBridge(); restarted = true; } catch (err) { console.warn('[bridge] 重启失败：' + ((err && err.message) || err)); }
+      }
+      return sendJson(res, 200, { ok: true, config: next, restarted });
+    }
+    if (req.method === 'GET' && pathname === '/api/bridge/audit') {
+      const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 300);
+      return sendJson(res, 200, { ok: true, entries: bridgeSettings.readAudit(limit), log_file: bridgeSettings.auditPath() });
+    }
+    if (req.method === 'GET' && pathname === '/api/bridge/clients') {
+      const cfg = bridgeSettings.readConfig();
+      const port = Number(process.env.ASTRA_BRIDGE_PORT || cfg.port || 18791);
+      const host = cfg.host === '0.0.0.0' ? '127.0.0.1' : cfg.host || '127.0.0.1';
+      const keys = [
+        ['claude-code', 'Claude Code'], ['doubao', '豆包工作'], ['workbuddy', 'WorkBuddy'],
+        ['trae', 'TRAE'], ['deepseek', 'DeepSeek Harness'], ['cursor', 'Cursor'], ['generic', '通用 MCP'],
+      ];
+      const clients = keys.map(([key, label]) => {
+        const c = bridgeClientConfig.buildConfig(key, { port, host });
+        let stdioText = '';
+        if (c.stdio && typeof c.stdio === 'object') {
+          const cmd = String(c.stdio.command || '');
+          const args = Array.isArray(c.stdio.args) ? c.stdio.args.map((x) => `"${x}"`).join(' ') : '';
+          stdioText = args ? cmd : cmd;
+        } else if (typeof c.stdio === 'string') {
+          stdioText = c.stdio;
+        }
+        return { key, label, endpoint: c.endpoint || `http://${host}:${port}/mcp`, http: c.http && c.http.command ? c.http.command : `claude mcp add --transport http astra-bridge http://${host}:${port}/mcp`, stdio: stdioText, note: c.note || '', steps: c.steps || [] };
+      });
+      return sendJson(res, 200, { ok: true, endpoint: `http://${host}:${port}/mcp`, clients, token_required: Boolean(cfg.token) });
+    }
+    if (req.method === 'POST' && pathname === '/api/bridge/control') {
+      const body = await readJsonBody(req);
+      const action = String(body.action || '').toLowerCase();
+      if (!['stop', 'resume', 'cancel'].includes(action)) return sendJson(res, 400, { error: 'action 必须是 stop / resume / cancel' });
+      const r = await bridgeRequest('POST', `/control/${action}`, { reason: body.reason || '' });
+      return sendJson(res, r.ok ? 200 : 502, r.data || { error: r.error || 'Bridge 无响应' });
+    }
+    if (req.method === 'POST' && pathname === '/api/bridge/restart') {
+      try { await restartAstraBridge(); return sendJson(res, 200, { ok: true }); }
+      catch (err) { return sendJson(res, 500, { ok: false, error: (err && err.message) || String(err) }); }
+    }
+    if (req.method === 'POST' && pathname === '/api/bridge/tool') {
+      // 给 Skydive 复用 Bridge 引擎（同一套后台操作/定位/校验逻辑）
+      const body = await readJsonBody(req);
+      const name = String(body.name || '');
+      if (!['observe', 'act', 'control'].includes(name)) return sendJson(res, 400, { error: 'name 必须是 observe / act / control' });
+      const r = await bridgeRequest('POST', '/mcp', { jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: body.args || {} } });
+      if (!r.ok) return sendJson(res, 502, { error: r.error || 'Bridge 无响应', data: r.data });
+      return sendJson(res, 200, r.data || {});
+    }
+
     if (pathname === '/api/doctor' && (req.method === 'GET' || req.method === 'POST')) {
       return sendJson(res, 200, buildDoctorReport());
     }
@@ -628,6 +740,108 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+/* ------------------------------ Astra Bridge 随应用自动启动 ------------------------------ */
+let bridgeServer = null;
+let bridgeRuntime = { running: false, owned: false, endpoint: '', host: '127.0.0.1', port: 18791, version: '', error: '' };
+
+function httpJsonLocal(url, opts = {}) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(url);
+      const data = opts.body ? JSON.stringify(opts.body) : '';
+      const req = http.request({
+        host: u.hostname, port: u.port || 80, path: u.pathname + u.search, method: opts.method || 'GET',
+        timeout: opts.timeoutMs || 1500,
+        headers: {
+          ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}),
+          ...(opts.token ? { Authorization: 'Bearer ' + opts.token } : {}),
+        },
+      }, (res) => {
+        let out = '';
+        res.setEncoding('utf8');
+        res.on('data', (c) => (out += c));
+        res.on('end', () => {
+          try { resolve({ status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300, data: JSON.parse(out) }); }
+          catch (_) { resolve({ status: res.statusCode, ok: false, data: null, raw: out }); }
+        });
+      });
+      req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve({ ok: false, error: 'timeout' }); });
+      req.on('error', (err) => resolve({ ok: false, error: err.message }));
+      if (data) req.write(data);
+      req.end();
+    } catch (err) { resolve({ ok: false, error: err.message }); }
+  });
+}
+
+function bridgeBase() {
+  const cfg = bridgeSettings.readConfig();
+  const port = Number(process.env.ASTRA_BRIDGE_PORT || cfg.port || 18791);
+  const host = (process.env.ASTRA_BRIDGE_HOST || cfg.host || '127.0.0.1');
+  const connectHost = host === '0.0.0.0' ? '127.0.0.1' : host;
+  return { cfg, port, host, connectHost, base: `http://${connectHost}:${port}` };
+}
+
+async function bridgeHealth() {
+  const { base } = bridgeBase();
+  const r = await httpJsonLocal(base + '/health', { timeoutMs: 1200 });
+  if (r && r.data && r.data.name === 'astra-bridge') return r.data;
+  return null;
+}
+
+async function bridgeRequest(method, pathname, body) {
+  const { base, cfg } = bridgeBase();
+  const token = cfg.token || '';
+  return httpJsonLocal(base + pathname, { method, body, token, timeoutMs: 10000 });
+}
+
+async function stopAstraBridge() {
+  if (bridgeServer) {
+    try { bridgeServer.server.closeAllConnections && bridgeServer.server.closeAllConnections(); } catch (_) {}
+    try { await bridgeServer.close(); } catch (_) {}
+    bridgeServer = null;
+  }
+  bridgeRuntime = { ...bridgeRuntime, running: false, owned: false };
+}
+
+async function startAstraBridge() {
+  if (process.env.ASTRA_NO_BRIDGE === '1') return;
+  const { cfg, port, host, base } = bridgeBase();
+  bridgeRuntime.host = host; bridgeRuntime.port = port;
+  if (!cfg.enabled) {
+    bridgeRuntime = { ...bridgeRuntime, running: false, owned: false, error: '已在设置中禁用' };
+    console.log('  ✦ Astra Bridge 已在设置中禁用（可在 设置 → Astra Bridge 开启）');
+    return;
+  }
+  if (port === PORT) {
+    console.warn('[bridge] ASTRA_BRIDGE_PORT 与 Astra 服务端口相同，已跳过自动启动');
+    bridgeRuntime.error = '端口与 Astra 服务冲突';
+    return;
+  }
+  const existing = await bridgeHealth();
+  if (existing && existing.ok && existing.name === 'astra-bridge') {
+    bridgeRuntime = { running: true, owned: false, endpoint: existing.endpoint || `${base}/mcp`, host, port, version: existing.version || '', error: '' };
+    console.log(`  ✦ Astra Bridge 已在运行：${bridgeRuntime.endpoint}`);
+    return;
+  }
+  try {
+    const { startHttpServer } = require('./bridge/lib/http-server');
+    bridgeServer = await startHttpServer({ port, host });
+    const hlth = await bridgeHealth();
+    bridgeRuntime = { running: true, owned: true, endpoint: bridgeServer.endpoint, host, port, version: (hlth && hlth.version) || '0.2.0', error: '' };
+    console.log(`  ✦ Astra Bridge 已自动启动：${bridgeServer.endpoint}`);
+    console.log('    工具：observe / act / control（Claude Code / WorkBuddy / 豆包工作 / DeepSeek / TRAE 等可直接接入）');
+  } catch (err) {
+    const code = err && err.code ? err.code : '';
+    bridgeRuntime = { ...bridgeRuntime, running: false, owned: false, error: (err && err.message) || String(err) };
+    console.warn(`[bridge] 自动启动跳过${code ? '（' + code + '）' : ''}：${(err && err.message) || err}`);
+  }
+}
+
+async function restartAstraBridge() {
+  await stopAstraBridge();
+  await startAstraBridge();
+}
+
 server.listen(PORT, HOST, () => {
   const url = `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`;
   console.log('');
@@ -635,6 +849,7 @@ server.listen(PORT, HOST, () => {
   console.log(`  本机访问：${url}`);
   console.log('  按 Ctrl+C 停止服务');
   console.log('');
+  startAstraBridge().catch((err) => console.warn('[bridge] 自动启动异常：' + ((err && err.message) || err)));
   // 加载已保存的 MCP Server 配置（没有配置时为空操作）
   mcp.initFromDisk().catch(() => {});
   if (process.env.ASTRA_NO_OPEN !== '1') {
@@ -655,6 +870,14 @@ function shutdown() {
     /* ignore */
   }
   try {
+    if (bridgeServer) {
+      try { bridgeServer.server.closeAllConnections && bridgeServer.server.closeAllConnections(); } catch (_) {}
+      bridgeServer.server.close();
+    }
+  } catch (_) {
+    /* ignore */
+  }
+  try {
     server.close();
   } catch (_) {
     /* ignore */
@@ -666,6 +889,11 @@ process.on('SIGTERM', shutdown);
 process.on('exit', () => {
   try {
     mcp.shutdown();
+  } catch (_) {
+    /* ignore */
+  }
+  try {
+    if (bridgeServer) bridgeServer.server.close();
   } catch (_) {
     /* ignore */
   }

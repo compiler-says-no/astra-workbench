@@ -35,6 +35,7 @@ let skydiveShortcutsOn = false;
 let skyIconWin = null;
 let skyIconReady = null;
 let skyIconState = { state: 'idle', detail: '' };
+let skyIconPinTimer = null;
 // 默认启动即进入 SkyDive 待命模式（悬浮小图标 + 语音聆听）；设置 ASTRA_SHOW_WINDOW=1 可强制启动显示主窗口
 let launchToIcon = process.env.ASTRA_SHOW_WINDOW !== '1';
 let voiceQuitting = false;
@@ -470,6 +471,10 @@ function destroyAuxWindows() {
 /* ------------------------------ SkyDive 待命小图标 + 语音聆听 ------------------------------ */
 
 function destroySkyIconWindow() {
+  if (skyIconPinTimer) {
+    clearInterval(skyIconPinTimer);
+    skyIconPinTimer = null;
+  }
   try {
     if (skyIconWin && !skyIconWin.isDestroyed()) skyIconWin.destroy();
   } catch (_) {
@@ -493,7 +498,7 @@ function ensureSkyIconWindow() {
     transparent: true,
     frame: false,
     resizable: false,
-    movable: true,
+    movable: false,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -509,8 +514,68 @@ function ensureSkyIconWindow() {
       backgroundThrottling: false,
     },
   });
+  // 常驻悬浮：使用最高层级并固定到主屏顶部中央，失焦或点击空白处也不会掉到其他窗口后面
+  pinSkyIconOnTop();
   try {
-    skyIconWin.setAlwaysOnTop(true, 'floating');
+    skyIconWin.setContentProtection(true);
+  } catch (_) {
+    /* ignore */
+  }
+  skyIconWin.on('blur', () => setTimeout(pinSkyIconOnTop, 30));
+  skyIconWin.on('moved', () => pinSkyIconOnTop());
+  skyIconWin.on('hide', () => {
+    if (voiceQuitting) return;
+    setTimeout(() => {
+      pinSkyIconOnTop();
+      if (skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.isVisible()) {
+        try { skyIconWin.showInactive(); } catch (_) {}
+      }
+    }, 40);
+  });
+  skyIconWin.on('closed', () => {
+    if (skyIconPinTimer) {
+      clearInterval(skyIconPinTimer);
+      skyIconPinTimer = null;
+    }
+    skyIconWin = null;
+    skyIconReady = null;
+  });
+  skyIconReady = new Promise((resolve) => {
+    skyIconWin.webContents.once('did-finish-load', () => {
+      if (skyIconWin && !skyIconWin.isDestroyed()) {
+        skyIconWin.webContents.send('skyicon:state', skyIconState);
+        if (!skyIconWin.isVisible()) skyIconWin.showInactive();
+        pinSkyIconOnTop();
+      }
+      resolve();
+    });
+    skyIconWin.loadFile(path.join(__dirname, 'skyicon.html'));
+  });
+  // 兜底：定时重新置顶并吸附到顶部中央，防止其他应用或系统把图标压到下面
+  if (skyIconPinTimer) clearInterval(skyIconPinTimer);
+  skyIconPinTimer = setInterval(() => {
+    if (voiceQuitting || !skyIconWin || skyIconWin.isDestroyed()) return;
+    try {
+      skyIconWin.setAlwaysOnTop(true, 'screen-saver', 1);
+    } catch (_) {}
+    const wa = screen.getPrimaryDisplay().workArea;
+    const [w] = skyIconWin.getSize();
+    const x = Math.round(wa.x + (wa.width - w) / 2);
+    const y = Math.round(wa.y + 10);
+    const [px, py] = skyIconWin.getPosition();
+    if (px !== x || py !== y) {
+      try { skyIconWin.setPosition(x, y, false); } catch (_) {}
+    }
+    if (!skyIconWin.isVisible()) {
+      try { skyIconWin.showInactive(); } catch (_) {}
+    }
+  }, 1500);
+}
+
+function pinSkyIconOnTop() {
+  if (!skyIconWin || skyIconWin.isDestroyed()) return;
+  try {
+    skyIconWin.setAlwaysOnTop(true, 'screen-saver', 1);
   } catch (_) {
     /* ignore */
   }
@@ -521,31 +586,13 @@ function ensureSkyIconWindow() {
       /* ignore */
     }
   }
-  try {
-    skyIconWin.setContentProtection(true);
-  } catch (_) {
-    /* ignore */
-  }
-  skyIconWin.on('closed', () => {
-    skyIconWin = null;
-    skyIconReady = null;
-  });
-  skyIconReady = new Promise((resolve) => {
-    skyIconWin.webContents.once('did-finish-load', () => {
-      if (skyIconWin && !skyIconWin.isDestroyed()) {
-        skyIconWin.webContents.send('skyicon:state', skyIconState);
-        if (!skyIconWin.isVisible()) skyIconWin.showInactive();
-      }
-      resolve();
-    });
-    skyIconWin.loadFile(path.join(__dirname, 'skyicon.html'));
-  });
+  resetSkyIconPosition();
 }
 
 function resetSkyIconPosition() {
   if (!skyIconWin || skyIconWin.isDestroyed()) return;
   const wa = screen.getPrimaryDisplay().workArea;
-  const [w, h] = skyIconWin.getSize();
+  const [w] = skyIconWin.getSize();
   try {
     skyIconWin.setPosition(Math.round(wa.x + (wa.width - w) / 2), Math.round(wa.y + 10), false);
   } catch (_) {
@@ -1150,18 +1197,9 @@ function setupSkydiveIpc() {
 
   // 悬浮小图标
   ipcMain.on('skyicon:open-panel', () => showMainPanel());
-  ipcMain.on('skyicon:drag', (_e, d) => {
-    if (!skyIconWin || skyIconWin.isDestroyed() || !d) return;
-    const [x, y] = skyIconWin.getPosition();
-    const dx = Math.round(Number(d.dx) || 0);
-    const dy = Math.round(Number(d.dy) || 0);
-    if (dx || dy) {
-      try {
-        skyIconWin.setPosition(x + dx, y + dy, false);
-      } catch (_) {
-        /* ignore */
-      }
-    }
+  ipcMain.on('skyicon:drag', () => {
+    // 小图标固定停靠在屏幕顶部中央，不允许拖动走位
+    pinSkyIconOnTop();
   });
   ipcMain.on('skyicon:menu', () => showSkyIconMenu());
   ipcMain.on('skydive:minimize-main', () => {

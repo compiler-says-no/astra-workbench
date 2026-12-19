@@ -23,13 +23,13 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 0 12px;
+      padding: 0 10px;
       border-radius: 15px;
-      background: rgba(12, 15, 25, 0.94);
-      border: 1px solid rgba(124, 108, 255, 0.5);
-      box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55), 0 0 22px rgba(34, 211, 238, 0.14);
-      color: #e8ebf4;
-      font-size: 12.5px;
+      background: linear-gradient(180deg, rgba(23, 29, 50, 0.98) 0%, rgba(15, 19, 34, 0.98) 100%);
+      border: 1px solid rgba(132, 148, 255, 0.68);
+      box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55), 0 0 22px rgba(34, 211, 238, 0.18);
+      color: #f3f6ff;
+      font-size: 13px;
       -webkit-app-region: drag;
     }
     .dot {
@@ -47,7 +47,7 @@
     @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
     .brand {
       font-weight: 800;
-      font-size: 12px;
+      font-size: 12.5px;
       letter-spacing: 0.4px;
       background: linear-gradient(135deg, #a99cff, #67e8f9);
       -webkit-background-clip: text;
@@ -56,44 +56,54 @@
       flex-shrink: 0;
     }
     #status {
-      width: 175px;
+      width: 146px;
       flex-shrink: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      color: #cfd6e8;
+      color: #eef2ff;
+      font-weight: 500;
     }
     #sayInput {
       flex: 1;
       min-width: 80px;
-      height: 30px;
-      border-radius: 9px;
-      border: 1px solid #2c3348;
-      background: #121726;
-      color: #e8ebf4;
-      padding: 0 9px;
-      font-size: 12px;
+      height: 36px;
+      border-radius: 10px;
+      border: 1.5px solid #3c4a6e;
+      background: #18203a;
+      color: #f6f8ff;
+      padding: 0 11px;
+      font-size: 13px;
       outline: none;
       -webkit-app-region: no-drag;
     }
-    #sayInput:focus { border-color: #22d3ee; }
+    #sayInput::placeholder { color: #a6b3d4; opacity: 1; }
+    #sayInput:focus { border-color: #22d3ee; box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.14); }
+    #sayInput:disabled { background: #141b30; border-color: #33405f; color: #aab6d4; }
     button {
-      height: 30px;
+      height: 36px;
+      min-width: 36px;
       padding: 0 10px;
-      border-radius: 9px;
-      border: 1px solid #2e354a;
-      background: #181d2d;
-      color: #dfe4f2;
-      font-size: 12px;
+      border-radius: 10px;
+      border: 1px solid #3a4666;
+      background: #1e2740;
+      color: #eef2ff;
+      font-size: 13px;
+      font-weight: 500;
       cursor: pointer;
       flex-shrink: 0;
       -webkit-app-region: no-drag;
       white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
     }
-    button:hover { border-color: #7c6cff; color: #fff; }
+    button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+    button:hover:not(:disabled) { border-color: #8b9cff; color: #fff; background: #253058; }
     button.primary { background: linear-gradient(135deg, #7c6cff, #22d3ee); border: none; color: #071018; font-weight: 700; }
     button.danger:hover { border-color: #f87171; color: #ffdada; }
-    button:disabled { opacity: 0.45; cursor: default; }
+    button:disabled { opacity: 0.66; cursor: default; }
     button.listening { border-color: #f87171; color: #fecaca; background: rgba(248, 113, 113, 0.18); animation: micPulse 1s ease-in-out infinite; }
     @keyframes micPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(248, 113, 113, 0.5); } 50% { box-shadow: 0 0 0 6px rgba(248, 113, 113, 0); } }
   </style>
@@ -104,11 +114,11 @@
     <span class="brand">SKYDIVE</span>
     <span id="status">准备中…</span>
     <input id="sayInput" placeholder="插话纠偏…" autocomplete="off" />
-    <button id="micBtn" title="语音插话（点击后说话，约 8 秒内说完自动停止）">🎤</button>
+    <button id="micBtn" title="语音插话（点击后说话，约 8 秒内说完自动停止）"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg></button>
     <button id="sayBtn" class="primary">发送</button>
-    <button id="pauseBtn">⏸ 暂停</button>
+    <button id="pauseBtn"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg> 暂停</button>
     <button id="takeoverBtn">接管</button>
-    <button id="stopBtn" class="danger">⏹ 停止</button>
+    <button id="stopBtn" class="danger"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> 停止</button>
   </div>
   <script>
     const bar = document.getElementById('bar');
@@ -122,13 +132,18 @@
     const takeoverBtn = document.getElementById('takeoverBtn');
     let paused = false;
     let running = true;
+    const ICO = {
+      play: '<svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg>',
+      pause: '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>',
+      mic: '<svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg>',
+    };
 
     window.skydiveBar.onState((s) => {
       paused = Boolean(s.paused);
       running = s.status === 'running' || s.status === 'paused';
       statusEl.textContent = s.text || (s.status === 'paused' ? '已暂停' : '运行中…');
       bar.className = 'bar' + (s.status === 'paused' || (s.status === 'running' && paused) ? ' paused' : '') + (s.status === 'done' ? ' done' : '') + (s.status === 'error' ? ' error' : '');
-      pauseBtn.textContent = paused ? '▶ 继续' : '⏸ 暂停';
+      pauseBtn.innerHTML = paused ? ICO.play + ' 继续' : ICO.pause + ' 暂停';
       pauseBtn.disabled = !running;
       stopBtn.disabled = !running;
       takeoverBtn.disabled = !running;
@@ -146,7 +161,7 @@
       listening = true;
       micBtn.disabled = true;
       micBtn.classList.add('listening');
-      micBtn.textContent = '●';
+      micBtn.innerHTML = '●';
       statusEl.textContent = '正在聆听，请说话…';
       try {
         const r = await window.skydiveBar.stt(8);
@@ -163,7 +178,7 @@
         listening = false;
         micBtn.disabled = !running;
         micBtn.classList.remove('listening');
-        micBtn.textContent = '🎤';
+        micBtn.innerHTML = ICO.mic;
       }
     });
 

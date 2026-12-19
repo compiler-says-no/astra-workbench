@@ -8,6 +8,15 @@
 (function () {
   'use strict';
 
+function sdIcon(name) {
+  return typeof window.astraIcon === 'function' ? window.astraIcon(name) : '';
+}
+
+function setBtnIco(btn, name, label) {
+  if (!btn) return;
+  btn.innerHTML = sdIcon(name) + ' <span>' + label + '</span>';
+}
+
   const $ = (id) => document.getElementById(id);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -370,7 +379,7 @@
     e.start.classList.toggle('hidden', state.running);
     e.pause.classList.toggle('hidden', !state.running);
     e.stop.classList.toggle('hidden', !state.running);
-    e.pause.textContent = state.paused ? '▶ 继续' : '⏸ 暂停';
+    setBtnIco(e.pause, state.paused ? 'play' : 'pause', state.paused ? '继续' : '暂停');
     e.goal.disabled = state.running;
     e.maxSteps.disabled = state.running;
     e.sayInput.disabled = !state.running;
@@ -460,7 +469,7 @@
       state.voiceBusy = false;
       if (btn) {
         btn.classList.remove('sd-listening');
-        btn.textContent = mode === 'goal' ? '🎤 语音输入目标' : '🎤 语音插话';
+        setBtnIco(btn, 'mic', mode === 'goal' ? '语音输入目标' : '语音插话');
       }
       updateControls();
     }
@@ -555,7 +564,7 @@
       if (st && !permissionsReady(st) && !state.running) {
         setStatus('macOS 尚未授予「屏幕录制」或「辅助功能」权限：请按上方提示授权并重启应用后再开始。', 'warn');
       } else if (!state.running) {
-        setStatus('准备就绪：输入任务目标（或点 🎤 语音输入目标）后点击「开始」。运行时主窗口会自动最小化，由控制条和叠加层接管。');
+        setStatus('准备就绪：输入任务目标（或点「语音输入目标」）后点击「开始」。运行时主窗口会自动最小化，由控制条和叠加层接管。');
       }
     });
     if (!desktop()) {
@@ -896,6 +905,39 @@
     }
   }
 
+  // 与 Astra Bridge 统一：后台模式下复用 Bridge 的 act 引擎（定位、AX/UIA、定向事件、校验、失败诊断）
+  async function bridgeActStep(step, signal) {
+    if (typeof postJson !== 'function') return { error: 'bridge-unavailable' };
+    try {
+      const app = state.lastAx && state.lastAx.app ? state.lastAx.app : undefined;
+      const payload = {
+        name: 'act',
+        args: {
+          ...(app ? { app } : {}),
+          steps: [Object.assign({ background: true }, step)],
+          verify: false,
+          settle_ms: 40,
+          include_diagnostics: false,
+          include_screenshot: false,
+          lock_timeout_ms: 2500,
+          _source: 'skydive',
+        },
+      };
+      const res = await postJson('/api/bridge/tool', payload, signal);
+      if (!res) return { error: 'bridge-no-response' };
+      if (res.error) return { error: typeof res.error === 'string' ? res.error : (res.error.message || 'bridge-error') };
+      const rpc = res.result || res;
+      if (rpc && Array.isArray(rpc.content)) {
+        const text = rpc.content.filter((c) => c && c.type === 'text').map((c) => c.text).join('\n');
+        if (rpc.isError) return { error: String(text || 'bridge-act-failed').replace(/^错误：/, '') };
+        return { result: String(text || '后台操作完成（Astra Bridge）') };
+      }
+      return { error: 'bridge-bad-response' };
+    } catch (err) {
+      return { error: (err && err.message) || String(err) };
+    }
+  }
+
   async function executeAction(a, imgW, imgH, signal, ocrBoxes) {
     // 截图若是活动窗口区域，模型给出的坐标是窗口内局部坐标，执行时统一加回整屏偏移
     const off = state.captureOffset || { x: 0, y: 0 };
@@ -911,12 +953,13 @@
         if (bad) return { error: bad };
         const button = a.action === 'right_click' ? 'right' : ['left', 'right', 'middle'].includes(a.button) ? a.button : 'left';
         const count = a.action === 'double_click' ? 2 : clamp(Math.round(num(a.count) || 1), 1, 3);
-        // v0.6.0 · Background：先用辅助功能静默按下，真实鼠标指针一动不动
-        if ((state.runMode || 'act') === 'background' && button === 'left' && count === 1) {
-          const axr = await callTool('ax_act', { mode: 'press', x: Math.round(x + ox), y: Math.round(y + oy) }, signal);
-          if (axr && !axr.error) {
+        // Background：复用 Astra Bridge 后台点击（AX/UIA 静默按下 → 定向事件回退），真实鼠标指针不动
+        if ((state.runMode || 'act') === 'background') {
+          const stepType = a.action === 'double_click' ? 'double_click' : a.action === 'right_click' ? 'right_click' : 'click';
+          const br = await bridgeActStep({ type: stepType, x: Math.round(x + ox), y: Math.round(y + oy), button, count, fallback_foreground: false }, signal);
+          if (br && br.result) {
             state.stats.silent = (state.stats.silent || 0) + 1;
-            return { result: '静默点击（真实指针未移动）：' + String(axr.result || '') };
+            return { result: '静默点击（真实指针未移动，Astra Bridge）：' + String(br.result).split('\n').slice(0, 2).join(' ') };
           }
           state.stats.silentFail = (state.stats.silentFail || 0) + 1;
           if (signal && signal.aborted) return { error: '已中止' };
@@ -929,10 +972,10 @@
         const hit = resolveClickText(a, imgW, imgH, ocrBoxes);
             if (!hit) return { error: `屏幕上没有找到文字「${q}」（可改用坐标 click）` };
         if ((state.runMode || 'act') === 'background') {
-          const axr = await callTool('ax_act', { mode: 'press', x: Math.round(hit.x + ox), y: Math.round(hit.y + oy) }, signal);
-          if (axr && !axr.error) {
+          const br = await bridgeActStep({ type: 'click', x: Math.round(hit.x + ox), y: Math.round(hit.y + oy), button: 'left', count: 1, fallback_foreground: false }, signal);
+          if (br && br.result) {
             state.stats.silent = (state.stats.silent || 0) + 1;
-            return { result: '静默点击文字（真实指针未移动）：' + String(axr.result || '') };
+            return { result: '静默点击文字（真实指针未移动，Astra Bridge）：' + String(br.result).split('\n').slice(0, 2).join(' ') };
           }
           state.stats.silentFail = (state.stats.silentFail || 0) + 1;
         }
@@ -951,22 +994,38 @@
           const bad = pointInBounds(x, y, imgW, imgH, lb);
           if (bad) return { error: bad };
         }
+        if ((state.runMode || 'act') === 'background') {
+          const br = await bridgeActStep({ type: 'drag', from_x: Math.round(fx + ox), from_y: Math.round(fy + oy), to_x: Math.round(tx + ox), to_y: Math.round(ty + oy), fallback_foreground: false }, signal);
+          if (br && br.result) return { result: '后台拖拽（Astra Bridge）' };
+        }
         return callTool('mouse_drag', { from_x: Math.round(fx + ox), from_y: Math.round(fy + oy), to_x: Math.round(tx + ox), to_y: Math.round(ty + oy) }, signal);
       }
       case 'type': {
         const text = String(a.text == null ? '' : a.text);
         if (!text) return { error: 'type 动作缺少 text' };
         if (text.length > 4000) return { error: '单次输入文字过长（超过 4000 字），请分段输入' };
+        if ((state.runMode || 'act') === 'background') {
+          const br = await bridgeActStep({ type: 'type', text, mode: a.mode || 'replace', fallback_foreground: false }, signal);
+          if (br && br.result) return { result: '后台输入（Astra Bridge）' };
+        }
         return callTool('type_text', { text }, signal);
       }
       case 'key': {
         const keys = String(a.keys || a.key || '').trim();
         if (!keys) return { error: 'key 动作缺少 keys' };
+        if ((state.runMode || 'act') === 'background') {
+          const br = await bridgeActStep({ type: 'key', keys, fallback_foreground: false }, signal);
+          if (br && br.result) return { result: '后台按键（Astra Bridge）：' + keys };
+        }
         return callTool('key_press', { keys }, signal);
       }
       case 'scroll': {
         const direction = ['up', 'down', 'left', 'right'].includes(a.direction) ? a.direction : 'down';
         const amount = clamp(Math.round(num(a.amount) || 3), 1, 30);
+        if ((state.runMode || 'act') === 'background') {
+          const br = await bridgeActStep({ type: 'scroll', direction, amount, fallback_foreground: false }, signal);
+          if (br && br.result) return { result: '后台滚动（Astra Bridge）' };
+        }
         return callTool('scroll', { direction, amount }, signal);
       }
       case 'wait': {
@@ -978,6 +1037,10 @@
         const nm = String(a.name || a.app || '').trim();
         if (!nm) return { error: 'open_app 动作缺少 name' };
         bumpAiInput();
+        if ((state.runMode || 'act') === 'background') {
+          const br = await bridgeActStep({ type: 'open_app', name: nm, background: true }, signal);
+          if (br && br.result) return { result: '后台打开应用（Astra Bridge）：' + nm };
+        }
         return callTool('open_app', { name: nm }, signal);
       }
       default:
@@ -1439,7 +1502,7 @@
     const box = $('sdAskBox');
     if (!box) return;
     const qt = $('sdAskText');
-    if (qt) qt.textContent = '❓ ' + question;
+    if (qt) qt.textContent = '等待回答：' + question;
     const opts = $('sdAskOptions');
     if (opts) {
       opts.innerHTML = '';
@@ -1473,8 +1536,8 @@
     const q = String(question || '需要你确认一下').slice(0, 320);
     log('提问', q, 'interject');
     speak(q);
-    setStatus('等待你的回答：' + q + '（可在下方输入或点 🎤 语音插话回答）', 'paused');
-    pushBar('paused', '❓ ' + q.slice(0, 46));
+    setStatus('等待你的回答：' + q + '（可在下方输入或点「语音插话」回答）', 'paused');
+    pushBar('paused', '等待回答：' + q.slice(0, 46));
     showAsk(q, Array.isArray(options) ? options.filter((x) => typeof x === 'string').slice(0, 5) : []);
     const answer = await new Promise((resolve) => {
       state.askResolver = resolve;
@@ -1792,7 +1855,7 @@
     if (replay.timer) clearInterval(replay.timer);
     replay.timer = null;
     const b = $('sdReplayPlay');
-    if (b) b.textContent = '▶ 播放';
+    setBtnIco(b, 'play', '播放');
   }
   function renderReplayFrame() {
     const frames = (replay.meta && replay.meta.frames) || [];
@@ -1894,7 +1957,7 @@
       if (replay.timer) { stopReplayTimer(); return; }
       const frames = (replay.meta && replay.meta.frames) || [];
       if (frames.length < 2) return;
-      play.textContent = '⏸ 暂停';
+      setBtnIco(play, 'pause', '暂停');
       replay.timer = setInterval(() => {
         const total = (replay.meta && replay.meta.frames && replay.meta.frames.length) || 0;
         if (replay.index >= total - 1) { stopReplayTimer(); return; }
@@ -2812,7 +2875,7 @@
     }
     const goal = els().goal.value.trim();
     if (!goal) {
-      toast('请先填写任务目标（或点 🎤 语音输入目标）');
+      toast('请先填写任务目标（或点「语音输入目标」）');
       els().goal.focus();
       return;
     }
@@ -3220,9 +3283,9 @@
   function bind() {
     const btn = $('skydiveBtn');
     if (!btn) return;
-    btn.addEventListener('click', openModal);
+    btn.addEventListener('click', () => openModal());
     els().close.addEventListener('click', closeModal);
-    els().start.addEventListener('click', startSkydive);
+    els().start.addEventListener('click', () => startSkydive());
     els().pause.addEventListener('click', togglePause);
     els().stop.addEventListener('click', () => stopSkydive('已停止（手动）'));
     els().sayBtn.addEventListener('click', () => {

@@ -919,7 +919,8 @@ const WIN_APP_ALIASES = {
   '记事本.': 'notepad.exe', '写字板': 'write.exe', '任务管理器': 'taskmgr.exe', '控制面板': 'control.exe',
 };
 
-function openApp(name) {
+function openApp(name, opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
   let raw = String(name || '').trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '');
   if (!raw) return Promise.resolve({ error: '缺少应用名称' });
   if (raw.length > 60) return Promise.resolve({ error: '应用名称过长' });
@@ -927,7 +928,8 @@ function openApp(name) {
     const key = raw.toLowerCase().replace(/^打开|^启动/, '').replace(/(应用|软件|程序)$/, '').trim();
     const app = MAC_APP_ALIASES[key] || MAC_APP_ALIASES[key.replace(/\s+/g, '')] || raw;
     return new Promise((resolve) => {
-      const child = spawn('open', ['-a', app], { stdio: ['ignore', 'pipe', 'pipe'] });
+      const args = o.background ? ['-g', '-a', app] : ['-a', app];
+      const child = spawn('open', args, { stdio: ['ignore', 'pipe', 'pipe'] });
       let err = '';
       child.stderr.on('data', (d) => (err += d.toString('utf8').slice(0, 300)));
       const t = setTimeout(() => resolve({ result: `已打开 ${app}（仍在启动中）` }), 2500);

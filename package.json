@@ -1,6 +1,6 @@
 {
   "name": "astra-workbench",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Astra 工作台 - 本地运行的全能 AI Agent 工作台（多模型：Claude / Gemini / DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）",
   "main": "electron/main.js",
   "scripts": {
@@ -9,7 +9,11 @@
     "electron": "electron .",
     "build:mac": "node scripts/build-desktop.js mac",
     "build:win": "node scripts/build-desktop.js win",
-    "build:all": "node scripts/build-desktop.js all"
+    "build:all": "node scripts/build-desktop.js all",
+    "bridge": "node bridge/bin/astra-bridge.js serve",
+    "bridge:stdio": "node bridge/bin/astra-bridge.js stdio",
+    "bridge:doctor": "node bridge/bin/astra-bridge.js doctor",
+    "bridge:test": "node bridge/test/smoke.js"
   },
   "engines": {
     "node": ">=18"
@@ -19,5 +23,8 @@
   "devDependencies": {
     "electron": "45.8.1",
     "@electron/packager": "20.3.1"
+  },
+  "bin": {
+    "astra-bridge": "bridge/bin/astra-bridge.js"
   }
 }

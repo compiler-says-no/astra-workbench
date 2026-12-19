@@ -117,40 +117,10 @@
       wrap.title = s.detail ? s.detail : LABELS[st];
     });
 
-    let dragging = false;
-    let moved = 0;
-    let lastX = 0;
-    let lastY = 0;
-    let pid = null;
-    wrap.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
-      dragging = true;
-      moved = 0;
-      lastX = e.screenX;
-      lastY = e.screenY;
-      pid = e.pointerId;
-      try { wrap.setPointerCapture(pid); } catch (_) {}
-      e.preventDefault();
+    // 图标固定在屏幕顶部中央，不响应拖动；左键打开面板，右键打开菜单
+    wrap.addEventListener('click', (e) => {
+      if (e.button === 0) window.skyIcon.openPanel();
     });
-    wrap.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      const dx = e.screenX - lastX;
-      const dy = e.screenY - lastY;
-      if (dx || dy) {
-        moved += Math.abs(dx) + Math.abs(dy);
-        window.skyIcon.drag(dx, dy);
-        lastX = e.screenX;
-        lastY = e.screenY;
-      }
-    });
-    function endDrag(e) {
-      if (!dragging) return;
-      dragging = false;
-      try { wrap.releasePointerCapture(pid); } catch (_) {}
-      if (moved < 5 && e.type === 'pointerup') window.skyIcon.openPanel();
-    }
-    wrap.addEventListener('pointerup', endDrag);
-    wrap.addEventListener('pointercancel', endDrag);
     wrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       window.skyIcon.menu();

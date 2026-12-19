@@ -28,33 +28,33 @@ const LEGACY_MODELS = {
 };
 
 const TOOL_ICONS = {
-  run_command: '▶',
-  read_file: '📄',
-  write_file: '✏️',
-  edit_file: '✂️',
-  list_dir: '📁',
-  web_fetch: '🌐',
-  web_search: '🔎',
-  screenshot: '📸',
-  mouse_click: '🖱️',
-  mouse_drag: '🖱️',
-  type_text: '⌨️',
-  key_press: '⌨️',
-  scroll: '🖲️',
-  wait: '⏳',
-  update_todos: '📝',
-  undo_file: '↩️',
-  list_backups: '🗂️',
-  open_url: '🌐',
-  ocr_image: '🔤',
-  read_document: '📑',
-  create_document: '📝',
-  spawn_subagents: '🧠',
-  browser_open: '🧭',
-  browser_click: '🖱️',
-  browser_type: '⌨️',
-  browser_screenshot: '📸',
-  browser_close: '🧭',
+  run_command: 'terminal',
+  read_file: 'file',
+  write_file: 'edit',
+  edit_file: 'edit',
+  list_dir: 'folder',
+  web_fetch: 'globe',
+  web_search: 'search',
+  screenshot: 'image',
+  mouse_click: 'mouse',
+  mouse_drag: 'mouse',
+  type_text: 'keyboard',
+  key_press: 'keyboard',
+  scroll: 'mouse',
+  wait: 'clock',
+  update_todos: 'list',
+  undo_file: 'replay',
+  list_backups: 'folder',
+  open_url: 'globe',
+  ocr_image: 'search',
+  read_document: 'file',
+  create_document: 'file',
+  spawn_subagents: 'spark',
+  browser_open: 'globe',
+  browser_click: 'mouse',
+  browser_type: 'keyboard',
+  browser_screenshot: 'image',
+  browser_close: 'globe',
 };
 
 const SCREEN_TOOLS = ['screenshot', 'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll'];
@@ -120,7 +120,10 @@ const el = {
   workspaceBtn: $('workspaceBtn'),
   workspaceLabel: $('workspaceLabel'),
   autoApproveChk: $('autoApproveChk'),
-  modelSelect: $('modelSelect'),
+  modelWrap: $('modelWrap'),
+  modelBtn: $('modelBtn'),
+  modelBtnLabel: $('modelBtnLabel'),
+  modelMenu: $('modelMenu'),
   settingsModal: $('settingsModal'),
   closeSettings: $('closeSettings'),
   profileTabs: $('profileTabs'),
@@ -167,6 +170,7 @@ const el = {
   pfPriceOut: $('pfPriceOut'),
   setLightProfile: $('setLightProfile'),
   browserStatus: $('browserStatus'),
+  scrollBottomBtn: $('scrollBottomBtn'),
 };
 
 /* ------------------------------ 工具函数 ------------------------------ */
@@ -183,6 +187,49 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
+function ico(name, cls) {
+  return `<svg class="ui-ico${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${name}"></use></svg>`;
+}
+window.astraIcon = ico;
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+function flashCopied(btn) {
+  if (!btn) return;
+  const raw = btn.getAttribute('data-raw-label') || btn.getAttribute('aria-label') || '复制';
+  if (!btn.getAttribute('data-raw-label')) btn.setAttribute('data-raw-label', btn.textContent.trim());
+  btn.classList.add('copied');
+  const lbl = btn.querySelector('.cp-label');
+  if (lbl) lbl.textContent = '已复制';
+  else btn.textContent = '已复制';
+  clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    btn.classList.remove('copied');
+    if (lbl) lbl.textContent = '复制';
+    else btn.textContent = raw;
+  }, 1400);
+}
+
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -193,6 +240,24 @@ function toast(msg) {
   el.toast.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.toast.classList.add('hidden'), 2200);
+}
+
+let undoToastTimer = null;
+let undoToastAction = null;
+function showUndoToast(msg, label, onUndo) {
+  const box = $('undoToast');
+  const txt = $('undoToastText');
+  const btn = $('undoToastBtn');
+  if (!box || !txt || !btn) return;
+  txt.textContent = msg;
+  btn.textContent = label || '撤销';
+  undoToastAction = onUndo || null;
+  box.classList.remove('hidden');
+  clearTimeout(undoToastTimer);
+  undoToastTimer = setTimeout(() => {
+    box.classList.add('hidden');
+    undoToastAction = null;
+  }, 6000);
 }
 
 function basename(p) {
@@ -329,12 +394,22 @@ function inlineMd(s) {
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
 }
 
+let CODE_CACHE = {};
+let CODE_SEQ = 0;
+
 function mdToHtml(src) {
   const blocks = [];
   let text = String(src || '').replace(/\r\n/g, '\n');
   text = text.replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (m, lang, code) => {
-    blocks.push(`<pre class="code"><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
-    return `\n@@CB${blocks.length - 1}@@\n`;
+    const clean = code.replace(/\n$/, '');
+    const label = (lang || 'text').toLowerCase();
+    const idx = blocks.length;
+    const key = ++CODE_SEQ;
+    blocks.push(
+      `<div class="code-block"><span class="code-lang">${esc(label)}</span><button type="button" class="code-copy" data-copy-code="${key}" title="复制代码">${ico('copy')}<span class="cp-label">复制</span></button><pre class="code"><code>${esc(clean)}</code></pre></div>`
+    );
+    CODE_CACHE[key] = clean;
+    return `\n@@CB${idx}@@\n`;
   });
   text = esc(text);
   const lines = text.split('\n');
@@ -429,9 +504,11 @@ function renderConvList() {
     .map((c) => {
       const active = c.id === state.activeConversationId ? ' active' : '';
       const dot = c.running ? '<span class="c-dot"></span>' : '';
-      return `<div class="conv-item${active}" data-id="${c.id}">
-        <span class="c-title">${esc(c.title || '新对话')}</span>${dot}
-        <button class="c-del" data-del="${c.id}" title="删除对话">✕</button>
+      const title = c.title || '新对话';
+      return `<div class="conv-item${active}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
+        <span class="c-title" title="${esc(title)}">${esc(title)}</span>${dot}
+        <button class="c-ren" data-ren="${c.id}" title="重命名对话" aria-label="重命名对话">${ico('edit')}</button>
+        <button class="c-del" data-del="${c.id}" title="删除对话" aria-label="删除对话">${ico('close')}</button>
       </div>`;
     })
     .join('');
@@ -443,14 +520,24 @@ function renderTopbar() {
   el.convTitle.textContent = conv ? conv.title || '新对话' : '新对话';
 
   const profiles = state.profiles;
-  el.modelSelect.innerHTML = profiles
-    .map((p) => {
-      const noKey = !p.apiKey ? '（未填 Key）' : '';
-      return `<option value="${p.id}" ${p.id === state.activeProfileId ? 'selected' : ''}>${esc(p.name)} · ${esc(p.model || '未设置模型')}${noKey}</option>`;
-    })
-    .join('');
   const p = activeProfile();
-  el.modelSelect.classList.toggle('warn', Boolean(p && !p.apiKey));
+  if (el.modelBtnLabel) {
+    el.modelBtnLabel.textContent = p ? `${p.name} · ${p.model || '未设置模型'}` : '未配置模型';
+    el.modelBtn.title = p ? `当前模型：${p.name} · ${p.model || '未设置模型'}（点击切换）` : '切换当前模型';
+    el.modelBtn.classList.toggle('warn', Boolean(p && !p.apiKey));
+  }
+  if (el.modelMenu) {
+    el.modelMenu.innerHTML = profiles
+      .map((pf) => {
+        const active = pf.id === state.activeProfileId;
+        const noKey = !pf.apiKey ? '<span class="model-opt-badge">未填 Key</span>' : '';
+        return `<button type="button" class="model-opt${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-model-id="${esc(pf.id)}">
+          <span class="model-opt-main"><span class="model-opt-name">${esc(pf.name)}</span><span class="model-opt-model">${esc(pf.model || '未设置模型')}</span></span>
+          ${noKey}<span class="model-opt-check">${active ? ico('check') : ''}</span>
+        </button>`;
+      })
+      .join('');
+  }
 
   el.workspaceLabel.textContent = basename(workspace()) || workspace();
   el.workspaceBtn.title = '工作目录：' + workspace() + '（点击修改）';
@@ -520,7 +607,7 @@ function toolSummary(t) {
 
 function toolCardHtml(t) {
   const s = t.status || 'done';
-  const icon = TOOL_ICONS[t.name] || '🔧';
+  const icon = ico(TOOL_ICONS[t.name] || 'tool');
   let tip = '即将修改本地文件，请确认是否允许：';
   if (t.name === 'run_command') tip = '即将在本机执行终端命令，请确认是否允许：';
   else if (SCREEN_TOOLS.includes(t.name)) tip = '即将操作你的屏幕（鼠标 / 键盘），请确认是否允许：';
@@ -529,7 +616,7 @@ function toolCardHtml(t) {
   let html = `<div class="tool-card ${s}" data-tool-id="${t.id}">`;
   html += `<div class="tool-head"><span class="tool-icon">${icon}</span><span class="tool-name">${esc(t.name)}</span><span class="tool-summary" title="${esc(toolSummary(t))}">${esc(toolSummary(t))}</span><span class="badge ${s}">${STATUS_TEXT[s] || s}</span></div>`;
   html += `<div class="tool-body">`;
-  html += `<details><summary>参数</summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
+  html += `<details><summary>参数 <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="args" title="复制参数">复制</button></summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
   if (s === 'awaiting') {
     html += `<div class="approval-bar"><span class="tip">${tip}</span><button class="btn ok" data-action="approve" data-id="${t.id}">允许执行</button><button class="btn" data-action="allow-session" data-id="${t.id}" title="本对话里再遇到 ${esc(t.name)} 不再询问">本会话总是允许 ${esc(t.name)}</button><button class="btn danger-ghost" data-action="deny" data-id="${t.id}">拒绝</button></div>`;
   }
@@ -544,7 +631,7 @@ function toolCardHtml(t) {
   if (t.content) {
     const open = s === 'error' || s === 'denied' ? ' open' : '';
     const title = s === 'done' ? '执行结果' : '返回内容';
-    html += `<details${open}><summary>${title}</summary><pre class="${s === 'error' ? 'err' : ''}">${esc(t.content)}</pre></details>`;
+    html += `<details${open}><summary>${title} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="result" title="复制${title}">复制</button></summary><pre class="${s === 'error' ? 'err' : ''}">${esc(t.content)}</pre></details>`;
   }
   html += `</div></div>`;
   return html;
@@ -577,15 +664,43 @@ function todoPanelHtml(todos) {
       return `<li class="${st}"><span class="tick">${tick}</span><span>${esc(t.content || '')}</span></li>`;
     })
     .join('');
-  return `<div class="todo-panel"><h4>📝 任务清单</h4><ul>${items}</ul></div>`;
+  return `<div class="todo-panel"><h4>${ico('list')} 任务清单</h4><ul>${items}</ul></div>`;
+}
+
+let CHAT_PIN_BOTTOM = true;
+let LAST_CHAT_CONV_ID = null;
+
+function isChatNearBottom() {
+  return el.chat.scrollHeight - el.chat.scrollTop - el.chat.clientHeight < 120;
+}
+
+function updateScrollBottomBtn() {
+  const btn = el.scrollBottomBtn;
+  if (!btn) return;
+  const conv = activeConv();
+  const hasMsgs = conv && conv.messages && conv.messages.length;
+  const offBottom = el.chat.scrollHeight - el.chat.scrollTop - el.chat.clientHeight > 180;
+  btn.classList.toggle('hidden', !hasMsgs || !offBottom);
+  btn.classList.toggle('has-new', Boolean(conv && conv.running && offBottom));
+  const span = btn.querySelector('span');
+  if (span) span.textContent = conv && conv.running && offBottom ? '有新内容 · 回到最新' : '回到最新';
 }
 
 function renderChat() {
   const conv = activeConv();
   if (!conv) {
     el.chat.innerHTML = `<div class="chat-inner">${welcomeHtml()}</div>`;
+    LAST_CHAT_CONV_ID = null;
+    CHAT_PIN_BOTTOM = true;
+    updateScrollBottomBtn();
     return;
   }
+  CODE_CACHE = {};
+  CODE_SEQ = 0;
+  const convId = conv.id;
+  const convSwitched = LAST_CHAT_CONV_ID !== convId;
+  const shouldPin = convSwitched || CHAT_PIN_BOTTOM;
+  const prevTop = el.chat.scrollTop;
   let html = '<div class="chat-inner">';
   if (Array.isArray(conv.todos) && conv.todos.length) html += todoPanelHtml(conv.todos);
   if (!conv.messages.length) {
@@ -619,9 +734,18 @@ function renderChat() {
   }
   html += '</div>';
   el.chat.innerHTML = html;
-  el.chat.scrollTop = el.chat.scrollHeight;
+  LAST_CHAT_CONV_ID = convId;
+  if (shouldPin) {
+    el.chat.scrollTop = el.chat.scrollHeight;
+    CHAT_PIN_BOTTOM = true;
+  } else {
+    // 用户正在往上翻看历史：保持当前阅读位置，不强制拉回底部
+    const maxTop = Math.max(0, el.chat.scrollHeight - el.chat.clientHeight);
+    el.chat.scrollTop = Math.min(prevTop, maxTop);
+  }
   const aw = el.chat.querySelector('.tool-card.awaiting');
   if (aw) aw.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  updateScrollBottomBtn();
 }
 
 function renderAll() {
@@ -634,7 +758,7 @@ function renderAll() {
 function updateComposer() {
   const conv = activeConv();
   const running = Boolean(conv && conv.running);
-  el.sendBtn.textContent = running ? '停止' : '发送';
+  el.sendBtn.innerHTML = running ? `${ico('stop')}<span>停止</span>` : `${ico('send')}<span>发送</span>`;
   el.sendBtn.classList.toggle('stop', running);
   if (el.continueBtn) {
     const showContinue = Boolean(conv && conv.paused && !running && conv.messages && conv.messages.length);
@@ -678,12 +802,37 @@ function deleteConversation(id) {
       APPROVAL = null;
     }
   }
+  const idx = state.conversations.findIndex((c) => c.id === id);
+  const wasActive = state.activeConversationId === id;
   state.conversations = state.conversations.filter((c) => c.id !== id);
-  if (state.activeConversationId === id) {
+  if (wasActive) {
     state.activeConversationId = state.conversations[0] ? state.conversations[0].id : null;
   }
   save();
   renderAll();
+  if (!conv.running) {
+    showUndoToast(`已删除「${conv.title || '新对话'}」`, '撤销', () => {
+      if (state.conversations.some((c) => c.id === conv.id)) return;
+      state.conversations.splice(Math.min(idx, state.conversations.length), 0, conv);
+      if (wasActive) state.activeConversationId = conv.id;
+      save();
+      renderAll();
+    });
+  }
+}
+
+function renameConversation(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  const next = window.prompt('重命名对话', c.title || '新对话');
+  if (next === null) return;
+  const val = next.trim();
+  if (!val) return;
+  c.title = val.slice(0, 80);
+  save();
+  renderConvList();
+  renderTopbar();
+  toast('已重命名');
 }
 
 /* ------------------------------ 构建请求 ------------------------------ */
@@ -849,7 +998,7 @@ function renderAttachList() {
     return;
   }
   el.attachList.innerHTML = PENDING_ATTACHMENTS.map((a, i) => {
-    const thumb = a.kind === 'image' ? `<img src="data:${esc(a.mime)};base64,${a.data}" alt="" />` : '📄';
+    const thumb = a.kind === 'image' ? `<img src="data:${esc(a.mime)};base64,${a.data}" alt="" />` : ico('file');
     return `<span class="attach-chip">${thumb}<span title="${esc(a.name)}">${esc(a.name)}</span><button data-att-remove="${i}" title="移除">✕</button></span>`;
   }).join('');
 }
@@ -1436,7 +1585,217 @@ async function loadMcpInfo() {
   }
 }
 
+/* ------------------------------ Astra Bridge 设置页 ------------------------------ */
+let BRIDGE_STATE = { status: null, clients: [] };
+
+function bridgeEl(id) { return document.getElementById(id); }
+
+function renderBridgeStatus(d) {
+  const pill = bridgeEl('bridgePill');
+  const summary = bridgeEl('bridgeSummary');
+  const checksBox = bridgeEl('bridgeChecks');
+  if (!pill || !summary || !checksBox) return;
+  const running = Boolean(d && d.running);
+  pill.className = 'bridge-pill ' + (running ? 'ok' : 'bad');
+  pill.textContent = running ? `运行中${d.owned ? ' · 随应用' : ' · 外部'}` : '未运行';
+  const act = d && d.health && d.health.action ? d.health.action : null;
+  const busy = act && act.busy ? ` · 正在执行：${act.active && act.active.label ? act.active.label : '操作中'}` : '';
+  const stopped = act && act.stopped ? ' · 已全局停止' : '';
+  summary.textContent = `${d && d.version ? 'v' + d.version + ' · ' : ''}${d && d.endpoint ? d.endpoint : '—'}${busy}${stopped}`;
+  const cfg = (d && d.config) || {};
+  const set = (id, val) => { const x = bridgeEl(id); if (x) x.value = val === undefined || val === null ? '' : val; };
+  const chk = (id, val) => { const x = bridgeEl(id); if (x) x.checked = Boolean(val); };
+  if (!BRIDGE_STATE.formDirty) {
+    chk('brEnabled', cfg.enabled !== false);
+    chk('brReadOnly', cfg.read_only);
+    chk('brApproval', cfg.require_approval);
+    set('brHost', cfg.host || '127.0.0.1');
+    set('brPort', cfg.port || 18791);
+    set('brToken', cfg.token || '');
+    set('brAuditMb', cfg.audit_max_mb || 5);
+  }
+  const ep = bridgeEl('brEndpoint');
+  if (ep && d && d.endpoint) ep.textContent = d.endpoint;
+  const checks = (d && d.checks) || [];
+  checksBox.innerHTML = checks.map((c) => `<div class="bridge-check ${c.ok ? 'ok' : 'bad'}"><span class="dot">${c.ok ? '✓' : '✗'}</span><span>${esc(c.name)} — ${esc(c.detail || '')}</span></div>`).join('');
+  const ap = bridgeEl('brAuditPath');
+  if (ap && d && d.log_file) ap.textContent = '日志：' + d.log_file;
+}
+
+async function loadBridgeStatus(opts = {}) {
+  try {
+    const res = await fetch('/api/bridge/status');
+    const d = await res.json();
+    BRIDGE_STATE.status = d;
+    if (opts.resetForm) BRIDGE_STATE.formDirty = false;
+    renderBridgeStatus(d);
+  } catch (err) {
+    const pill = bridgeEl('bridgePill');
+    if (pill) { pill.className = 'bridge-pill bad'; pill.textContent = '读取失败'; }
+    const sm = bridgeEl('bridgeSummary');
+    if (sm) sm.textContent = (err && err.message) || String(err);
+  }
+}
+
+function renderBridgeClient() {
+  const sel = bridgeEl('brClientSelect');
+  const pre = bridgeEl('brClientCfg');
+  const note = bridgeEl('brClientNote');
+  if (!sel || !pre) return;
+  const list = BRIDGE_STATE.clients || [];
+  const cur = list.find((c) => c.key === sel.value) || list[0];
+  if (!cur) { pre.textContent = '暂无客户端配置'; return; }
+  const token = BRIDGE_STATE.status && BRIDGE_STATE.status.config && BRIDGE_STATE.status.config.token;
+  const payload = {
+    mcpServers: {
+      'astra-bridge': {
+        url: cur.endpoint,
+        ...(token ? { headers: { Authorization: 'Bearer ' + token } } : {}),
+      },
+    },
+  };
+  pre.textContent = (cur.http ? `# 命令行接入\n${cur.http}\n\n` : '') + '# 通用 JSON 配置\n' + JSON.stringify(payload, null, 2) + (cur.stdio ? `\n\n# stdio 方式\n${cur.stdio}` : '');
+  if (note) note.textContent = cur.note || '';
+}
+
+async function loadBridgeClients() {
+  try {
+    const res = await fetch('/api/bridge/clients');
+    const d = await res.json();
+    BRIDGE_STATE.clients = d.clients || [];
+    const sel = bridgeEl('brClientSelect');
+    if (sel) {
+      const keep = sel.value;
+      sel.innerHTML = BRIDGE_STATE.clients.map((c) => `<option value="${esc(c.key)}">${esc(c.label)}</option>`).join('');
+      if (keep && BRIDGE_STATE.clients.some((c) => c.key === keep)) sel.value = keep;
+    }
+    renderBridgeClient();
+  } catch (_) {}
+}
+
+async function saveBridgeConfig() {
+  const msg = bridgeEl('brMsg');
+  const setMsg = (t, ok) => { if (msg) { msg.textContent = t; msg.className = 'test-result ' + (ok ? 'ok' : ''); } };
+  const body = {
+    enabled: Boolean(bridgeEl('brEnabled') && bridgeEl('brEnabled').checked),
+    read_only: Boolean(bridgeEl('brReadOnly') && bridgeEl('brReadOnly').checked),
+    require_approval: Boolean(bridgeEl('brApproval') && bridgeEl('brApproval').checked),
+    host: (bridgeEl('brHost') && bridgeEl('brHost').value.trim()) || '127.0.0.1',
+    port: Number((bridgeEl('brPort') && bridgeEl('brPort').value) || 18791),
+    token: (bridgeEl('brToken') && bridgeEl('brToken').value.trim()) || '',
+    audit_max_mb: Number((bridgeEl('brAuditMb') && bridgeEl('brAuditMb').value) || 5),
+  };
+  setMsg('保存中…', true);
+  try {
+    const res = await fetch('/api/bridge/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await res.json();
+    if (!res.ok || d.error) throw new Error(d.error || ('HTTP ' + res.status));
+    BRIDGE_STATE.formDirty = false;
+    setMsg(d.restarted ? '已保存并重启 Astra Bridge' : '已保存', true);
+    await loadBridgeStatus({ resetForm: true });
+    await loadBridgeClients();
+  } catch (err) {
+    setMsg('保存失败：' + ((err && err.message) || err), false);
+  }
+}
+
+async function bridgeControl(action) {
+  const msg = bridgeEl('brMsg');
+  try {
+    const res = await fetch('/api/bridge/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+    const d = await res.json();
+    if (!res.ok && d.error) throw new Error(d.error);
+    if (msg) { msg.className = 'test-result ok'; msg.textContent = action === 'stop' ? '已全局停止，新的 act 会被拒绝' : action === 'resume' ? '已恢复执行' : '已请求取消当前操作'; }
+    await loadBridgeStatus();
+  } catch (err) {
+    if (msg) { msg.className = 'test-result'; msg.textContent = '操作失败：' + ((err && err.message) || err); }
+  }
+}
+
+async function loadBridgeAudit() {
+  const box = bridgeEl('brAuditLog');
+  if (!box) return;
+  try {
+    const res = await fetch('/api/bridge/audit?limit=60');
+    const d = await res.json();
+    const rows = (d.entries || []).map((e) => {
+      const t = new Date(e.at || Date.now()).toLocaleString('zh-CN');
+      const src = [e.source, e.client].filter(Boolean).join(':');
+      const main = e.tool === 'act' ? `${e.ok_steps || 0}/${e.total_steps || 0} 步`
+        : e.tool === 'observe' ? `${e.elements || 0} 控件${e.ocr_boxes ? ` · OCR ${e.ocr_boxes}` : ''}`
+        : e.tool === 'control' ? `${e.action || ''} ${e.reason || ''}` : e.tool === 'config' ? `修改 ${(e.changed || []).join(',')}` : '';
+      return `${t}  ${e.ok === false ? '✗' : '✓'}  ${e.tool || ''}  ${e.app || ''}  ${main}${e.error ? '  → ' + e.error : ''}${src ? `  (${src})` : ''}`;
+    });
+    box.textContent = rows.length ? rows.join('\n') : '还没有 Astra Bridge 调用记录。';
+    box.classList.remove('hidden');
+  } catch (err) {
+    box.textContent = '读取失败：' + ((err && err.message) || err);
+    box.classList.remove('hidden');
+  }
+}
+
+function bindBridgeSettings() {
+  const on = (id, ev, fn) => { const x = bridgeEl(id); if (x) x.addEventListener(ev, fn); };
+  ['brEnabled', 'brReadOnly', 'brApproval', 'brHost', 'brPort', 'brToken', 'brAuditMb'].forEach((id) => on(id, 'input', () => { BRIDGE_STATE.formDirty = true; }));
+  on('brSave', 'click', saveBridgeConfig);
+  on('brRefresh', 'click', async () => { await loadBridgeStatus(); await loadBridgeClients(); });
+  on('brRestart', 'click', async () => {
+    const msg = bridgeEl('brMsg');
+    if (msg) { msg.className = 'test-result'; msg.textContent = '正在重启 Astra Bridge…'; }
+    try {
+      const res = await fetch('/api/bridge/restart', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await res.json();
+      if (!res.ok || d.error) throw new Error(d.error || ('HTTP ' + res.status));
+      if (msg) { msg.className = 'test-result ok'; msg.textContent = 'Astra Bridge 已重启'; }
+      await loadBridgeStatus();
+    } catch (err) { if (msg) { msg.className = 'test-result'; msg.textContent = '重启失败：' + ((err && err.message) || err); } }
+  });
+  on('brStop', 'click', () => bridgeControl('stop'));
+  on('brResume', 'click', () => bridgeControl('resume'));
+  on('brCancel', 'click', () => bridgeControl('cancel'));
+  on('brLoadAudit', 'click', loadBridgeAudit);
+  on('brClientSelect', 'change', renderBridgeClient);
+  on('brCopyHttp', 'click', async (e) => {
+    const cur = (BRIDGE_STATE.clients || []).find((c) => c.key === (bridgeEl('brClientSelect') && bridgeEl('brClientSelect').value)) || (BRIDGE_STATE.clients || [])[0];
+    if (!cur) return;
+    const token = BRIDGE_STATE.status && BRIDGE_STATE.status.config && BRIDGE_STATE.status.config.token;
+    const text = cur.http || JSON.stringify({ mcpServers: { 'astra-bridge': { url: cur.endpoint, ...(token ? { headers: { Authorization: 'Bearer ' + token } } : {}) } } }, null, 2);
+    if (await copyText(text)) { flashCopied(e.target); toast('已复制 HTTP 配置'); }
+  });
+  on('brCopyStdio', 'click', async (e) => {
+    const cur = (BRIDGE_STATE.clients || []).find((c) => c.key === (bridgeEl('brClientSelect') && bridgeEl('brClientSelect').value)) || (BRIDGE_STATE.clients || [])[0];
+    if (!cur) return;
+    if (await copyText(cur.stdio || '')) { flashCopied(e.target); toast('已复制 stdio 配置'); }
+  });
+  on('brCopyUrl', 'click', async (e) => {
+    const url = (bridgeEl('brEndpoint') && bridgeEl('brEndpoint').textContent) || '';
+    if (await copyText(url)) { flashCopied(e.target); toast('已复制端点 URL'); }
+  });
+}
+
+let CURRENT_SETTINGS_TAB = 'model';
+
+function setSettingsTab(tab) {
+  const valid = ['model', 'workspace', 'mcp', 'bridge', 'logs'];
+  const next = valid.includes(tab) ? tab : 'model';
+  CURRENT_SETTINGS_TAB = next;
+  document.querySelectorAll('.settings-tab').forEach((btn) => {
+    const on = btn.getAttribute('data-tab') === next;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.settings-sec').forEach((sec) => {
+    sec.classList.toggle('active', sec.getAttribute('data-panel') === next);
+  });
+  const body = document.querySelector('.settings-body');
+  if (body) body.scrollTop = 0;
+}
+
 function openSettings() {
+  setSettingsTab(CURRENT_SETTINGS_TAB || 'model');
+  BRIDGE_STATE.formDirty = false;
+  loadBridgeStatus({ resetForm: true });
+  loadBridgeClients();
   EDITING_PROFILE_ID = state.activeProfileId || (state.profiles[0] && state.profiles[0].id);
   renderProfileTabs();
   loadProfileForm(state.profiles.find((p) => p.id === EDITING_PROFILE_ID));
@@ -1557,7 +1916,9 @@ async function testConnection() {
 
 function autoResizeInput() {
   el.input.style.height = 'auto';
-  el.input.style.height = Math.min(el.input.scrollHeight, 180) + 'px';
+  const full = el.input.scrollHeight;
+  el.input.style.height = Math.min(full, 200) + 'px';
+  el.input.style.overflowY = full > 200 ? 'auto' : 'hidden';
 }
 
 function bindEvents() {
@@ -1574,11 +1935,66 @@ function bindEvents() {
       deleteConversation(del.getAttribute('data-del'));
       return;
     }
+    const ren = e.target.closest('[data-ren]');
+    if (ren) {
+      e.stopPropagation();
+      renameConversation(ren.getAttribute('data-ren'));
+      return;
+    }
     const item = e.target.closest('.conv-item');
     if (item) selectConversation(item.getAttribute('data-id'));
   });
 
-  el.chat.addEventListener('click', (e) => {
+  el.convList.addEventListener('keydown', (e) => {
+    if (e.target.closest('button')) return;
+    const item = e.target.closest('.conv-item');
+    if (!item) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      selectConversation(item.getAttribute('data-id'));
+    } else if (e.key === 'F2') {
+      e.preventDefault();
+      renameConversation(item.getAttribute('data-id'));
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      deleteConversation(item.getAttribute('data-id'));
+    }
+  });
+
+  const undoBtn = $('undoToastBtn');
+  if (undoBtn) {
+    undoBtn.addEventListener('click', () => {
+      const fn = undoToastAction;
+      undoToastAction = null;
+      clearTimeout(undoToastTimer);
+      const box = $('undoToast');
+      if (box) box.classList.add('hidden');
+      if (fn) fn();
+    });
+  }
+
+  el.chat.addEventListener('click', async (e) => {
+    const codeBtn = e.target.closest('[data-copy-code]');
+    if (codeBtn) {
+      e.preventDefault();
+      const code = CODE_CACHE[Number(codeBtn.getAttribute('data-copy-code'))] || '';
+      if (await copyText(code)) flashCopied(codeBtn);
+      else toast('复制失败，请手动选择复制');
+      return;
+    }
+    const toolBtn = e.target.closest('[data-copy-tool]');
+    if (toolBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const conv = activeConv();
+      const tid = toolBtn.getAttribute('data-copy-tool');
+      const kind = toolBtn.getAttribute('data-copy-kind');
+      const t = conv && conv.messages.find((m) => m.role === 'tool' && m.id === tid);
+      const text = t ? (kind === 'args' ? JSON.stringify(t.args || {}, null, 2) : String(t.content || '')) : '';
+      if (await copyText(text)) flashCopied(toolBtn);
+      else toast('复制失败，请手动选择复制');
+      return;
+    }
     const act = e.target.closest('[data-action]');
     if (act && APPROVAL) {
       const action = act.getAttribute('data-action');
@@ -1593,6 +2009,19 @@ function bindEvents() {
     }
   });
 
+  el.chat.addEventListener('scroll', () => {
+    CHAT_PIN_BOTTOM = isChatNearBottom();
+    updateScrollBottomBtn();
+  }, { passive: true });
+
+  if (el.scrollBottomBtn) {
+    el.scrollBottomBtn.addEventListener('click', () => {
+      CHAT_PIN_BOTTOM = true;
+      el.chat.scrollTop = el.chat.scrollHeight;
+      updateScrollBottomBtn();
+    });
+  }
+
   el.sendBtn.addEventListener('click', () => {
     const conv = activeConv();
     if (conv && conv.running) stopCurrent();
@@ -1601,7 +2030,8 @@ function bindEvents() {
 
   el.input.addEventListener('input', autoResizeInput);
   el.input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    // Enter 直接换行以支持多行输入；Ctrl/⌘ + Enter 发送
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
       e.preventDefault();
       const conv = activeConv();
       if (conv && conv.running) return;
@@ -1609,15 +2039,56 @@ function bindEvents() {
     }
   });
 
-  el.modelSelect.addEventListener('change', () => {
-    state.activeProfileId = el.modelSelect.value;
+  function closeModelMenu() {
+    if (!el.modelMenu || !el.modelBtn) return;
+    el.modelMenu.classList.add('hidden');
+    el.modelBtn.setAttribute('aria-expanded', 'false');
+  }
+  function selectModel(id) {
+    if (!id || id === state.activeProfileId) {
+      closeModelMenu();
+      return;
+    }
+    state.activeProfileId = id;
     save();
     renderTopbar();
     updateComposer();
     if (!activeConv() || !activeConv().messages.length) renderChat();
+    closeModelMenu();
     const p = activeProfile();
     if (p && !p.apiKey) toast(`「${p.name}」还没有填写 API Key，请到设置里配置`);
-  });
+    else if (p) toast(`已切换到「${p.name}」`);
+  }
+  if (el.modelBtn && el.modelMenu) {
+    el.modelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = el.modelMenu.classList.contains('hidden');
+      if (willOpen) {
+        renderTopbar();
+        el.modelMenu.classList.remove('hidden');
+        el.modelBtn.setAttribute('aria-expanded', 'true');
+      } else {
+        closeModelMenu();
+      }
+    });
+    el.modelMenu.addEventListener('click', (e) => {
+      const opt = e.target.closest('[data-model-id]');
+      if (!opt) return;
+      e.stopPropagation();
+      selectModel(opt.getAttribute('data-model-id'));
+    });
+    document.addEventListener('click', (e) => {
+      if (el.modelMenu.classList.contains('hidden')) return;
+      if (!el.modelWrap.contains(e.target)) closeModelMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || el.modelMenu.classList.contains('hidden')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeModelMenu();
+      el.modelBtn.focus();
+    }, true);
+  }
 
   el.autoApproveChk.addEventListener('change', () => {
     state.settings.autoApprove = el.autoApproveChk.checked;
@@ -1724,7 +2195,18 @@ function bindEvents() {
   el.exportMd.addEventListener('click', () => exportConversation('md'));
   el.exportJson.addEventListener('click', () => exportConversation('json'));
 
-  el.workspaceBtn.addEventListener('click', openSettings);
+  document.querySelectorAll('.settings-tab').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.getAttribute('data-tab');
+      setSettingsTab(tab);
+      if (tab === 'bridge') { loadBridgeStatus(); loadBridgeClients(); }
+    });
+  });
+  bindBridgeSettings();
+  el.workspaceBtn.addEventListener('click', () => {
+    setSettingsTab('workspace');
+    openSettings();
+  });
   el.settingsBtn.addEventListener('click', openSettings);
   el.closeSettings.addEventListener('click', closeSettings);
   el.settingsModal.addEventListener('click', (e) => {

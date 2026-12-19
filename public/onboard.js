@@ -130,9 +130,9 @@
       '<h1 class="ob-title">欢迎使用 Astra 工作台</h1>' +
       '<p class="ob-sub">一个运行在你 Mac 上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。</p>' +
       '<div class="ob-cards">' +
-      '  <div class="ob-card"><div class="ob-card-ico">🧠</div><div class="ob-card-t">选一个模型</div><div class="ob-card-d">DeepSeek、通义千问、Kimi、Claude，或本机 Ollama，都行。</div></div>' +
-      '  <div class="ob-card"><div class="ob-card-ico">🔐</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。</div></div>' +
-      '  <div class="ob-card"><div class="ob-card-ico">🎙</div><div class="ob-card-t">开语音待命</div><div class="ob-card-d">完成后收进顶部小图标，随时用语音唤起，也可以随时打开完整面板。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('spark') : '') + '</div><div class="ob-card-t">选一个模型</div><div class="ob-card-d">DeepSeek、通义千问、Kimi、Claude，或本机 Ollama，都行。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('mic') : '') + '</div><div class="ob-card-t">开语音待命</div><div class="ob-card-d">完成后收进顶部小图标，随时用语音唤起，也可以随时打开完整面板。</div></div>' +
       '</div>' +
       '<div class="ob-note">Astra 完全在本机运行。只有当你让它执行任务时，屏幕截图才会发送给<b>你自己选择的模型</b>；API Key 和对话记录都只保存在这台 Mac 上。</div>';
   }
@@ -642,8 +642,8 @@
       '<p class="ob-sub">执行任务时 Astra 会截图交给模型理解。截图只会发送给<b>' + esc(p ? p.name : '你选择的模型') + '</b>' +
       '（' + esc(p ? p.model : '') + '），对话记录保存在本机。</p>' +
       '<div class="ob-cards ob-two">' +
-      '  <div class="ob-card ob-pick' + (prefs.privateMode ? '' : ' on') + '" data-v="0"><div class="ob-card-ico">🖥</div><div class="ob-card-t">整个屏幕</div><div class="ob-card-d">默认。适合跨应用操作，模型能看到完整桌面。</div></div>' +
-      '  <div class="ob-card ob-pick' + (prefs.privateMode ? ' on' : '') + '" data-v="1"><div class="ob-card-ico">🛡</div><div class="ob-card-t">仅当前窗口（私有模式）</div><div class="ob-card-d">只截最前面的那个窗口，适合处理敏感内容。</div></div>' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? '' : ' on') + '" data-v="0"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('monitor') : '') + '</div><div class="ob-card-t">整个屏幕</div><div class="ob-card-d">默认。适合跨应用操作，模型能看到完整桌面。</div></div>' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? ' on' : '') + '" data-v="1"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">仅当前窗口（私有模式）</div><div class="ob-card-d">只截最前面的那个窗口，适合处理敏感内容。</div></div>' +
       '</div>' +
       '<div class="ob-note">这个选择之后可以在面板里随时切换。</div>';
     el.body.querySelectorAll('.ob-pick').forEach((node) => {
@@ -690,7 +690,7 @@
       '    <div id="obPracRes" class="ob-practice-res"></div>' +
       '    <div id="obMarker" class="ob-marker hidden"></div>' +
       '  </div>' +
-      '  <div class="ob-practice-side"><button id="obRunDemo" class="btn primary">▶ 运行演示</button><div id="obDemoMsg" class="ob-muted">演示：Astra 会找到搜索框、输入「Annie」、点击「搜索」。</div></div>' +
+      '  <div class="ob-practice-side"><button id="obRunDemo" class="btn primary">' + (typeof window.astraIcon === 'function' ? window.astraIcon('play') : '') + ' 运行演示</button><div id="obDemoMsg" class="ob-muted">演示：Astra 会找到搜索框、输入「Annie」、点击「搜索」。</div></div>' +
       '</div>' +
       '<div class="ob-divider">或者在你自己的屏幕上试一次（只观察，不点击）</div>' +
       '<div class="ob-mode-row"><span class="ob-mode-l">模式</span>' +
