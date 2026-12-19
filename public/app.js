@@ -647,7 +647,7 @@ function welcomeHtml() {
     { title: '查资料并整理', desc: '先联网搜索，再给出带来源的总结', prompt: '请联网搜索一下最近 AI Agent 领域的重要进展，用要点整理给我，并附上来源链接。' },
   ];
   return `<div class="welcome">
-    <div class="welcome-logo"><img src="/icon-192.png" alt="Astra 工作台" /></div>
+    <div class="welcome-logo"><img src="/icon-192.png?v=0.8.2" alt="Astra 工作台" /></div>
     <h1>你好，我是 Astra 工作台</h1>
     <p>当前模型：${esc(modelName)} ｜ 工作目录：${esc(workspace())}</p>
     <div class="suggest-grid">
@@ -716,7 +716,7 @@ function renderChat() {
       } else if (m.role === 'assistant') {
         if (!m.content && m.streaming) continue;
         const cls = `${m.error ? ' error' : ''}${m.streaming ? ' streaming' : ''}`;
-        html += `<div class="msg assistant${cls}"><div class="avatar"><img src="/icon-192.png" alt="" /></div><div class="body"><div class="bubble${
+        html += `<div class="msg assistant${cls}"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="bubble${
           m.streaming ? ' streaming' : ''
         }">${m.error ? esc(m.content) : mdToHtml(m.content)}</div></div></div>`;
       } else if (m.role === 'tool') {
@@ -728,7 +728,7 @@ function renderChat() {
       const lastMsg = conv.messages[conv.messages.length - 1];
       const liveStreaming = Boolean(lastMsg && lastMsg.role === 'assistant' && lastMsg.streaming && lastMsg.content);
       if (!awaiting && !liveStreaming) {
-        html += `<div class="msg assistant"><div class="avatar"><img src="/icon-192.png" alt="" /></div><div class="body"><div class="typing"><span class="dots"><i></i><i></i><i></i></span>${esc(conv.phase || '思考中…')}</div></div></div>`;
+        html += `<div class="msg assistant"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="typing"><span class="dots"><i></i><i></i><i></i></span>${esc(conv.phase || '思考中…')}</div></div></div>`;
       }
     }
   }

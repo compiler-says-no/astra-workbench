@@ -76,7 +76,7 @@
     mask.className = 'ob-mask hidden';
     mask.innerHTML =
       '<div class="ob">' +
-      '  <div class="ob-brand"><img src="/icon-192.png" alt="Astra" /><span>Astra 工作台</span></div>' +
+      '  <div class="ob-brand"><img src="/icon-192.png?v=0.8.2" alt="Astra" /><span>Astra 工作台</span></div>' +
       '  <div id="obSteps" class="ob-steps"></div>' +
       '  <div id="obBody" class="ob-body"></div>' +
       '  <div class="ob-foot">' +

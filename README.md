@@ -145,9 +145,9 @@ GitHub Copilot 本身没有对外的 OpenAI 兼容 API，需要用本地代理 `
 
 | 安装包 | 适用系统 | 用法 |
 | --- | --- | --- |
-| `dist/Astra-Workbench-0.8.1-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
-| `dist/Astra-Workbench-0.8.1-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
-| `dist/Astra-Workbench-0.8.1-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+| `dist/Astra-Workbench-0.8.2-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
+| `dist/Astra-Workbench-0.8.2-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `dist/Astra-Workbench-0.8.2-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
 
 使用说明：
 
@@ -371,6 +371,8 @@ npm test
 补充更新（v0.6.3）：执行期间默认只保留顶部监听小图标——底部控制条、屏幕上的动作点击标记都默认不显示（面板分别有「显示底部控制条」「显示动作标记」开关）；前台守卫改为只把工作台自己收回后台，不再把上一次操作的应用强行拉到前台，避免抢走用户当前焦点。
 
 补充更新（v0.7.0）：新增首次启动设置向导（参照 Freefall 的首启引导）。第一次打开应用时不再直接进入待命模式，而是显示主窗口走一遍向导：① 欢迎 → ② 选择模型（内置各模型档案，可在线填 Key 并「测试连接」；自动检测本机 Ollama 已拉取的模型，一键启用「Ollama 本机」离线档案）→ ③ 权限（辅助功能 / 屏幕录制 / 麦克风实时状态，可直接请求权限、打开设置、重启应用）→ ④ 语音（本机 Apple 识别、可现场试录；开关「启动后语音待命」「语音播报结果」）→ ⑤ 屏幕范围（整个屏幕 / 仅当前窗口私有模式，并说明截图发给哪个模型）→ ⑥ 安全地试一试（内置练习窗口演示点击流程，不碰真实屏幕；也可在自己的屏幕上发起一次「只观察」任务；可选「先预览再执行」「登录时自动打开」）→ 完成。向导完成后才进入「顶部小图标 + 语音聆听」待命模式；之后可在「模型与设置 → 首次设置向导」里重新运行。
+
+补充更新（v0.8.2）：应用图标升级为白色圆角外框（参考 macOS Safari 图标风格），内部保留蓝白星形水晶徽标与深蓝星空背景；同步更新 macOS `.icns`、Windows `.ico` 以及网页/PWA 图标（`icon-192.png` / `icon-512.png`，Service Worker 缓存版本递增）。
 
 补充更新（v0.8.1）：Astra Bridge 升级到 v0.2.0，补齐 computer use 14 项能力（AX/UIA 重试与 OCR 降级、全局操作锁/取消/急停、`wait_for` 与校验重试、OCR 坐标与 `click_text`、只读/审批/Token/审计、后台双击/右键/拖拽与输入模式、多窗口/多屏、控件树裁剪、输入后校验、截图/OCR/属性断言与失败诊断、MCP progress/cancel/SSE、Windows UIA helper、设置页「Astra Bridge」、Skydive 复用 Bridge 后台引擎）；详见 `bridge/README.md`。
 
