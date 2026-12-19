@@ -93,6 +93,12 @@ const voiceStandby = {
   resumeTimer: null,
   processingTimer: null,
   fakeIndex: 0,
+  // 助手 TTS 播报期间暂停语音聆听，避免把 Astra 自己的播报声识别成用户指令
+  ttsSpeaking: false,
+  ttsText: '',
+  lastSpoken: '',
+  lastSpokenAt: 0,
+  ttsTimer: null,
 };
 
 // 语音诊断日志：写入数据目录 voice.log，方便排查“呼吸灯在但识别不到”等问题
@@ -470,6 +476,11 @@ function destroyAuxWindows() {
 
 /* ------------------------------ SkyDive 待命小图标 + 语音聆听 ------------------------------ */
 
+// 悬浮呼吸灯窗口：顶部居中，上方呼吸灯 + 下方提示信息 + 手动输入框
+const SKY_ICON_W = 440;
+const SKY_ICON_H = 152;
+const SKY_ICON_TOP = 8;
+
 function destroySkyIconWindow() {
   if (skyIconPinTimer) {
     clearInterval(skyIconPinTimer);
@@ -487,14 +498,15 @@ function destroySkyIconWindow() {
 function ensureSkyIconWindow() {
   if (skyIconWin && !skyIconWin.isDestroyed()) return;
   const wa = screen.getPrimaryDisplay().workArea;
-  const size = 68;
-  const x = Math.round(wa.x + (wa.width - size) / 2);
-  const y = Math.round(wa.y + 10);
+  const width = SKY_ICON_W;
+  const height = SKY_ICON_H;
+  const x = Math.round(wa.x + (wa.width - width) / 2);
+  const y = Math.round(wa.y + SKY_ICON_TOP);
   skyIconWin = new BrowserWindow({
     x,
     y,
-    width: size,
-    height: size,
+    width,
+    height,
     transparent: true,
     frame: false,
     resizable: false,
@@ -544,6 +556,8 @@ function ensureSkyIconWindow() {
     skyIconWin.webContents.once('did-finish-load', () => {
       if (skyIconWin && !skyIconWin.isDestroyed()) {
         skyIconWin.webContents.send('skyicon:state', skyIconState);
+        // 透明区域默认点击穿透，鼠标移到呼吸灯/输入框上时由页面关闭穿透
+        try { skyIconWin.setIgnoreMouseEvents(true, { forward: true }); } catch (_) {}
         if (!skyIconWin.isVisible()) skyIconWin.showInactive();
         pinSkyIconOnTop();
       }
@@ -561,7 +575,7 @@ function ensureSkyIconWindow() {
     const wa = screen.getPrimaryDisplay().workArea;
     const [w] = skyIconWin.getSize();
     const x = Math.round(wa.x + (wa.width - w) / 2);
-    const y = Math.round(wa.y + 10);
+    const y = Math.round(wa.y + SKY_ICON_TOP);
     const [px, py] = skyIconWin.getPosition();
     if (px !== x || py !== y) {
       try { skyIconWin.setPosition(x, y, false); } catch (_) {}
@@ -594,14 +608,16 @@ function resetSkyIconPosition() {
   const wa = screen.getPrimaryDisplay().workArea;
   const [w] = skyIconWin.getSize();
   try {
-    skyIconWin.setPosition(Math.round(wa.x + (wa.width - w) / 2), Math.round(wa.y + 10), false);
+    skyIconWin.setPosition(Math.round(wa.x + (wa.width - w) / 2), Math.round(wa.y + SKY_ICON_TOP), false);
   } catch (_) {
     /* ignore */
   }
 }
 
-function setIconState(state, detail) {
+function setIconState(state, detail, transcript) {
   skyIconState = { state, detail: detail ? String(detail).slice(0, 120) : '' };
+  // transcript：语音识别内容，显示到呼吸灯下方的任务输入框（新内容覆盖旧内容）
+  if (typeof transcript === 'string') skyIconState.transcript = transcript.slice(0, 1000);
   if (skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.webContents.isLoading()) {
     skyIconWin.webContents.send('skyicon:state', skyIconState);
   }
@@ -920,8 +936,55 @@ function voiceStandbyEligible() {
     voiceStandby.enabled &&
     !voiceStandby.panelOpen &&
     !voiceStandby.running &&
-    !voiceStandby.blocked
+    !voiceStandby.blocked &&
+    !voiceStandby.ttsSpeaking &&
+    Date.now() - voiceStandby.lastSpokenAt > 900
   );
+}
+
+function normVoiceText(v) {
+  return String(v || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+// 判断一段识别结果是否其实是助手刚刚播报的话（TTS 回声）
+function looksLikeAssistantEcho(text) {
+  if (Date.now() - voiceStandby.lastSpokenAt > 12000) return false;
+  const t = normVoiceText(text);
+  const s = normVoiceText(voiceStandby.lastSpoken);
+  if (!t || !s) return false;
+  return t === s || s.includes(t) || t.includes(s);
+}
+
+// 渲染进程 TTS 播报状态：播报时关闭麦克风聆听，结束后稍作冷却再恢复
+function setVoiceTtsState(speaking, text) {
+  if (voiceStandby.ttsTimer) {
+    clearTimeout(voiceStandby.ttsTimer);
+    voiceStandby.ttsTimer = null;
+  }
+  if (speaking) {
+    const t = String(text || '').slice(0, 240);
+    voiceStandby.ttsSpeaking = true;
+    voiceStandby.ttsText = t;
+    voiceStandby.lastSpoken = t;
+    voiceStandby.lastSpokenAt = Date.now();
+    cancelVoiceResume();
+    stopVoiceLoop();
+    refreshVoiceStandby();
+    // 兜底：即使 onend 没触发，也按文本长度自动恢复聆听
+    const est = Math.max(2800, Math.min(20000, t.length * 260 + 1600));
+    voiceStandby.ttsTimer = setTimeout(() => {
+      voiceStandby.ttsTimer = null;
+      if (voiceStandby.ttsSpeaking) setVoiceTtsState(false, '');
+    }, est);
+    return;
+  }
+  if (!voiceStandby.ttsSpeaking) return;
+  voiceStandby.ttsSpeaking = false;
+  voiceStandby.lastSpokenAt = Date.now();
+  if (!voiceQuitting) {
+    refreshVoiceStandby();
+    scheduleVoiceResume(950);
+  }
 }
 
 function cancelVoiceResume() {
@@ -959,6 +1022,7 @@ function refreshVoiceStandby() {
   if (!voiceStandbyEligible()) {
     stopVoiceLoop();
     if (voiceStandby.running) setIconState('running', '正在执行任务（点击小图标可打开面板查看）');
+    else if (voiceStandby.ttsSpeaking) setIconState('paused', '正在播报回复，暂不聆听…');
     else if (voiceStandby.blocked) setIconState('blocked', voiceStandby.blockedReason || '语音不可用');
     else if (!voiceStandby.enabled) setIconState('paused', '语音聆听已暂停（右键小图标可恢复）');
     else if (voiceStandby.panelOpen) setIconState('paused', '面板打开中');
@@ -976,7 +1040,8 @@ async function voiceLoop(gen) {
   const alive = () => gen === voiceStandby.generation && voiceStandbyEligible();
   try {
     while (alive()) {
-      setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）');
+      // 新一轮聆听开始：清空上一轮识别内容，输入框重新展示本轮语音识别结果
+      setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）', '');
       const t0 = Date.now();
       let lastPart = '';
       voiceLog('listen_start', { seconds: 15 });
@@ -986,15 +1051,26 @@ async function voiceLoop(gen) {
           lastPart = p;
           voiceLog('partial', { ms: Date.now() - t0, text: p.slice(0, 120) });
         }
-        if (alive()) setIconState('listening', '正在听：' + p.slice(0, 60));
+        if (alive() && looksLikeAssistantEcho(p)) {
+          // 忽略助手播报声被回声识别出来的内容
+          return;
+        }
+        // 流式识别内容实时写入任务输入框：每次用最新识别结果整段替换旧内容
+        if (alive()) setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）', p);
       });
       if (!alive()) return;
       const text = r && r.text ? String(r.text).trim() : '';
       const err = r && r.error ? String(r.error) : '';
       voiceLog('listen_result', { ms: Date.now() - t0, text: text.slice(0, 200), error: err.slice(0, 300) });
+      if (text && looksLikeAssistantEcho(text)) {
+        // 最终结果如果是助手自己的播报回声：丢弃并继续下一轮聆听
+        voiceLog('echo_filtered', { text: text.slice(0, 120) });
+        await sleep(260);
+        continue;
+      }
       if (text) {
         voiceStandby.loopActive = false;
-        handleVoiceUtterance(text);
+        handleVoiceUtterance(text, { fromInput: false });
         return;
       }
       const silent = !err || /没有听到|没有听清|未检测到语音|NO_SPEECH/i.test(err);
@@ -1025,8 +1101,11 @@ async function voiceLoop(gen) {
   }
 }
 
-function handleVoiceUtterance(text) {
-  setIconState('processing', '收到指令：' + text);
+function handleVoiceUtterance(text, opts) {
+  const fromInput = !!(opts && opts.fromInput);
+  // 语音来源：最终识别文本继续保留在输入框；手动输入来源：输入框已在提交时清空
+  if (fromInput) setIconState('processing', '收到指令：' + text);
+  else setIconState('processing', '收到指令：' + text, text);
   const sendCmd = () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
       mainWindow.webContents.send('skydive:voice-command', { text });
@@ -1172,6 +1251,13 @@ function setupSkydiveIpc() {
     }
   });
 
+  // 渲染进程 TTS 播报开始/结束：播报期间暂停语音聆听并过滤回声
+  ipcMain.on('skydive:tts-state', (_e, payload) => {
+    const speaking = !!(payload && payload.speaking);
+    const text = payload && payload.text ? String(payload.text) : '';
+    setVoiceTtsState(speaking, text);
+  });
+
   // 渲染进程对语音指令的受理结果（reason 非空表示被权限/模型配置挡住，悬浮图标转红提示）
   ipcMain.on('skydive:voice-result', (_e, payload) => {
     const ok = typeof payload === 'object' && payload ? Boolean(payload.ok) : Boolean(payload);
@@ -1202,6 +1288,20 @@ function setupSkydiveIpc() {
     pinSkyIconOnTop();
   });
   ipcMain.on('skyicon:menu', () => showSkyIconMenu());
+  // 悬浮呼吸灯下方手动输入的任务：与语音指令走同一条处理链路
+  ipcMain.on('skyicon:submit-text', (_e, text) => {
+    const t = String(text || '').trim().slice(0, 2000);
+    if (!t) return;
+    stopVoiceLoop();
+    voiceStandby.loopActive = false;
+    voiceLog('manual_submit', { text: t.slice(0, 200) });
+    handleVoiceUtterance(t, { fromInput: true });
+  });
+  // 透明区域点击穿透开关（仅鼠标在呼吸灯/输入框上时允许交互）
+  ipcMain.on('skyicon:mouse-through', (_e, through) => {
+    if (!skyIconWin || skyIconWin.isDestroyed()) return;
+    try { skyIconWin.setIgnoreMouseEvents(Boolean(through), { forward: true }); } catch (_) {}
+  });
   ipcMain.on('skydive:minimize-main', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (process.platform === 'darwin') mainWindow.hide();
@@ -1419,6 +1519,15 @@ function setupSkydiveIpc() {
 
   // 悬浮控制条上的语音插话 / 面板语音输入：由主进程请求本地 /api/stt，避免 file:// 页面跨域
   ipcMain.handle('skydive:stt', (_e, seconds) => requestStt(seconds, false));
+  // 面板内 Skydive 语音输入：流式识别，partial 实时推给渲染层写入任务输入框
+  ipcMain.handle('skydive:stt-stream', async (e, seconds) => {
+    const sender = e.sender;
+    return await requestSttStream(seconds || 15, false, (partial) => {
+      try {
+        if (sender && !sender.isDestroyed()) sender.send('skydive:stt-partial', { text: String(partial || '') });
+      } catch (_) {}
+    });
+  });
 
   ipcMain.on('skydive:relaunch', () => {
     try {

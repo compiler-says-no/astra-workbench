@@ -22,6 +22,12 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     openPermission: (kind) => ipcRenderer.invoke('skydive:open-permission', kind),
     relaunch: () => ipcRenderer.send('skydive:relaunch'),
     stt: (seconds) => ipcRenderer.invoke('skydive:stt', seconds),
+    sttStream: (seconds) => ipcRenderer.invoke('skydive:stt-stream', seconds),
+    onSttPartial: (listener) => {
+      const wrapped = (_e, payload) => listener(payload || {});
+      ipcRenderer.on('skydive:stt-partial', wrapped);
+      return () => ipcRenderer.removeListener('skydive:stt-partial', wrapped);
+    },
     onCommand: (cb) => {
       const listener = (_event, cmd) => cb(cmd || {});
       ipcRenderer.on('skydive:command', listener);
@@ -39,6 +45,7 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     },
     panelVisible: (visible) => ipcRenderer.send('skydive:panel-visible', Boolean(visible)),
     voiceResult: (ok, reason) => ipcRenderer.send('skydive:voice-result', { ok: Boolean(ok), reason: String(reason || '') }),
+    ttsState: (speaking, text) => ipcRenderer.send('skydive:tts-state', { speaking: Boolean(speaking), text: String(text || '') }),
     confirm: (payload) => ipcRenderer.invoke('skydive:confirm', payload || {}),
     setActing: (on) => ipcRenderer.send('skydive:set-acting', Boolean(on)),
     iconState: (state, detail) => ipcRenderer.send('skydive:icon-state', { state: String(state || 'idle'), detail: detail || '' }),

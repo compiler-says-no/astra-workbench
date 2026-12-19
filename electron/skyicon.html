@@ -12,9 +12,16 @@
     }
     #wrap {
       position: absolute; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: flex-start;
+      padding-top: 2px;
+      pointer-events: none;
+      touch-action: none;
+    }
+    .orb-wrap {
+      position: relative; width: 46px; height: 46px;
       display: flex; align-items: center; justify-content: center;
       cursor: pointer; -webkit-app-region: no-drag;
-      touch-action: none;
+      pointer-events: auto;
     }
     .ripple {
       position: absolute; left: 50%; top: 50%;
@@ -32,8 +39,8 @@
       transition: border-color 0.2s, box-shadow 0.2s, color 0.2s, transform 0.12s;
       z-index: 2;
     }
-    #wrap:hover .orb { border-color: rgba(34, 211, 238, 0.95); color: #e6fbff; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 20px rgba(34, 211, 238, 0.42); }
-    #wrap:active .orb { transform: scale(0.94); }
+    .orb-wrap:hover .orb { border-color: rgba(34, 211, 238, 0.95); color: #e6fbff; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 20px rgba(34, 211, 238, 0.42); }
+    .orb-wrap:active .orb { transform: scale(0.94); }
     .ico { width: 22px; height: 22px; display: block; }
     .badge {
       position: absolute; right: -3px; bottom: -2px;
@@ -47,11 +54,84 @@
       display: block; width: 6px; height: 6px; border-radius: 50%;
       background: #22d3ee;
     }
+    /* 提示信息固定展示在呼吸灯下方 */
+    #status {
+      margin-top: 10px;
+      max-width: 380px;
+      min-height: 16px;
+      padding: 4px 13px;
+      border-radius: 999px;
+      background: rgba(8, 12, 24, 0.86);
+      border: 1px solid rgba(80, 140, 210, 0.34);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+      color: #e6f6ff;
+      font-size: 12px;
+      line-height: 1.5;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      pointer-events: none;
+      backdrop-filter: blur(8px);
+    }
+    /* 手动输入：默认语音，也可直接打字或回车发送 */
+    #askForm {
+      margin-top: 8px;
+      width: 372px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 4px 3px 11px;
+      border-radius: 12px;
+      background: rgba(10, 15, 28, 0.94);
+      border: 1px solid rgba(78, 108, 168, 0.62);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 16px rgba(34, 211, 238, 0.10);
+      pointer-events: auto;
+      -webkit-app-region: no-drag;
+      transition: border-color 0.18s, box-shadow 0.18s, opacity 0.18s;
+    }
+    #askForm:focus-within {
+      border-color: rgba(34, 211, 238, 0.85);
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42), 0 0 0 3px rgba(34, 211, 238, 0.14);
+    }
+    #textInput {
+      flex: 1;
+      min-width: 0;
+      height: 28px;
+      border: none; outline: none;
+      background: transparent;
+      color: #f2f7ff;
+      font-size: 12.5px;
+      font-family: inherit;
+      user-select: text; -webkit-user-select: text;
+      -webkit-app-region: no-drag;
+    }
+    #textInput::placeholder { color: #8f9dbf; opacity: 1; }
+    #sendBtn {
+      height: 26px;
+      padding: 0 12px;
+      border: none;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #4f8df7, #22b8e6);
+      color: #06101e;
+      font-size: 12px;
+      font-weight: 700;
+      font-family: inherit;
+      cursor: pointer;
+      flex-shrink: 0;
+      -webkit-app-region: no-drag;
+    }
+    #sendBtn:hover:not(:disabled) { filter: brightness(1.08); }
+    #sendBtn:active:not(:disabled) { transform: translateY(1px); }
+    #sendBtn:disabled { opacity: 0.45; cursor: default; }
+    .state-running #askForm,
+    .state-processing #askForm { opacity: 0.5; pointer-events: none; }
     /* 聆听中：青色呼吸 + 声波扩散 */
     .state-listening .orb { border-color: rgba(34, 211, 238, 0.95); color: #b8f4ff; box-shadow: 0 4px 16px rgba(0,0,0,0.55), 0 0 20px rgba(34,211,238,0.48); }
     .state-listening .ripple { animation: ripple 2.1s ease-out infinite; }
     .state-listening .ripple.d2 { animation-delay: 1.05s; }
     .state-listening .badge i { animation: badgePulse 1.1s ease-in-out infinite; }
+    .state-listening #status { border-color: rgba(34, 211, 238, 0.5); color: #d8fbff; }
     @keyframes ripple {
       0% { transform: scale(0.92); opacity: 0.75; }
       100% { transform: scale(1.42); opacity: 0; }
@@ -73,10 +153,11 @@
     .state-running .badge { border-color: #34d399; box-shadow: 0 0 8px rgba(52,211,153,0.75); }
     .state-running .badge i { background: #34d399; animation: badgePulse 0.9s ease-in-out infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    /* 需要处理权限等错误：红色 */
+    /* 需要处理权限等错误：红色（仍可手动输入） */
     .state-blocked .orb { border-color: #f87171; color: #fecaca; box-shadow: 0 4px 16px rgba(0,0,0,0.55), 0 0 16px rgba(248,113,113,0.45); }
     .state-blocked .badge { border-color: #f87171; box-shadow: 0 0 8px rgba(248,113,113,0.7); }
     .state-blocked .badge i { background: #f87171; width: 8px; height: 2px; border-radius: 1px; }
+    .state-blocked #status { border-color: rgba(248, 113, 113, 0.5); color: #ffe1e1; }
     /* 任务完成：绿色对勾 + 柔和光环 */
     .state-done .orb { border-color: #34d399; color: #d1fae5; box-shadow: 0 4px 16px rgba(0,0,0,0.55), 0 0 22px rgba(52,211,153,0.55); }
     .state-done .ripple { border-color: rgba(52, 211, 153, 0.7); animation: ripple 1.6s ease-out 2; }
@@ -89,42 +170,131 @@
   </style>
 </head>
 <body>
-  <div id="wrap" class="state-idle" title="SkyDive · 正在启动…">
-    <div class="ripple"></div>
-    <div class="ripple d2"></div>
-    <div class="orb">
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/>
-        <path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/>
-      </svg>
-      <span class="badge"><i></i></span>
+  <div id="wrap" class="state-idle">
+    <div class="orb-wrap" id="orbWrap" title="">
+      <div class="ripple"></div>
+      <div class="ripple d2"></div>
+      <div class="orb">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/>
+          <path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/>
+        </svg>
+        <span class="badge"><i></i></span>
+      </div>
     </div>
+    <div id="status">SkyDive 待命 · 直接说话，或在下方输入任务</div>
+    <form id="askForm" autocomplete="off">
+      <input id="textInput" type="text" placeholder="或输入任务，回车发送…" maxlength="1000" autocomplete="off" spellcheck="false" />
+      <button id="sendBtn" type="submit">发送</button>
+    </form>
   </div>
   <script>
     const wrap = document.getElementById('wrap');
+    const orbWrap = document.getElementById('orbWrap');
+    const statusEl = document.getElementById('status');
+    const form = document.getElementById('askForm');
+    const input = document.getElementById('textInput');
+    const sendBtn = document.getElementById('sendBtn');
+
     const LABELS = {
-      idle: 'SkyDive',
+      idle: 'SkyDive 待命 · 直接说话，或在下方输入任务',
       listening: 'SkyDive 待命中 · 正在聆听，说出你的任务指令',
       processing: 'SkyDive 已收到指令，正在启动…',
-      running: 'SkyDive 正在执行任务（点击打开面板查看）',
-      blocked: 'SkyDive 语音不可用：右键查看原因 / 打开面板',
-      paused: 'SkyDive 已暂停聆听（点击打开面板，右键可恢复）',
+      running: 'SkyDive 正在执行任务（点击呼吸灯打开面板查看）',
+      blocked: '语音暂不可用（可在下方手动输入任务，或右键查看原因）',
+      paused: 'SkyDive 已暂停聆听（点击呼吸灯打开面板，右键可恢复）',
       done: 'SkyDive 任务已完成',
     };
+
+    let interactive = null;
+    let lastTranscript = '';
+    let manualEditing = false;
+    function setInteractive(v) {
+      if (v === interactive) return;
+      interactive = v;
+      if (window.skyIcon && typeof window.skyIcon.setMouseThrough === 'function') window.skyIcon.setMouseThrough(!v);
+    }
+    function overInteractive(x, y) {
+      const els = [orbWrap, form];
+      return els.some((el) => {
+        const r = el.getBoundingClientRect();
+        return x >= r.left - 8 && x <= r.right + 8 && y >= r.top - 8 && y <= r.bottom + 8;
+      });
+    }
+
     window.skyIcon.onState((s) => {
       const st = ['idle', 'listening', 'processing', 'running', 'blocked', 'paused', 'done'].includes(s.state) ? s.state : 'idle';
       wrap.className = 'state-' + st;
-      wrap.title = s.detail ? s.detail : LABELS[st];
+      const text = String(s.detail || '').trim() || LABELS[st] || '';
+      statusEl.textContent = text;
+      // 不放到系统 tooltip（会被置顶窗口盖住），提示信息只展示在呼吸灯下方
+      orbWrap.title = '';
+      // 语音识别内容：实时展示到任务输入框；有新内容时整段替换旧内容
+      if (typeof s.transcript === 'string' && !manualEditing) {
+        const tv = s.transcript;
+        if (tv !== lastTranscript || input.value !== tv) {
+          lastTranscript = tv;
+          input.value = tv;
+          try { input.scrollLeft = input.scrollWidth; } catch (_) {}
+        }
+      }
+      const busy = st === 'running' || st === 'processing';
+      input.disabled = busy;
+      sendBtn.disabled = busy;
+      input.placeholder = busy ? '任务执行中，点击呼吸灯查看面板…' : '或输入任务，回车发送…';
+      if (busy) setInteractive(false);
     });
 
-    // 图标固定在屏幕顶部中央，不响应拖动；左键打开面板，右键打开菜单
-    wrap.addEventListener('click', (e) => {
+    function submitText() {
+      const text = input.value.trim();
+      if (!text || input.disabled) return;
+      window.skyIcon.submitText(text);
+      input.value = '';
+      lastTranscript = '';
+      manualEditing = false;
+      try { input.blur(); } catch (_) {}
+      statusEl.textContent = '已提交：' + text.slice(0, 42);
+    }
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitText();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submitText();
+      } else if (e.key === 'Escape') {
+        input.blur();
+      }
+    });
+    input.addEventListener('focus', () => {
+      manualEditing = true;
+      setInteractive(true);
+    });
+    input.addEventListener('blur', () => setTimeout(() => {
+      manualEditing = false;
+      setInteractive(false);
+    }, 60));
+
+    // 呼吸灯：左键打开面板，右键打开菜单
+    orbWrap.addEventListener('click', (e) => {
       if (e.button === 0) window.skyIcon.openPanel();
     });
-    wrap.addEventListener('contextmenu', (e) => {
+    orbWrap.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       window.skyIcon.menu();
     });
+
+    // 透明区域点击穿透：仅鼠标移到呼吸灯或输入框上时接管事件
+    window.addEventListener('mousemove', (e) => {
+      const typing = document.activeElement === input;
+      setInteractive(typing || overInteractive(e.clientX, e.clientY));
+    });
+    document.addEventListener('mouseleave', () => {
+      if (document.activeElement !== input) setInteractive(false);
+    });
+    // 初始穿透，鼠标移入后再启用交互
+    if (window.skyIcon && typeof window.skyIcon.setMouseThrough === 'function') window.skyIcon.setMouseThrough(true);
   </script>
 </body>
 </html>

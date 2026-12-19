@@ -391,14 +391,38 @@ function setBtnIco(btn, name, label) {
 
   /* ------------------------------ 语音（二期） ------------------------------ */
 
+  let ttsToken = 0;
+  let ttsTimer = null;
+  function notifyTtsState(speaking, text) {
+    try {
+      const d = desktop();
+      if (d && d.skydive && typeof d.skydive.ttsState === 'function') d.skydive.ttsState(Boolean(speaking), text || '');
+    } catch (_) {
+      /* ignore */
+    }
+  }
+
   function speak(text) {
     if (!optChecked('sdSpeakChk', true)) return;
     try {
       if (!('speechSynthesis' in window)) return;
-      const u = new SpeechSynthesisUtterance(String(text || '').slice(0, 160));
+      const spoken = String(text || '').slice(0, 160).trim();
+      const u = new SpeechSynthesisUtterance(spoken);
       u.lang = 'zh-CN';
       u.rate = 1.05;
+      const token = ++ttsToken;
+      if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
       window.speechSynthesis.cancel();
+      // 播报开始：通知主进程暂停语音聆听，避免把助手自己的话识别进任务输入框
+      if (spoken) notifyTtsState(true, spoken);
+      const finish = () => {
+        if (token !== ttsToken) return;
+        if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
+        notifyTtsState(false, '');
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      ttsTimer = setTimeout(finish, Math.max(2800, spoken.length * 260 + 1600));
       window.speechSynthesis.speak(u);
     } catch (_) {
       /* ignore */
@@ -407,7 +431,10 @@ function setBtnIco(btn, name, label) {
 
   function stopSpeak() {
     try {
+      ttsToken += 1;
+      if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      notifyTtsState(false, '');
     } catch (_) {
       /* ignore */
     }
@@ -426,18 +453,86 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  // 流式语音识别：桌面端走主进程 SSE 转发，网页端直接读 /api/stt/stream
+  async function transcribeStream(seconds, onPartial) {
+    const d = desktop();
+    if (d && d.skydive && typeof d.skydive.sttStream === 'function') {
+      let off = null;
+      if (typeof d.skydive.onSttPartial === 'function') {
+        off = d.skydive.onSttPartial((payload) => {
+          const t = typeof payload === 'string' ? payload : (payload && payload.text) || '';
+          if (t && typeof onPartial === 'function') { try { onPartial(String(t)); } catch (_) {} }
+        });
+      }
+      try {
+        return await d.skydive.sttStream(seconds || 15);
+      } finally {
+        if (typeof off === 'function') { try { off(); } catch (_) {} }
+      }
+    }
+    try {
+      const res = await fetch('/api/stt/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ seconds: seconds || 8, locale: 'zh-CN' }),
+      });
+      if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      let out = { text: '' };
+      while (true) {
+        const step = await reader.read();
+        if (step.done) break;
+        buf += dec.decode(step.value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+          try {
+            const ev = JSON.parse(line.slice(5).trim());
+            if (ev.type === 'partial' && ev.text) {
+              if (typeof onPartial === 'function') { try { onPartial(String(ev.text)); } catch (_) {} }
+            } else if (ev.type === 'final') {
+              out = { text: String(ev.text || '') };
+            } else if (ev.type === 'error') {
+              out = { error: String(ev.error || '语音识别失败') };
+            }
+          } catch (_) {}
+        }
+      }
+      return out;
+    } catch (err) {
+      return { error: err && err.message ? err.message : String(err) };
+    }
+  }
+
   async function voiceInput(mode) {
     if (state.voiceBusy) return;
     const btn = mode === 'goal' ? els().voiceGoal : els().voiceSay;
+    const targetInput = mode === 'goal' ? els().goal : els().sayInput;
     state.voiceBusy = true;
     if (btn) {
       btn.classList.add('sd-listening');
       btn.textContent = '● 聆听中…';
     }
     updateControls();
+    // 开始新一轮语音聆听：先清空任务输入框里的旧内容
+    if (targetInput) targetInput.value = '';
+    let lastPartial = '';
     setStatus('正在聆听，请说话（约 15 秒内说完会自动停止）…', 'paused');
     try {
-      const r = await transcribe(15);
+      const r = await transcribeStream(15, (p) => {
+        const t = String(p || '');
+        if (!t || t === lastPartial) return;
+        lastPartial = t;
+        // 流式识别内容实时写入任务输入框：每次用最新识别结果整段替换
+        if (targetInput) {
+          targetInput.value = t;
+          try { targetInput.scrollTop = targetInput.scrollHeight; } catch (_) {}
+        }
+      });
       if (r && r.error) {
         const msg = String(r.error);
         setStatus('语音识别失败：' + msg, 'warn');
@@ -455,11 +550,13 @@ function setBtnIco(btn, name, label) {
       }
       if (mode === 'goal') {
         const g = els().goal;
-        g.value = g.value.trim() ? g.value.trim() + ' ' + text : text;
+        // 最终结果直接覆盖为最终文本（不再与旧内容拼接）
+        g.value = text;
         setStatus('已填入语音目标：' + text);
         log('语音', '语音目标：' + text, 'info');
         speak('目标已填入');
       } else {
+        if (targetInput) targetInput.value = '';
         addInterjection(text);
       }
     } catch (err) {
