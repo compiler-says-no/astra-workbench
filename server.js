@@ -18,9 +18,73 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.9.0';
+const VERSION = '0.10.0';
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
+
+function normalizeModelId(item, type) {
+  if (typeof item === 'string') return item.trim();
+  if (!item || typeof item !== 'object') return '';
+  if (type === 'gemini' && Array.isArray(item.supportedGenerationMethods) && !item.supportedGenerationMethods.includes('generateContent')) return '';
+  let name = String(item.id || item.name || item.model || '').trim();
+  if (type === 'gemini') name = name.replace(/^models\//, '');
+  return name;
+}
+
+// 按连接信息拉取该接口下可用的模型列表（OpenAI 兼容 / Anthropic / Gemini）
+async function listProviderModels(provider) {
+  const type = String((provider && provider.type) || 'openai').toLowerCase();
+  const baseRaw = String((provider && provider.baseUrl) || '').trim().replace(/\/+$/, '');
+  const apiKey = String((provider && provider.apiKey) || '').trim();
+  if (!baseRaw) throw new Error('请先填写 Base URL');
+  const headers = { Accept: 'application/json' };
+  if (type === 'anthropic') {
+    headers['anthropic-version'] = '2023-06-01';
+    if (apiKey) { headers['x-api-key'] = apiKey; headers.Authorization = `Bearer ${apiKey}`; }
+  } else if (type !== 'gemini' && apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  let urls;
+  if (type === 'gemini') {
+    urls = [`${baseRaw}/models?pageSize=200${apiKey ? '&key=' + encodeURIComponent(apiKey) : ''}`];
+  } else if (type === 'anthropic') {
+    const base = /\/v1$/.test(baseRaw) ? baseRaw : `${baseRaw}/v1`;
+    urls = [`${base}/models?limit=1000`];
+  } else {
+    urls = [`${baseRaw}/models`];
+    if (!/\/v1$/.test(baseRaw)) urls.push(`${baseRaw}/v1/models`);
+  }
+  let lastErr = null;
+  for (const url of urls) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 8000);
+    try {
+      const resp = await fetch(url, { headers, signal: ac.signal });
+      const text = await resp.text();
+      if (!resp.ok) {
+        lastErr = new Error(`接口返回 HTTP ${resp.status}${text ? '：' + text.replace(/\s+/g, ' ').slice(0, 160) : ''}`);
+        continue;
+      }
+      let data;
+      try { data = JSON.parse(text); } catch (_) { throw new Error('接口返回的不是合法 JSON'); }
+      const raw = Array.isArray(data) ? data : Array.isArray(data && data.data) ? data.data : Array.isArray(data && data.models) ? data.models : [];
+      const seen = new Set();
+      const models = [];
+      for (const item of raw) {
+        const name = normalizeModelId(item, type);
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        models.push(name);
+      }
+      return models;
+    } catch (err) {
+      lastErr = err && err.name === 'AbortError' ? new Error('拉取模型列表超时（8 秒）') : err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('拉取模型列表失败');
+}
 
 function appendAudit(entry) {
   try {
@@ -366,7 +430,7 @@ const server = http.createServer(async (req, res) => {
         home: os.homedir(),
         cwd: process.cwd(),
         node: process.version,
-        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'doctor'],
+        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'doctor'],
       });
     }
 
@@ -558,6 +622,16 @@ const server = http.createServer(async (req, res) => {
           name: String(m.name || m.model || ''),
           size: Number(m.size) || 0,
         })).filter((m) => m.name);
+        return sendJson(res, 200, { ok: true, models });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err), models: [] });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/provider/models') {
+      try {
+        const body = await readJsonBody(req);
+        const models = await listProviderModels(body.provider || {});
         return sendJson(res, 200, { ok: true, models });
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err), models: [] });

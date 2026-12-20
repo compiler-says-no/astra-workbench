@@ -1,6 +1,6 @@
 /* Astra 工作台最小 service worker：让 Chrome/Edge 可以把工作台“安装为应用”（PWA），
    只缓存静态壳文件，不缓存 /api 接口与对话数据。 */
-const CACHE = 'astra-shell-v26';
+const CACHE = 'astra-shell-v27';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/skydive-duplex.js', '/skydive.js', '/onboard.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -144,8 +144,14 @@
               <label class="full">API Key
                 <input id="pfApiKey" type="password" placeholder="sk-..." autocomplete="off" />
               </label>
-              <label>模型名称
-                <input id="pfModel" placeholder="deepseek-chat" />
+              <label class="full">模型名称
+                <div class="model-pick-row">
+                  <input id="pfModel" list="pfModelOptions" placeholder="deepseek-chat" />
+                  <button id="fetchModels" type="button" class="btn">拉取模型列表</button>
+                </div>
+                <select id="pfModelSelect" class="model-pick-select hidden" aria-label="选择接口可用模型"></select>
+                <datalist id="pfModelOptions"></datalist>
+                <span id="modelFetchHint" class="pf-hint">可手动填写模型名，或点「拉取模型列表」获取同一连接下所有可用模型</span>
               </label>
               <label>最大输出 Tokens
                 <input id="pfMaxTokens" type="number" min="256" step="256" placeholder="8192" />

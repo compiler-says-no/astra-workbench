@@ -104,6 +104,7 @@ let TOOL_RISKY = {};
 let APPROVAL = null; // { id, resolve }
 let CURRENT_ABORT = null;
 let EDITING_PROFILE_ID = null;
+let FORM_MODELS = [];
 let PENDING_ATTACHMENTS = []; // [{ kind:'image'|'text', name, mime?, data?, text? }]
 let PROJECT_MEMORY = '';
 let CONV_FILTER = '';
@@ -132,6 +133,10 @@ const el = {
   pfBaseUrl: $('pfBaseUrl'),
   pfApiKey: $('pfApiKey'),
   pfModel: $('pfModel'),
+  pfModelSelect: $('pfModelSelect'),
+  pfModelOptions: $('pfModelOptions'),
+  fetchModels: $('fetchModels'),
+  modelFetchHint: $('modelFetchHint'),
   pfMaxTokens: $('pfMaxTokens'),
   pfVision: $('pfVision'),
   saveProfile: $('saveProfile'),
@@ -275,6 +280,7 @@ function defaultState() {
     baseUrl: PRESETS[key].baseUrl,
     apiKey: '',
     model: PRESETS[key].model,
+    models: [],
     maxTokens: '',
     vision: PRESETS[key].vision !== false,
   }));
@@ -326,6 +332,7 @@ function loadState() {
     }
     // 旧版本存档补全字段 + 旧预设模型名自动升级到新模型
     for (const p of state.profiles) {
+      if (!Array.isArray(p.models)) p.models = [];
       if (p.vision === undefined) {
         const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
         p.vision = key ? PRESETS[key].vision !== false : true;
@@ -350,6 +357,7 @@ function loadState() {
           baseUrl: PRESETS[key].baseUrl,
           apiKey: '',
           model: PRESETS[key].model,
+          models: [],
           maxTokens: '',
           vision: PRESETS[key].vision !== false,
         });
@@ -527,14 +535,29 @@ function renderTopbar() {
     el.modelBtn.classList.toggle('warn', Boolean(p && !p.apiKey));
   }
   if (el.modelMenu) {
+    const row = (pf, modelName, isSub) => {
+      const active = pf.id === state.activeProfileId && (!modelName || (pf.model || '') === modelName);
+      const noKey = !pf.apiKey && !isSub ? '<span class="model-opt-badge">未填 Key</span>' : '';
+      return `<button type="button" class="model-opt${isSub ? ' model-sub' : ''}${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-model-id="${esc(pf.id)}"${isSub ? ` data-model-name="${esc(modelName)}"` : ''}>
+        <span class="model-opt-main"><span class="model-opt-name">${esc(isSub ? modelName : pf.name)}</span>${isSub ? '' : `<span class="model-opt-model">${esc(pf.model || '未设置模型')}</span>`}</span>
+        ${noKey}<span class="model-opt-check">${active ? ico('check') : ''}</span>
+      </button>`;
+    };
     el.modelMenu.innerHTML = profiles
       .map((pf) => {
-        const active = pf.id === state.activeProfileId;
+        const cached = Array.isArray(pf.models) ? pf.models : [];
+        const names = [];
+        const seen = new Set();
+        for (const m of [pf.model, ...cached]) {
+          const name = String(m || '').trim();
+          if (!name || seen.has(name)) continue;
+          seen.add(name);
+          names.push(name);
+        }
+        if (names.length <= 1) return row(pf, '', false);
         const noKey = !pf.apiKey ? '<span class="model-opt-badge">未填 Key</span>' : '';
-        return `<button type="button" class="model-opt${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-model-id="${esc(pf.id)}">
-          <span class="model-opt-main"><span class="model-opt-name">${esc(pf.name)}</span><span class="model-opt-model">${esc(pf.model || '未设置模型')}</span></span>
-          ${noKey}<span class="model-opt-check">${active ? ico('check') : ''}</span>
-        </button>`;
+        return `<div class="model-group-title"><span>${esc(pf.name)}</span>${noKey}</div>` +
+          names.map((name) => row(pf, name, true)).join('');
       })
       .join('');
   }
@@ -1531,6 +1554,35 @@ function renderProfileTabs() {
     .join('');
 }
 
+function renderModelPicker(models, current) {
+  const list = Array.isArray(models) ? models : [];
+  FORM_MODELS = list.slice();
+  if (el.pfModelOptions) {
+    el.pfModelOptions.innerHTML = list.map((m) => `<option value="${esc(m)}"></option>`).join('');
+  }
+  if (el.pfModelSelect) {
+    const cur = String(current || el.pfModel.value || '').trim();
+    if (!list.length) {
+      el.pfModelSelect.classList.add('hidden');
+      el.pfModelSelect.innerHTML = '';
+    } else {
+      const opts = [`<option value="">从 ${list.length} 个可用模型中选择…</option>`];
+      for (const m of list) {
+        opts.push(`<option value="${esc(m)}"${m === cur ? ' selected' : ''}>${esc(m)}</option>`);
+      }
+      if (cur && !list.includes(cur)) opts.push(`<option value="${esc(cur)}" selected>${esc(cur)}（当前手填）</option>`);
+      el.pfModelSelect.innerHTML = opts.join('');
+      el.pfModelSelect.classList.remove('hidden');
+    }
+  }
+  if (el.modelFetchHint) {
+    el.modelFetchHint.className = 'pf-hint' + (list.length ? ' ok' : '');
+    el.modelFetchHint.textContent = list.length
+      ? `已获取 ${list.length} 个可用模型，可在下方下拉框直接切换，或继续手动编辑模型名称`
+      : '可手动填写模型名，或点「拉取模型列表」获取同一连接下所有可用模型';
+  }
+}
+
 function loadProfileForm(p) {
   if (!p) return;
   el.pfName.value = p.name || '';
@@ -1544,6 +1596,41 @@ function loadProfileForm(p) {
   el.pfVision.checked = p.vision !== false;
   el.testResult.textContent = '';
   el.testResult.className = 'test-result';
+  renderModelPicker(Array.isArray(p.models) ? p.models : [], p.model || '');
+}
+
+async function fetchProviderModels() {
+  const p = formToProfile();
+  if (!p.baseUrl) {
+    el.modelFetchHint.className = 'pf-hint bad';
+    el.modelFetchHint.textContent = '请先填写 Base URL';
+    return;
+  }
+  el.fetchModels.disabled = true;
+  const oldText = el.fetchModels.textContent;
+  el.fetchModels.textContent = '拉取中…';
+  el.modelFetchHint.className = 'pf-hint';
+  el.modelFetchHint.textContent = `正在从 ${p.baseUrl} 拉取可用模型…`;
+  try {
+    const data = await postJson('/api/provider/models', { provider: p });
+    if (!data || !data.ok) throw new Error((data && data.error) || '拉取失败');
+    const models = Array.isArray(data.models) ? data.models : [];
+    if (!models.length) throw new Error('接口没有返回可用模型，可继续手动填写模型名称');
+    const cur = el.pfModel.value.trim();
+    renderModelPicker(models, cur);
+    if (!cur) {
+      el.pfModel.value = models[0];
+      el.pfModelSelect.value = models[0];
+    }
+    el.modelFetchHint.className = 'pf-hint ok';
+    el.modelFetchHint.textContent = `已获取 ${models.length} 个可用模型，可在下方下拉框切换，或手动编辑；保存后顶部模型菜单也能直接切换`;
+  } catch (err) {
+    el.modelFetchHint.className = 'pf-hint bad';
+    el.modelFetchHint.textContent = '拉取失败：' + ((err && err.message) || String(err));
+  } finally {
+    el.fetchModels.disabled = false;
+    el.fetchModels.textContent = oldText;
+  }
 }
 
 function formToProfile() {
@@ -2044,11 +2131,14 @@ function bindEvents() {
     el.modelMenu.classList.add('hidden');
     el.modelBtn.setAttribute('aria-expanded', 'false');
   }
-  function selectModel(id) {
-    if (!id || id === state.activeProfileId) {
+  function selectModel(id, modelName) {
+    const target = state.profiles.find((x) => x.id === id);
+    const modelChanged = Boolean(target && modelName && target.model !== modelName);
+    if (!id || (id === state.activeProfileId && !modelChanged)) {
       closeModelMenu();
       return;
     }
+    if (modelChanged) target.model = modelName;
     state.activeProfileId = id;
     save();
     renderTopbar();
@@ -2057,7 +2147,7 @@ function bindEvents() {
     closeModelMenu();
     const p = activeProfile();
     if (p && !p.apiKey) toast(`「${p.name}」还没有填写 API Key，请到设置里配置`);
-    else if (p) toast(`已切换到「${p.name}」`);
+    else if (p) toast(`已切换到「${p.name}${modelChanged ? ' · ' + modelName : ''}」`);
   }
   if (el.modelBtn && el.modelMenu) {
     el.modelBtn.addEventListener('click', (e) => {
@@ -2075,7 +2165,7 @@ function bindEvents() {
       const opt = e.target.closest('[data-model-id]');
       if (!opt) return;
       e.stopPropagation();
-      selectModel(opt.getAttribute('data-model-id'));
+      selectModel(opt.getAttribute('data-model-id'), opt.getAttribute('data-model-name') || '');
     });
     document.addEventListener('click', (e) => {
       if (el.modelMenu.classList.contains('hidden')) return;
@@ -2229,6 +2319,7 @@ function bindEvents() {
       return;
     }
     Object.assign(p, formToProfile());
+    if (FORM_MODELS.length) p.models = FORM_MODELS.slice();
     state.activeProfileId = p.id; // 保存后直接切换为当前使用模型
     save();
     renderProfileTabs();
@@ -2238,6 +2329,11 @@ function bindEvents() {
     toast(`已保存并切换到「${p.name}」`);
   });
 
+  el.fetchModels.addEventListener('click', fetchProviderModels);
+  el.pfModelSelect.addEventListener('change', () => {
+    const v = el.pfModelSelect.value;
+    if (v) el.pfModel.value = v;
+  });
   el.testProfile.addEventListener('click', testConnection);
 
   el.deleteProfile.addEventListener('click', () => {
@@ -2275,6 +2371,7 @@ function bindEvents() {
       baseUrl: preset.baseUrl,
       apiKey: '',
       model: preset.model,
+      models: [],
       maxTokens: '',
       vision: preset.vision !== false,
     };
