@@ -375,6 +375,7 @@
             <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
             <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
             <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
+            <label class="sd-chk" title="实验性：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认关闭，保持现有半双工行为）"><input type="checkbox" id="sdFullDuplexChk" /> 实验性全双工</label>
             <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
             <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
               <select id="sdDecider" class="sd-mode-select"></select>
@@ -382,7 +383,7 @@
             <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
           </div>
         </details>
-        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图</span>
+        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 可实验性全双工</span>
       </div>
       <div class="sd-form">
         <textarea id="sdGoal" rows="2" placeholder="输入任务目标，例如：打开系统设置 → 显示器，把亮度调到 50%。支持随时通过控制条插话纠偏。"></textarea>
@@ -457,6 +458,7 @@
   </div>
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
+  <script src="/skydive-duplex.js"></script>
   <script src="/skydive.js"></script>
   <script src="/onboard.js"></script>
 </body>

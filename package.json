@@ -1,11 +1,11 @@
 {
   "name": "astra-workbench",
-  "version": "0.8.6",
+  "version": "0.9.0",
   "description": "Astra 工作台 - 本地运行的全能 AI Agent 工作台（多模型：Claude / Gemini / DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）",
   "main": "electron/main.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js",
+    "test": "node test/smoke.js && node test/skydive-duplex.test.js",
     "electron": "electron .",
     "build:mac": "node scripts/build-desktop.js mac",
     "build:win": "node scripts/build-desktop.js win",

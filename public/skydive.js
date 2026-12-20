@@ -116,6 +116,8 @@ function setBtnIco(btn, name, label) {
     runMode: 'act', // act | background | dry | guide
     lineMode: true, // 逐行流式执行
     frameWatch: true, // 变化帧感知
+    fullDuplex: false, // v0.9.0：实验性全双工（默认关闭，保持半双工兼容）
+    duplex: null, // 全双工运行时（事件总线 / 协调器 / 三角色状态）
     privateMode: false, // 只截前台窗口 + 过滤密码框
     deciderEnabled: true, // 决策模型复核
     deciderProfile: null,
@@ -204,7 +206,7 @@ function setBtnIco(btn, name, label) {
   }
 
   function resetStats() {
-    state.stats = { screenshots: 0, textSteps: 0, ocr: 0, ax: 0, reused: 0, shotMs: 0, perceptionMs: 0, modelMs: 0, axVerify: 0, macro: 0, frames: 0, frameReuse: 0, decide: 0, silent: 0, preview: 0, guard: 0 };
+    state.stats = { screenshots: 0, textSteps: 0, ocr: 0, ax: 0, reused: 0, shotMs: 0, perceptionMs: 0, modelMs: 0, axVerify: 0, macro: 0, frames: 0, frameReuse: 0, decide: 0, silent: 0, preview: 0, guard: 0, duplexPlans: 0, duplexPreempts: 0, duplexStale: 0, duplexObserve: 0, duplexPerception: 0 };
     renderStats();
   }
 
@@ -223,6 +225,7 @@ function setBtnIco(btn, name, label) {
       (st.silent ? ` · 静默 ${st.silent}` : '') +
       (st.preview ? ` · 预演 ${st.preview}` : '') +
       (st.guard ? ` · 前台守卫 ${st.guard}` : '') +
+      (st.duplexPlans ? ` · 全双工 规划 ${st.duplexPlans} · 抢占 ${st.duplexPreempts || 0} · 废弃预判 ${st.duplexStale || 0}${st.duplexObserve ? ' · 视觉复核 ' + st.duplexObserve : ''}` : '') +
       (st.macro ? ` · 宏 ${st.macro} 步` : '');
   }
 
@@ -911,7 +914,7 @@ function setBtnIco(btn, name, label) {
     return null;
   }
 
-  function describeAction(a, imgW, imgH, ocrBoxes) {
+  function describeAction(a, imgW, imgH, ocrBoxes, domElements) {
     switch (a.action) {
       case 'click':
         return `点击 (${Math.round(num(a.x))}, ${Math.round(num(a.y))})`;
@@ -921,7 +924,7 @@ function setBtnIco(btn, name, label) {
         return `右键 (${Math.round(num(a.x))}, ${Math.round(num(a.y))})`;
       case 'click_text': {
         const q = String(a.text || a.query || '');
-        const hit = resolveClickText(a, imgW, imgH, ocrBoxes, state.lastDom);
+        const hit = resolveClickText(a, imgW, imgH, ocrBoxes, domElements || state.lastDom);
         return hit ? `点击文字「${q}」(${hit.x}, ${hit.y})` : `按文字点击「${q}」`;
       }
       case 'drag':
@@ -1035,9 +1038,9 @@ function setBtnIco(btn, name, label) {
     }
   }
 
-  async function executeAction(a, imgW, imgH, signal, ocrBoxes) {
+  async function executeAction(a, imgW, imgH, signal, ocrBoxes, offsetOverride) {
     // 截图若是活动窗口区域，模型给出的坐标是窗口内局部坐标，执行时统一加回整屏偏移
-    const off = state.captureOffset || { x: 0, y: 0 };
+    const off = offsetOverride || state.captureOffset || { x: 0, y: 0 };
     const ox = Number(off.x) || 0;
     const oy = Number(off.y) || 0;
     switch (a.action) {
@@ -1471,21 +1474,23 @@ function setBtnIco(btn, name, label) {
   }
 
   // P0：坐标复核（双脑思路：用 OCR / 控件树 / DOM 候选独立校验坐标并吸附到候选中心）
-  function verifyClickTarget(a, imgW, imgH, desc) {
+  function verifyClickTarget(a, imgW, imgH, desc, snap) {
     const isClick = a.action === 'click' || a.action === 'double_click' || a.action === 'right_click';
     if (!isClick) return { action: a };
     const x = num(a.x);
     const y = num(a.y);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return { action: a };
+    const ocrList = snap && Array.isArray(snap.ocr) ? snap.ocr : state.lastOcr || [];
+    const ax = snap ? snap.ax : state.lastAx;
+    const domList = snap && Array.isArray(snap.dom) ? snap.dom : state.lastDom || [];
+    const off = snap && snap.offset ? snap.offset : state.captureOffset || { x: 0, y: 0 };
+    const ox = Number(off.x) || 0;
+    const oy = Number(off.y) || 0;
     const cands = [];
-    for (const b of state.lastOcr || []) {
+    for (const b of ocrList) {
       if (!b) continue;
       cands.push({ label: String(b.text || ''), x: Math.round((Number(b.x) + Number(b.w) / 2) * imgW), y: Math.round((Number(b.y) + Number(b.h) / 2) * imgH), src: 'OCR' });
     }
-    const ax = state.lastAx;
-    const off = state.captureOffset || { x: 0, y: 0 };
-    const ox = Number(off.x) || 0;
-    const oy = Number(off.y) || 0;
     if (ax && Array.isArray(ax.elements)) {
       for (const el of ax.elements) {
         const label = String(el.title || el.value || el.desc || '').trim();
@@ -1493,18 +1498,18 @@ function setBtnIco(btn, name, label) {
         cands.push({ label, x: Math.round(Number(el.x) + Number(el.w) / 2 - ox), y: Math.round(Number(el.y) + Number(el.h) / 2 - oy), src: '控件树' });
       }
     }
-    for (const el of state.lastDom || []) {
+    for (const el of domList) {
       if (!el || !el.text) continue;
       cands.push({ label: String(el.text), x: Math.round(Number(el.x)), y: Math.round(Number(el.y)), src: 'DOM' });
     }
     // 如果动作显式给了 target，独立找目标位置并检查冲突
     const target = String(a.target || a.expected || '').trim();
     if (target) {
-      let hit = findOcrBox(state.lastOcr || [], target);
+      let hit = findOcrBox(ocrList, target);
       let tx = hit ? Math.round((Number(hit.x) + Number(hit.w) / 2) * imgW) : NaN;
       let ty = hit ? Math.round((Number(hit.y) + Number(hit.h) / 2) * imgH) : NaN;
       if (!hit) {
-        const domHit = findDomElement(state.lastDom || [], target);
+        const domHit = findDomElement(domList, target);
         if (domHit) {
           tx = Math.round(Number(domHit.x));
           ty = Math.round(Number(domHit.y));
@@ -1539,15 +1544,17 @@ function setBtnIco(btn, name, label) {
 
   const RISKY_RE = /发送|提交|支付|付款|购买|下单|删除|移除|清空|转账|发布|上传|注销|解绑|格式化|覆盖保存|退出登录|退出账号|卸载|永久删除|立即支付|\bsend\b|\bsubmit\b|\bpay\b|\bbuy\b|\bdelete\b|\bremove\b|\bpublish\b|\bupload\b|\blogout\b|\bcheckout\b|\bpurchase\b/i;
 
-  function detectRiskReason(a, desc, say, imgW, imgH) {
+  function detectRiskReason(a, desc, say, imgW, imgH, snap) {
     if (!['click', 'double_click', 'right_click', 'click_text', 'key'].includes(a.action)) return '';
+    const ocrList = snap && Array.isArray(snap.ocr) ? snap.ocr : state.lastOcr || [];
+    const domList = snap && Array.isArray(snap.dom) ? snap.dom : state.lastDom || [];
     let label = `${say || ''} ${a.say || ''} ${a.reason || ''} ${a.target || ''} ${desc || ''} ${a.text || ''}`;
     if (a.action === 'click' || a.action === 'double_click' || a.action === 'right_click') {
       const x = num(a.x);
       const y = num(a.y);
       let near = '';
       let nearD = 32;
-      for (const b of state.lastOcr || []) {
+      for (const b of ocrList) {
         if (!b) continue;
         const cx = (Number(b.x) + Number(b.w) / 2) * imgW;
         const cy = (Number(b.y) + Number(b.h) / 2) * imgH;
@@ -1557,7 +1564,7 @@ function setBtnIco(btn, name, label) {
           near = String(b.text || '');
         }
       }
-      for (const el of state.lastDom || []) {
+      for (const el of domList) {
         if (!el || !el.text) continue;
         const d = Math.hypot(Number(el.x) - x, Number(el.y) - y);
         if (d < nearD) {
@@ -2343,6 +2350,1210 @@ function setBtnIco(btn, name, label) {
     return w;
   }
 
+  /* ====================== v0.9.0 · 实验性全双工（Planner / Executor / Perception） ====================== */
+
+  const DUPLEX_MAX_AHEAD = 3;
+
+  function duplexStopped(rt, myToken) {
+    return Boolean((rt && rt.stopped) || state.stopped || !state.running || (myToken !== undefined && myToken !== state.token));
+  }
+
+  function duplexAbortError() {
+    const e = new Error('Aborted');
+    e.name = 'AbortError';
+    return e;
+  }
+
+  function duplexPreempt(rt, reason, priority, detail) {
+    if (!rt || rt.stopped || !state.running || state.stopped) return;
+    const coord = rt.coord;
+    if (!coord || coord.stopped) return;
+    coord.preempt(reason, detail || '', { priority: priority || 'normal' });
+  }
+
+  function stopDuplexRuntime() {
+    const rt = state.duplex;
+    if (!rt) return;
+    rt.stopped = true;
+    try { rt.coord && rt.coord.stop(); } catch (_) {}
+    for (const c of [rt.controller, rt.execController, rt.stopController]) {
+      try { if (c && !c.signal.aborted) c.abort(); } catch (_) {}
+    }
+    rt.controller = null;
+  }
+
+  function startDuplexExecController() {
+    const rt = state.duplex;
+    if (!rt) return new AbortController();
+    if (!rt.execController || rt.execController.signal.aborted) rt.execController = new AbortController();
+    return rt.execController;
+  }
+
+  // 判断两次感知之间是否有“值得抢占重规划”的界面大幅变化，过滤时钟/光标等噪声
+  function duplexPerceptionLabels(p) {
+    const out = [];
+    const ax = p && p.ax;
+    if (ax && Array.isArray(ax.elements)) {
+      for (const el of ax.elements.slice(0, 18)) {
+        const t = String(el.title || el.value || el.desc || '').replace(/\s+/g, ' ').trim();
+        if (t) out.push(String(el.role || '') + ':' + t.slice(0, 40));
+      }
+    }
+    const br = p && p.browser;
+    if (br && Array.isArray(br.elements)) {
+      for (const el of br.elements.slice(0, 18)) {
+        const t = String(el.text || '').replace(/\s+/g, ' ').trim();
+        if (t) out.push(String(el.role || '') + ':' + t.slice(0, 40));
+      }
+    }
+    return out;
+  }
+
+  function duplexSignificantChange(prev, next) {
+    if (!prev || !next) return false;
+    const pa = prev.ax || {};
+    const na = next.ax || {};
+    if (String(pa.app || '') !== String(na.app || '')) return true;
+    const pw = pa.window || null;
+    const nw = na.window || null;
+    if (pw && nw) {
+      const diff = Math.abs(Number(pw.x) - Number(nw.x)) + Math.abs(Number(pw.y) - Number(nw.y)) + Math.abs(Number(pw.w) - Number(nw.w)) + Math.abs(Number(pw.h) - Number(nw.h));
+      if (diff > 60) return true;
+    }
+    const pUrl = prev.browser && prev.browser.url ? String(prev.browser.url) : '';
+    const nUrl = next.browser && next.browser.url ? String(next.browser.url) : '';
+    if (pUrl !== nUrl) return true;
+    const pCount = (pa.elements && pa.elements.length ? pa.elements.length : 0) + (prev.browser && prev.browser.elements ? prev.browser.elements.length : 0);
+    const nCount = (na.elements && na.elements.length ? na.elements.length : 0) + (next.browser && next.browser.elements ? next.browser.elements.length : 0);
+    if (Math.abs(pCount - nCount) >= 2) return true;
+    const pl = duplexPerceptionLabels(prev);
+    const nl = duplexPerceptionLabels(next);
+    if (pl.length && nl.length) {
+      const pset = new Set(pl);
+      const nset = new Set(nl);
+      let added = 0;
+      let removed = 0;
+      for (const x of pset) if (!nset.has(x)) removed += 1;
+      for (const x of nset) if (!pset.has(x)) added += 1;
+      // 过滤单个时钟/计数文本变化（removed=1 + added=1），只把成片变化视为明显界面切换
+      if (added >= 2 || removed >= 2 || added + removed >= 4) return true;
+    }
+    return false;
+  }
+
+  /* ---------- Perception 角色：持续监听控件树 / DOM / 变化帧，发出界面变化事件 ---------- */
+  async function runDuplexPerception(rt, myToken) {
+    const coord = rt.coord;
+    while (!duplexStopped(rt, myToken)) {
+      if (state.paused) {
+        await sleep(280);
+        continue;
+      }
+      let p = null;
+      try {
+        p = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false });
+      } catch (_) {
+        p = null;
+      }
+      if (duplexStopped(rt, myToken)) return;
+      if (p && (p.ax || p.browser)) {
+        state.stats.duplexPerception = (state.stats.duplexPerception || 0) + 1;
+        const sig = perceptionSignature(p);
+        if (!rt.perceptionSig) {
+          rt.perceptionSig = sig;
+        } else if (sig && sig !== rt.perceptionSig) {
+          const prev = rt.lastPerceptionPrev;
+          const significant = duplexSignificantChange(prev, p);
+          rt.perceptionSig = sig;
+          if (significant) {
+            rt.observedSig = '';
+            coord.bumpObservation('perception', { source: 'ax-dom' });
+            const now = Date.now();
+            if (!coord.executing && now - (rt.lastExternalPreemptAt || 0) > 3000) {
+              rt.lastExternalPreemptAt = now;
+              duplexPreempt(rt, '感知到界面明显变化（执行器空闲）', 'normal');
+            }
+          }
+        }
+        rt.lastPerceptionPrev = p;
+      }
+      // 变化帧监听：每两次感知采样抓一次窗口截图，只保留变化帧供 Planner 复用
+      if (rt.tick % 2 === 1 && state.frameWatch && state.shotMode !== 'text' && !state.privateMode) {
+        try {
+          const screenInfo =
+            rt.lastPerceptionPrev && rt.lastPerceptionPrev.screen && rt.lastPerceptionPrev.screen.w
+              ? rt.lastPerceptionPrev.screen
+              : rt.lastPerceptionPrev && rt.lastPerceptionPrev.ax && rt.lastPerceptionPrev.ax.screen && rt.lastPerceptionPrev.ax.screen.w
+              ? rt.lastPerceptionPrev.ax.screen
+              : null;
+          const region = pickWindowRegion(rt.lastPerceptionPrev, screenInfo);
+          if (region || !state.privateMode) {
+            const args = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
+            const shot = await callTool('screenshot', args);
+            if (!duplexStopped(rt, myToken) && shot && !shot.error && shot.images && shot.images[0] && shot.images[0].data) {
+              const img = shot.images[0];
+              const fp = String(img.data.length) + ':' + img.data.slice(0, 160) + ':' + img.data.slice(-160);
+              if (!rt.lastFrameFp) {
+                rt.lastFrameFp = fp;
+              } else if (fp !== rt.lastFrameFp) {
+                rt.lastFrameFp = fp;
+                const dims = String(shot.result || '').match(/(\d+)\s*x\s*(\d+)\s*像素/);
+                const w = dims ? Number(dims[1]) : 0;
+                const h = dims ? Number(dims[2]) : 0;
+                rt.latestFrame = { img, fp, w, h, region, at: Date.now(), step: state.step };
+                state.watch.last = rt.latestFrame;
+                state.watch.seq = (state.watch.seq || 0) + 1;
+                state.stats.frames = (state.stats.frames || 0) + 1;
+                rt.observedSig = '';
+                // 变化帧只推进观察版本并缓存给下一次快照复用：正在执行的预测性计划会因版本过期被丢弃重规划；
+                // 不直接用单帧像素变化抢占正在思考的 Planner，避免光标闪烁/视频/动画造成反复 abort 风暴。
+                coord.bumpObservation('frame', { source: 'frame-watch' });
+              }
+            }
+          }
+        } catch (_) {
+          /* 变化帧失败不影响主流程 */
+        }
+      }
+      rt.tick += 1;
+      await sleep(760);
+    }
+  }
+
+  /* ---------- 全双工快照：Planner 规划与 Executor 执行使用同一份不可变观察 ---------- */
+  async function collectDuplexSnapshot(step) {
+    const rt = state.duplex;
+    const myToken = state.token;
+    const wantOcr = optChecked('sdOcrChk', true) && state.shotMode !== 'text';
+    const wantAx = optChecked('sdAxChk', true);
+    const shotMode = state.shotMode || 'auto';
+    const e = els();
+    const coord = rt.coord;
+
+    setStatus(`全双工 · 规划第 ${step} 轮：读取界面控件…`);
+    pushBar('running', `全双工 · 规划 #${step} · 感知…`);
+    let perception = { ocr: null, ax: null, browser: null, screen: null };
+    const tPer0 = Date.now();
+    try {
+      perception = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false });
+    } catch (_) {
+      perception = { ocr: null, ax: null, browser: null, screen: null };
+    }
+    state.stats.ax = (state.stats.ax || 0) + 1;
+    state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tPer0);
+    if (duplexStopped(rt, myToken)) return null;
+
+    const screenInfo =
+      perception && perception.screen && perception.screen.w
+        ? perception.screen
+        : perception && perception.ax && perception.ax.screen && perception.ax.screen.w
+        ? perception.ax.screen
+        : null;
+    if (screenInfo && screenInfo.w) {
+      state.screenW = Number(screenInfo.w);
+      state.screenH = Number(screenInfo.h);
+    }
+    if (perception && perception.ax && /astra|工作台/i.test(String(perception.ax.app || '')) && !state.macroReplay) {
+      await guardFront('全双工感知到工作台在前台');
+      if (duplexStopped(rt, myToken)) return null;
+    }
+    const axCount = perception.ax && Array.isArray(perception.ax.elements) ? perception.ax.elements.length : 0;
+    const domCount = perception.browser && Array.isArray(perception.browser.elements) ? perception.browser.elements.length : 0;
+    const usableText = (wantAx && axCount >= 2) || domCount >= 2;
+
+    let needShot = false;
+    if (shotMode === 'vision') needShot = true;
+    else if (shotMode === 'text') needShot = false;
+    else needShot = !usableText || Boolean(state.needVisualNext);
+
+    let img = null;
+    let imgW = screenInfo ? Number(screenInfo.w) || 0 : 0;
+    let imgH = screenInfo ? Number(screenInfo.h) || 0 : 0;
+    let shotResult = '';
+    let shotFile = '';
+    let region = null;
+    let fp = '';
+
+    if (needShot) {
+      setStatus(`全双工 · 规划第 ${step} 轮：截取屏幕…`);
+      pushBar('running', `全双工 · 规划 #${step} · 截图…`);
+      const tShot = Date.now();
+      let shot = null;
+      const wf = takeFreshFrame(2500);
+      if (wf && wf.img && wf.w) {
+        region = wf.region || null;
+        shot = { images: [wf.img], result: `截图：${wf.w}x${wf.h} 像素（复用全双工变化帧）` };
+        state.stats.frameReuse = (state.stats.frameReuse || 0) + 1;
+        log(`#${step}`, '复用全双工感知捕获的变化帧（本次未重新截屏）', 'info');
+      } else {
+        region = pickWindowRegion(perception, screenInfo);
+        if (state.privateMode && !region) {
+          throw new Error('私有模式只截取前台应用窗口，但读不到前台窗口边框（前台可能没有应用窗口），已拒绝整屏截图');
+        }
+        const shotArgs = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
+        shot = await callTool('screenshot', shotArgs);
+        if ((!shot || shot.error) && region && !state.privateMode) {
+          log(`#${step}`, '活动窗口截图失败，改用整屏截图：' + ((shot && shot.error) || '未知错误'), 'warn');
+          region = null;
+          shot = await callTool('screenshot', {});
+        }
+        state.stats.screenshots += 1;
+      }
+      if (duplexStopped(rt, myToken)) return null;
+      if (!shot || shot.error) throw new Error('截图失败：' + ((shot && shot.error) || '未知错误'));
+      img = shot.images && shot.images[0];
+      if (!img || !img.data) throw new Error('截图没有返回图片数据');
+      shotResult = String(shot.result || '');
+      const dims = shotResult.match(/(\d+)\s*x\s*(\d+)\s*像素/);
+      imgW = dims ? Number(dims[1]) : 0;
+      imgH = dims ? Number(dims[2]) : 0;
+      if (!imgW || !imgH) throw new Error('无法从截图结果解析屏幕尺寸');
+      state.screenW = state.screenW || imgW;
+      state.screenH = state.screenH || imgH;
+      state.captureOffset = region ? { x: region.x, y: region.y } : { x: 0, y: 0 };
+      state.needVisualNext = false;
+      state.lastHadImage = true;
+      state.stats.shotMs = (state.stats.shotMs || 0) + (Date.now() - tShot);
+
+      if (e && e.preview) {
+        e.preview.src = `data:${img.mime || 'image/jpeg'};base64,${img.data}`;
+        e.preview.classList.remove('hidden');
+        if (e.previewEmpty) e.previewEmpty.classList.add('hidden');
+        if (e.previewBadge) {
+          e.previewBadge.classList.remove('hidden');
+          e.previewBadge.textContent = region ? 'LIVE · 窗口' : 'LIVE';
+        }
+      }
+
+      fp = String(img.data.length) + ':' + img.data.slice(0, 160) + ':' + img.data.slice(-160);
+      const sameFrame =
+        step > 1 &&
+        state.lastShotFp === fp &&
+        state.lastFrameMeta &&
+        state.lastFrameMeta.w === imgW &&
+        state.lastFrameMeta.h === imgH &&
+        state.lastFrameMeta.offset &&
+        state.lastFrameMeta.offset.x === state.captureOffset.x &&
+        state.lastFrameMeta.offset.y === state.captureOffset.y;
+      if (step > 1 && state.lastShotFp) {
+        if (fp === state.lastShotFp) {
+          const lastH = state.history[state.history.length - 1] || '';
+          if (!/动作后截图对比/.test(lastH)) {
+            state.history.push('⚠️ 动作后截图对比：屏幕画面与上一步完全相同，上一步操作可能没有生效，下一步请换一种方法，不要重复同样的动作；确实做不到就输出 done。');
+            log(`#${step}`, '动作后截图对比：屏幕没有变化，已提醒模型换方法', 'warn');
+          }
+        } else {
+          state.history.push('动作后截图对比：屏幕已发生变化 ✓');
+        }
+      }
+      state.lastShotFp = fp;
+
+      if (wantOcr) {
+        const fm = shotResult.match(/截图文件：([^\n]+)/);
+        shotFile = fm ? fm[1].trim() : '';
+      }
+      if (wantOcr && shotFile) {
+        const cachedOcr =
+          sameFrame && state.lastFrameOcr && state.lastFrameOcr.fp === fp && state.lastFrameOcr.w === imgW && state.lastFrameOcr.h === imgH
+            ? state.lastFrameOcr.ocr
+            : null;
+        if (cachedOcr) {
+          perception.ocr = cachedOcr;
+          state.stats.reused += 1;
+          log(`#${step}`, '画面与上一步一致，复用缓存的 OCR 文字坐标（未重复识别）', 'info');
+        } else {
+          const tOcr = Date.now();
+          try {
+            const o = await postJson('/api/perception', { file: shotFile, withOcr: true });
+            perception.ocr = o && o.ocr ? o.ocr : null;
+          } catch (_) {
+            perception.ocr = null;
+          }
+          state.stats.ocr = (state.stats.ocr || 0) + 1;
+          state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tOcr);
+          state.lastFrameOcr = { fp, w: imgW, h: imgH, ocr: perception.ocr };
+        }
+      }
+      state.lastFrameMeta = { w: imgW, h: imgH, offset: { x: state.captureOffset.x, y: state.captureOffset.y }, fp };
+      rt.lastFrameFp = fp;
+      rt.latestFrame = { img, fp, w: imgW, h: imgH, region, at: Date.now(), step };
+    } else {
+      state.captureOffset = { x: 0, y: 0 };
+      state.lastHadImage = false;
+      state.needVisualNext = false;
+      state.stats.textSteps += 1;
+      if (!imgW || !imgH) {
+        imgW = 1728;
+        imgH = 1117;
+      }
+      if (e && e.preview) {
+        e.preview.classList.add('hidden');
+        if (e.previewEmpty) {
+          e.previewEmpty.classList.remove('hidden');
+          e.previewEmpty.textContent =
+            shotMode === 'text' ? '文本感知模式：本轮未截图，仅使用控件树/DOM 坐标' : '本轮文字信息足够，未截图（需要看图时模型会请求 see）';
+        }
+        if (e.previewBadge) {
+          e.previewBadge.classList.remove('hidden');
+          e.previewBadge.textContent = 'TEXT · 未截图';
+        }
+      }
+    }
+    if (duplexStopped(rt, myToken)) return null;
+    if (state.privateMode && perception.ax && Array.isArray(perception.ax.elements)) {
+      const before = perception.ax.elements.length;
+      perception.ax.elements = perception.ax.elements.filter(
+        (el) => !/secure|password|密码/i.test(String(el.role || '') + ' ' + String(el.subrole || '') + ' ' + String(el.desc || ''))
+      );
+      const removed = before - perception.ax.elements.length;
+      if (removed > 0) log(`#${step}`, `私有模式已屏蔽 ${removed} 个密码类控件`, 'info');
+    }
+    if (!wantAx && perception.ax) perception.ax = Object.assign({}, perception.ax, { elements: [] });
+
+    state.lastOcr = perception && perception.ocr && Array.isArray(perception.ocr.boxes) ? perception.ocr.boxes : [];
+    state.lastAx = perception && perception.ax ? perception.ax : null;
+    state.lastDom = perception && perception.browser && Array.isArray(perception.browser.elements) ? perception.browser.elements : [];
+    state.stepW = imgW;
+    state.stepH = imgH;
+    state.step = step;
+    renderStats();
+
+    const snap = {
+      step,
+      perception,
+      img,
+      imgW,
+      imgH,
+      offset: { x: state.captureOffset.x || 0, y: state.captureOffset.y || 0 },
+      ocr: state.lastOcr,
+      ax: state.lastAx,
+      dom: state.lastDom,
+      hadImage: Boolean(state.lastHadImage && img && img.data),
+      sig: perceptionSignature(perception) + '|' + (fp || ''),
+      at: Date.now(),
+      version: coord.observationVersion,
+    };
+    if (rt.observedSig !== snap.sig) {
+      rt.observedSig = snap.sig;
+      coord.bumpObservation('planner', { sig: snap.sig });
+      snap.version = coord.observationVersion;
+    }
+    rt.latestSnapshot = snap;
+    return snap;
+  }
+
+  /* ---------- Planner 角色：持续读取模型流，把动作放入有界队列；不等 Executor 执行完 ---------- */
+  function duplexPlanningNote(rt, coord, plan, snap) {
+    const ref = rt.latestSnapshot || snap || {};
+    const imgW = ref.imgW || state.stepW;
+    const imgH = ref.imgH || state.stepH;
+    const ocr = ref.ocr || state.lastOcr || [];
+    const dom = ref.dom || state.lastDom || [];
+    const parts = [`\n【全双工并行模式（实验性）】Planner（你）与 Executor、Perception 正在并发运行。`];
+    parts.push(`当前 epoch=${plan.epoch} · 观察版本=${plan.observationVersion}${plan.speculative ? '（预测性预规划）' : ''}。`);
+    if (plan.speculative) {
+      parts.push('上一轮动作仍在执行中，本轮属于预测性预规划：请基于它生效后的预期界面规划下一步（最多提前 1-2 个动作），不要把必须看到执行结果才能确定的操作写死；不确定就输出 {"action":"wait","ms":500} 或 {"action":"see"}。');
+    }
+    if (coord.executing && coord.executing.action) {
+      parts.push('Executor 正在执行：' + describeAction(coord.executing.action, imgW, imgH, ocr, dom));
+    }
+    if (coord.queue.length) {
+      parts.push(
+        '已排队等待执行的动作（不要重复输出它们）：\n' +
+          coord.queue
+            .map((it, idx) => `${idx + 1}. ${describeAction(it.action, imgW, imgH, ocr, dom)}`)
+            .join('\n')
+      );
+    }
+    parts.push('预规划动作在真正执行前会校验界面版本；如果界面变化、失败、用户插话或高风险审批，会立即丢弃未执行动作并让你重新规划。');
+    parts.push('继续按逐行输出模式：每个动作单独一行 JSON（不要输出 markdown 代码块）。');
+    return parts.join('\n');
+  }
+
+  function duplexHandleSee(rt, step, snap) {
+    if (state.shotMode === 'text') {
+      state.seeCount = (state.seeCount || 0) + 1;
+      log(`#${step}`, '当前是「文本感知（不截图）」模式，忽略模型的查看屏幕请求；请依据控件树/DOM 继续', 'warn');
+      state.history.push(`${step}. 当前为文本感知模式，不截图；请依据控件树/DOM 继续，信息不足就直接输出 done 说明原因。`);
+      duplexPreempt(rt, '模型请求查看屏幕（文本模式忽略）', 'normal');
+      if (state.seeCount >= 2) {
+        finish('error', '当前为「文本感知（不截图）」模式，但模型需要查看屏幕才能继续：请把截图策略切换为「自动按需」或「视觉模式」，或确认控件树/DOM 信息足够。');
+      }
+      return;
+    }
+    if (snap && snap.hadImage) {
+      log(`#${step}`, '模型请求查看屏幕，但本轮已经提供了截图，已忽略该请求', 'warn');
+      state.history.push(`${step}. 已提供截图，忽略重复的 see 请求`);
+      duplexPreempt(rt, '模型重复请求查看屏幕', 'normal');
+      return;
+    }
+    state.needVisualNext = true;
+    state.history.push(`${step}. 请求查看当前屏幕截图（下一轮按需提供）`);
+    log(`#${step}`, '模型请求查看屏幕截图，下一轮将按需截图', 'info');
+    setStatus(`全双工 · 规划 #${step}：模型需要查看屏幕，下一轮截图…`);
+    duplexPreempt(rt, '模型请求查看屏幕截图', 'normal');
+  }
+
+  async function runDuplexPlanner(rt, myToken) {
+    const coord = rt.coord;
+    const profile = state.profile;
+    const waitSignal = rt.stopController.signal;
+    let round = 0;
+
+    while (!duplexStopped(rt, myToken)) {
+      await waitWhilePaused();
+      if (duplexStopped(rt, myToken)) return;
+      while (rt.plannerHold && !duplexStopped(rt, myToken)) await sleep(100);
+      if (duplexStopped(rt, myToken)) return;
+      let plannable = false;
+      try {
+        plannable = await coord.waitUntilPlannable(waitSignal);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        throw err;
+      }
+      if (!plannable || duplexStopped(rt, myToken)) return;
+      if (rt.plannerHold) continue;
+
+      if (round >= state.maxSteps) {
+        rt.plannerDone = true;
+        if (!coord.queue.length && !coord.executing) {
+          finish('done', `已达到最大步数 ${state.maxSteps}，已自动停止。`);
+        }
+        return;
+      }
+
+      round += 1;
+      state.step = round;
+      let snap = null;
+      try {
+        snap = await collectDuplexSnapshot(round);
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        throw err;
+      }
+      if (!snap || duplexStopped(rt, myToken)) return;
+
+      const plan = coord.beginPlan({
+        step: round,
+        observationVersion: coord.observationVersion,
+        speculative: Boolean(coord.executing || coord.queue.length),
+      });
+      state.stats.duplexPlans = (state.stats.duplexPlans || 0) + 1;
+      renderStats();
+
+      let controller = new AbortController();
+      rt.controller = controller;
+      state.controller = controller;
+      const tModel = Date.now();
+      const hasImage = Boolean(snap.hadImage && snap.img && snap.img.data);
+      const note = duplexPlanningNote(rt, coord, plan, snap);
+      const prompt = buildPrompt(state.goal, snap.imgW, snap.imgH, state.history, state.interjections, snap.perception) + note;
+      state.interjections = [];
+      const makeBody = (withImage) => {
+        const msg = { role: 'user', content: prompt };
+        if (withImage && snap.img && snap.img.data) msg.images = [{ mime: snap.img.mime || 'image/jpeg', data: snap.img.data }];
+        return { provider: profile, system: skydiveSystem(), messages: [msg], tools: [] };
+      };
+      const startStream = (withImage) => {
+        const live = createLiveStream();
+        live.p = callModelStream(makeBody(!state.textOnly && withImage), controller.signal, (partialText) => {
+          if (duplexStopped(rt, myToken) || controller.signal.aborted) return '';
+          live.feed(partialText);
+          setStatus(`全双工 · 规划 #${round}：思考中…（已收到 ${live.actions.length} 个动作）`);
+          return '';
+        })
+          .then((r) => {
+            if (!live.raw) live.raw = String((r && r.text) || '');
+          })
+          .catch((e) => {
+            live.error = e;
+          })
+          .finally(() => {
+            live.ended = true;
+            live.wake();
+          });
+        return live;
+      };
+
+      let live = startStream(hasImage);
+      await waitForAction(live, 0);
+      if (duplexStopped(rt, myToken)) {
+        try { controller.abort(); } catch (_) {}
+        return;
+      }
+      const firstErrMsg = live.error && live.error.message ? live.error.message : live.error ? String(live.error) : '';
+      if (!live.actions.length && !state.textOnly && hasImage && firstErrMsg && isImageUnsupportedError(firstErrMsg)) {
+        const hasPerception =
+          (state.lastOcr && state.lastOcr.length > 0) ||
+          (state.lastDom && state.lastDom.length > 0) ||
+          Boolean(state.lastAx && Array.isArray(state.lastAx.elements) && state.lastAx.elements.length);
+        if (!hasPerception) {
+          throw new Error(
+            `当前模型「${profile.model || profile.name}」不支持图片输入，且本轮没有拿到 OCR 文字、控件树或网页 DOM（${firstErrMsg}）。请换用支持图片的视觉模型（如智谱 glm-4v-flash / glm-4.5v、qwen3-vl:8b），或在面板开启「OCR 文字定位」「控件树」后重试。`
+          );
+        }
+        state.textOnly = true;
+        state.autoTextOnly = true;
+        rememberTextOnly(profile);
+        log(
+          `#${round}`,
+          `当前模型「${profile.model || profile.name}」不接受图片输入，已自动切换为纯文本模式（OCR 文字 + 控件树 + DOM 坐标）；建议换用视觉模型`,
+          'warn'
+        );
+        setStatus(`全双工 · 规划 #${round}：当前模型不支持图片，自动改用 OCR/控件树文字模式…`, 'warn');
+        controller = new AbortController();
+        rt.controller = controller;
+        state.controller = controller;
+        live = startStream(false);
+        await waitForAction(live, 0);
+        if (duplexStopped(rt, myToken)) return;
+      }
+      state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel);
+      renderStats();
+
+      if (!coord.isEpochCurrent(plan.epoch)) {
+        try { if (!live.ended) controller.abort(); } catch (_) {}
+        if (rt.controller === controller) rt.controller = null;
+        if (state.controller === controller) state.controller = null;
+        continue;
+      }
+
+      if (!live.actions.length) {
+        const emsg = live.error && live.error.message ? live.error.message : live.error ? String(live.error) : '';
+        if (live.error && !(live.error.name === 'AbortError')) {
+          try { controller.abort(); } catch (_) {}
+          if (rt.controller === controller) rt.controller = null;
+          if (state.controller === controller) state.controller = null;
+          throw live.error;
+        }
+        const rawTrim = String(live.raw || '').trim();
+        state.history.push(`${round}. 模型输出无法解析为 JSON：${rawTrim.slice(0, 120).replace(/\s+/g, ' ')}`);
+        log(`#${round}`, '模型输出不是合法动作 JSON，下一轮重试：' + (rawTrim.slice(0, 100).replace(/\s+/g, ' ') || emsg), 'warn');
+        if (rt.controller === controller) rt.controller = null;
+        if (state.controller === controller) state.controller = null;
+        await sleep(120);
+        continue;
+      }
+
+      // 防止模型卡死循环：连续返回同样的动作
+      const sigOf = (list) => list.map((a) => JSON.stringify(a)).join('|');
+      const sig = sigOf(live.actions.slice(0, 3));
+      if (sig && sig === state.lastSig) state.sameSigCount += 1;
+      else {
+        state.lastSig = sig;
+        state.sameSigCount = 1;
+      }
+      if (state.sameSigCount >= 4) {
+        log(`#${round}`, `连续 ${state.sameSigCount} 轮重复完全相同的操作，可能没有生效，已自动停止`, 'warn');
+        try { controller.abort(); } catch (_) {}
+        rt.controller = null;
+        finish('done', `没能完成：连续 ${state.sameSigCount} 轮重复相同操作但仍未生效，已自动停止（最近动作：${describeAction(live.actions[0], snap.imgW, snap.imgH, snap.ocr, snap.dom)}）。`);
+        return;
+      }
+      if (state.sameSigCount === 2) {
+        state.history.push('⚠️ 刚才连续两轮是完全相同的动作；如果屏幕没有变化，下一轮必须换方法，不要重复。');
+      }
+      if (state.sameSigCount === 3 && state.deciderEnabled && state.deciderProfile && state.decideCount < 2) {
+        const verd = await askDecider('主模型连续输出完全相同的动作，界面可能没有反应。请判断用户目标现在是否已经完成？');
+        if (duplexStopped(rt, myToken)) return;
+        if (verd && verd.done) {
+          try { controller.abort(); } catch (_) {}
+          rt.controller = null;
+          log(`#${round}`, '决策模型判断任务其实已经完成，提前收尾', 'info');
+          finish('done', '任务已完成（决策模型复核确认，界面已呈现结果）');
+          return;
+        }
+        state.decideCount += 1;
+      }
+
+      let i = 0;
+      while (!duplexStopped(rt, myToken) && coord.isEpochCurrent(plan.epoch)) {
+        let hasAction = false;
+        try {
+          hasAction = await waitForAction(live, i);
+        } catch (_) {
+          hasAction = false;
+        }
+        if (!hasAction) break;
+        const action = live.actions[i];
+        const idx = i;
+        i += 1;
+        if (!action || typeof action !== 'object') continue;
+        if (!coord.isEpochCurrent(plan.epoch)) break;
+
+        if (action.action === 'see') {
+          duplexHandleSee(rt, round, snap);
+          try { controller.abort(); } catch (_) {}
+          break;
+        }
+        if (action.action === 'say') {
+          const msgSay = String(action.say || action.text || action.summary || live.say || '').trim();
+          let terminal = false;
+          if (!live.ended && live.actions.length <= idx + 1) {
+            await sleep(700);
+            if (duplexStopped(rt, myToken)) break;
+            if (!coord.isEpochCurrent(plan.epoch)) break;
+            terminal = live.actions.length <= idx + 1;
+          } else if (live.actions.length <= idx + 1) {
+            terminal = true;
+          }
+          const meta = {
+            epoch: plan.epoch,
+            planId: plan.planId,
+            step: round,
+            observationVersion: plan.observationVersion,
+            speculative: plan.speculative,
+            snapshot: snap,
+            final: terminal,
+            progress: !terminal,
+          };
+          let q = null;
+          if (terminal) rt.plannerHold = true;
+          try {
+            q = await coord.enqueue(Object.assign({}, action, { action: 'say', say: msgSay, text: msgSay }), meta, controller.signal);
+          } catch (err) {
+            if (terminal) rt.plannerHold = false;
+            if (err && err.name === 'AbortError') break;
+            throw err;
+          }
+          if (q && q.stale) {
+            if (terminal) rt.plannerHold = false;
+            if (q.reason !== 'epoch') log('全双工', '进度播报动作已过期，丢弃并重新规划', 'info');
+            break;
+          }
+          if (terminal) {
+            try { controller.abort(); } catch (_) {}
+            break;
+          }
+          continue;
+        }
+        if (action.action === 'done' || action.action === 'ask') {
+          const meta = {
+            epoch: plan.epoch,
+            planId: plan.planId,
+            step: round,
+            observationVersion: plan.observationVersion,
+            speculative: plan.speculative,
+            snapshot: snap,
+            terminal: true,
+          };
+          let q = null;
+          rt.plannerHold = true;
+          if (action.action === 'ask') coord.setBarrier('ask', true);
+          try {
+            q = await coord.enqueue(action, meta, controller.signal);
+          } catch (err) {
+            rt.plannerHold = false;
+            if (action.action === 'ask') coord.setBarrier('ask', false);
+            if (err && err.name === 'AbortError') break;
+            throw err;
+          }
+          if (q && q.stale) {
+            rt.plannerHold = false;
+            if (action.action === 'ask') coord.setBarrier('ask', false);
+            if (q.reason !== 'epoch') log('全双工', `终止动作已过期（${q.reason}），丢弃并重新规划`, 'info');
+            break;
+          }
+          try { controller.abort(); } catch (_) {}
+          break;
+        }
+
+        const meta = {
+          epoch: plan.epoch,
+          planId: plan.planId,
+          step: round,
+          observationVersion: plan.observationVersion,
+          speculative: plan.speculative,
+          snapshot: snap,
+        };
+        let q = null;
+        try {
+          q = await coord.enqueue(action, meta, controller.signal);
+        } catch (err) {
+          if (err && err.name === 'AbortError') break;
+          throw err;
+        }
+        if (!q || q.stale) {
+          if (q && q.stale && q.reason !== 'epoch') {
+            state.stats.duplexStale = (state.stats.duplexStale || 0) + 1;
+            renderStats();
+            log('全双工', `预规划动作已过期（${q.reason}），丢弃并触发重规划`, 'warn');
+            duplexPreempt(rt, '预规划动作过期', 'normal', q.reason);
+          }
+          break;
+        }
+      }
+      try {
+        if (!live.ended) controller.abort();
+      } catch (_) {}
+      if (rt.controller === controller) rt.controller = null;
+      if (state.controller === controller) state.controller = null;
+      renderStats();
+      await sleep(40);
+    }
+  }
+
+  /* ---------- 可选 P2：轻量视觉/决策模型实时偏差复核 ---------- */
+  async function duplexObserverCheck(rt, item) {
+    if (!item || !state.deciderEnabled || !state.deciderProfile) return null;
+    const action = item.action || {};
+    const actionName = String(action.action || '');
+    if (!['click', 'double_click', 'right_click', 'click_text', 'drag', 'open_app'].includes(actionName)) return null;
+    const coord = rt.coord;
+    const versionChanged = coord.observationVersion !== item.observationVersion;
+    if (!item.speculative && !versionChanged) return null;
+    const now = Date.now();
+    if (now - (rt.lastObserverAt || 0) < 1200) return null;
+    rt.lastObserverAt = now;
+    const snap = item.snapshot || rt.latestSnapshot;
+    if (!snap) return null;
+    const imgObj = (rt.latestFrame && rt.latestFrame.img) || (versionChanged ? null : snap.img) || snap.img;
+    const desc = describeAction(action, snap.imgW, snap.imgH, snap.ocr, snap.dom);
+    const p = state.deciderProfile;
+    const vision = p && p.vision !== false && imgObj && imgObj.data;
+    const msg = [
+      '用户目标：' + state.goal,
+      '待执行动作：' + desc,
+      item.speculative ? '该动作来自预测性预规划（在执行上一动作期间提前生成）。' : '该动作来自同一批动作，但界面在规划后发生了变化。',
+      '最近操作记录：',
+      state.history.slice(-6).join('\n') || '（无）',
+      '当前界面控件摘要：' + (axDigest() || '（无）'),
+    ].join('\n');
+    const userMsg = { role: 'user', content: msg };
+    if (vision) userMsg.images = [{ mime: imgObj.mime || 'image/jpeg', data: imgObj.data }];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      try { ctrl.abort(); } catch (_) {}
+    }, 2600);
+    try {
+      const out = await postJson(
+        '/api/llm',
+        {
+          provider: Object.assign({}, p, { maxTokens: 90, temperature: 0 }),
+          system:
+            '你是 Astra 全双工模式的实时偏差观察员。根据用户目标、待执行动作、最近操作和当前界面（截图/控件摘要），判断“现在立刻执行待执行动作”是否仍然安全且符合目标。只输出一个 JSON：{"aligned":true 或 false,"hint":"不一致时用一句话说明原因"}',
+          messages: [userMsg],
+          tools: [],
+        },
+        ctrl.signal
+      );
+      const text = String((out && out.text) || '').trim();
+      const m = text.match(/\{[\s\S]*\}/);
+      if (!m) return null;
+      const j = JSON.parse(m[0]);
+      state.stats.duplexObserve = (state.stats.duplexObserve || 0) + 1;
+      renderStats();
+      const aligned = !(j.aligned === false || j.aligned === 'false');
+      return { reject: !aligned, hint: String(j.hint || '').slice(0, 120) };
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /* ---------- Executor 动作收尾后的轻量感知同步：界面变化则推进观察版本，使预测性动作过期 ---------- */
+  async function duplexAfterActionSync(rt, item, snap) {
+    if (duplexStopped(rt)) return;
+    let p = null;
+    try {
+      p = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false });
+    } catch (_) {
+      p = null;
+    }
+    if (!p || duplexStopped(rt)) return;
+    const sig = perceptionSignature(p);
+    if (sig && sig !== rt.observedSig) {
+      rt.observedSig = sig;
+      rt.perceptionSig = sig;
+      rt.lastPerceptionPrev = p;
+      rt.coord.bumpObservation('action-result', { actionId: item.actionId, sig });
+    } else if (sig) {
+      rt.lastPerceptionPrev = p;
+    }
+  }
+
+  async function executeDuplexItem(rt, item, myToken) {
+    const coord = rt.coord;
+    const action = item.action || {};
+    const snap = item.snapshot || rt.latestSnapshot;
+    if (!snap) return;
+    const step = item.step || state.step || 1;
+    const imgW = snap.imgW;
+    const imgH = snap.imgH;
+    const ocr = snap.ocr || [];
+    const dom = snap.dom || [];
+
+    if (!rt.frameByStep) rt.frameByStep = {};
+    if (!rt.frameByStep[step]) {
+      const f = { step, desc: '', ok: true, ms: 0, at: Date.now(), image: snap.img ? snap.img.data : '' };
+      state.runFrames.push(f);
+      if (state.runFrames.length > 30) state.runFrames.shift();
+      rt.frameByStep[step] = f;
+    }
+    const frame = rt.frameByStep[step];
+
+    if (action.action === 'say') {
+      const msgSay = String(action.say || action.text || action.summary || '').trim();
+      if (msgSay) {
+        log(`#${step}`, msgSay, 'ok');
+        state.history.push(`${step}. 回答：${msgSay}`);
+      }
+      if (item.final) {
+        frame.desc = frame.desc || `回答：${msgSay.slice(0, 40)}`;
+        finish('done', msgSay || '好的');
+      }
+      return;
+    }
+
+    if (action.action === 'done') {
+      const summary = String(action.summary || action.say || '任务已完成').slice(0, 500);
+      if (state.deciderEnabled && state.deciderProfile && state.decideCount < 2 && step >= 2) {
+        setStatus(`全双工 · 第 ${step} 步：决策模型复核是否真的完成…`);
+        const verd = await askDecider('主模型认为任务已经完成，请复核界面上是否真的达成用户目标。');
+        if (duplexStopped(rt, myToken)) return;
+        if (verd && verd.done === false && verd.hint) {
+          state.decideCount += 1;
+          log(`#${step}`, `决策模型复核：还没完成（${verd.hint}），继续执行`, 'warn');
+          state.history.push(`${step}. 决策模型复核：任务尚未完成 —— ${verd.hint}`);
+          setStatus(`决策模型判断还差一步：${verd.hint}`, 'warn');
+          rt.plannerHold = false;
+          duplexPreempt(rt, '决策模型复核未完成', 'high', verd.hint);
+          return;
+        }
+        if (verd) log(`#${step}`, '决策模型复核：确认已完成', 'info');
+      }
+      frame.desc = frame.desc ? frame.desc + ' → 完成' : '完成';
+      finish('done', summary);
+      return;
+    }
+
+    if (action.action === 'ask') {
+      const q = String(action.question || action.text || action.say || '需要你确认一下').trim();
+      frame.desc = frame.desc ? frame.desc + ' → 提问' : '向用户提问';
+      coord.setBarrier('ask', true);
+      duplexPreempt(rt, '等待用户回答', 'high', q);
+      const ans = await askUser(q, action.options);
+      coord.setBarrier('ask', false);
+      rt.plannerHold = false;
+      if (duplexStopped(rt, myToken)) return;
+      if (ans) {
+        log(`#${step}`, `用户回答：${ans}`, 'ok');
+        state.history.push(`${step}. 提问：${q.slice(0, 80)} → 用户回答：${ans}`);
+        setStatus(`已收到回答，继续执行：${ans}`);
+        pushBar('running', `已收到回答：${ans.slice(0, 34)}`);
+      } else {
+        state.history.push(`${step}. 提问：${q.slice(0, 80)} → 用户没有回答（已跳过）`);
+      }
+      return;
+    }
+
+    let desc = describeAction(action, imgW, imgH, ocr, dom);
+    // 坐标复核 + 吸附（使用动作所属快照）
+    const ver = verifyClickTarget(action, imgW, imgH, desc, snap);
+    if (ver.error) {
+      log(`#${step}`, ver.error, 'error');
+      state.history.push(`${step}. ${desc} → 失败：${ver.error}`);
+      frame.ok = false;
+      frame.desc = frame.desc ? frame.desc + ' → ' + desc + '（复核冲突已取消）' : desc + '（复核冲突已取消）';
+      state.needVisualNext = true;
+      state.macroInvalid = true;
+      duplexPreempt(rt, '坐标复核冲突', 'high', ver.error);
+      return;
+    }
+    if (ver.action) {
+      if (ver.action.x !== undefined) action.x = ver.action.x;
+      if (ver.action.y !== undefined) action.y = ver.action.y;
+    }
+    if (ver.changed && ver.note) {
+      log(`#${step}`, ver.note, 'info');
+      desc = describeAction(action, imgW, imgH, ocr, dom);
+    } else if (ver.note) {
+      log(`#${step}`, ver.note, 'info');
+    }
+    frame.desc = frame.desc ? frame.desc + ' → ' + desc : desc;
+
+    // 高风险操作串行审批：暂停 Planner，清空预规划队列，等用户确认后再继续当前动作
+    const risk = detectRiskReason(action, desc, '', imgW, imgH, snap);
+    if (risk) {
+      coord.setBarrier('approval', true);
+      duplexPreempt(rt, '高风险操作等待审批', 'high', desc);
+      pushBar('paused', `⚠ 等待确认：${desc.slice(0, 36)}`);
+      setStatus(`⚠ 高风险操作需要你确认：${desc}（${risk}）`, 'paused');
+      log(`#${step}`, `⚠ 不可逆操作审批：${desc}（${risk}）`, 'warn');
+      let ok = false;
+      try {
+        ok = await confirmRisky(desc, risk);
+      } finally {
+        coord.setBarrier('approval', false);
+      }
+      if (duplexStopped(rt, myToken)) return;
+      if (!ok) {
+        log(`#${step}`, '用户取消了这次高风险操作，已跳过并重新规划', 'warn');
+        state.history.push(`${step}. ${desc} → 用户取消（高风险操作未执行）`);
+        frame.ok = false;
+        frame.desc = frame.desc + '（用户取消）';
+        state.macroInvalid = true;
+        state.needVisualNext = true;
+        setStatus('已取消高风险操作，重新规划…', 'paused');
+        pushBar('running', '已取消高风险操作，重新规划…');
+        duplexPreempt(rt, '高风险操作被用户取消', 'high', desc);
+        return;
+      }
+      log(`#${step}`, '已确认执行高风险操作', 'ok');
+      pushBar('running', `全双工 · ${desc}`);
+    }
+
+    // 运行模式门控：预演/讲解只标注，不产生真实输入
+    const runMode = state.runMode || 'act';
+    if (runMode === 'dry' || runMode === 'guide') {
+      state.captureOffset = snap.offset || { x: 0, y: 0 };
+      state.lastOcr = ocr;
+      state.lastDom = dom;
+      state.lastAx = snap.ax;
+      const explain = String(action.say || '').trim();
+      const label = runMode === 'guide' ? `讲解：${explain || desc}` : `预演：${desc}`;
+      pushOverlayForAction(action, imgW, imgH, label, '', ocr);
+      state.stats.preview = (state.stats.preview || 0) + 1;
+      state.macroInvalid = true;
+      log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式' : '预演模式'}，未执行真实操作）`, 'info');
+      if (runMode === 'guide' && explain) speak(explain);
+      state.history.push(`${step}. [${runMode === 'guide' ? '讲解' : '预演'}] ${desc}${explain ? '：' + explain : ''}（未执行）`);
+      frame.desc = frame.desc + (runMode === 'guide' ? '（讲解）' : '（预演）');
+      await sleep(600);
+      return;
+    }
+
+    if (/^(click|double_click|right_click|click_text|drag|type|key|scroll)$/.test(String(action.action))) {
+      await guardFront(desc);
+      if (duplexStopped(rt, myToken)) return;
+    }
+
+    macroRecordAction(action);
+    state.captureOffset = snap.offset || { x: 0, y: 0 };
+    state.lastOcr = ocr;
+    state.lastDom = dom;
+    state.lastAx = snap.ax;
+    const prefix = item.speculative ? '预规划 · ' : '';
+    pushOverlayForAction(action, imgW, imgH, prefix + desc, '', ocr);
+    setStatus(`全双工 · 第 ${step} 步：${desc}`);
+    pushBar('running', `全双工 · ${desc}`);
+
+    if (optChecked('sdDryChk', false)) {
+      log(`#${step}`, `动作预览（1.2 秒后执行）：${desc}`, 'info');
+      await sleep(1200);
+      if (duplexStopped(rt, myToken)) return;
+    }
+
+    const execCtrl = startDuplexExecController();
+    if (!execCtrl.signal.aborted && state.duplex) state.duplex.execController = execCtrl;
+    const tAct = Date.now();
+    let res;
+    try {
+      if (desktop() && typeof desktop().skydive.setActing === 'function') desktop().skydive.setActing(true);
+      bumpAiInput();
+      if (action.action === 'wait') {
+        const sw = await smartWait(clamp(Math.round(num(action.ms) || 800), 100, 10000));
+        res = { result: sw.result };
+      } else {
+        res = await executeAction(action, imgW, imgH, execCtrl.signal, ocr, snap.offset || { x: 0, y: 0 });
+      }
+    } catch (err) {
+      if (duplexStopped(rt, myToken)) return;
+      res = { error: err && err.message ? err.message : String(err) };
+    }
+    frame.ms += Date.now() - tAct;
+    if (duplexStopped(rt, myToken)) return;
+
+    if (res && res.error) {
+      frame.ok = false;
+      state.needVisualNext = true;
+      state.macroInvalid = true;
+      log(`#${step}`, `${desc} → 失败：${res.error}`, 'error');
+      state.history.push(`${step}. ${desc} → 失败：${res.error}`);
+      setStatus(`全双工 · 第 ${step} 步执行失败：${res.error}`);
+      duplexPreempt(rt, '动作执行失败', 'high', res.error);
+      return;
+    }
+    let rtext = res && res.result ? String(res.result) : '成功';
+    if (action.action === 'type') {
+      const v = await verifyTypedByAx(action.text);
+      if (v.note) {
+        rtext += '（' + v.note + '）';
+        log(`#${step}`, v.note, v.ok ? 'info' : 'warn');
+        if (!v.ok) state.needVisualNext = true;
+      }
+    }
+    if (action.action === 'open_app') await sleep(450);
+    log(`#${step}`, `${desc} → ${rtext}`, 'ok');
+    state.history.push(`${step}. ${desc} → ${rtext}`);
+    await duplexAfterActionSync(rt, item, snap);
+    await sleep(40);
+  }
+
+  /* ---------- Executor 角色：独立串行消费动作队列 ---------- */
+  async function runDuplexExecutor(rt, myToken) {
+    const coord = rt.coord;
+    while (!duplexStopped(rt, myToken)) {
+      let item = null;
+      try {
+        item = await coord.takeNext();
+      } catch (_) {
+        return;
+      }
+      if (!item) return;
+      if (duplexStopped(rt, myToken)) return;
+      await waitWhilePaused();
+      if (duplexStopped(rt, myToken)) return;
+
+      let result = { ok: true };
+      let preemptAfter = null;
+      try {
+        const v = coord.validateAction(item);
+        if (!v.ok) {
+          if (v.reason === 'observation-version') {
+            state.stats.duplexStale = (state.stats.duplexStale || 0) + 1;
+            renderStats();
+            log('全双工', `预规划动作已过期（观察版本 ${v.actionObservationVersion} → ${v.currentObservationVersion}），丢弃并重规划`, 'warn');
+            result = { ok: false, stale: true };
+            preemptAfter = ['预规划界面版本过期', 'normal'];
+          } else if (v.reason === 'epoch') {
+            result = { ok: false, skipped: 'epoch' };
+          } else if (v.reason === 'stopped') {
+            return;
+          }
+        } else {
+          const obs = await duplexObserverCheck(rt, item);
+          if (duplexStopped(rt, myToken)) return;
+          if (obs && obs.reject) {
+            state.stats.duplexStale = (state.stats.duplexStale || 0) + 1;
+            renderStats();
+            log('全双工', `轻量视觉复核判定偏离（${obs.hint || '界面与计划不一致'}），取消预规划动作并重规划`, 'warn');
+            result = { ok: false, observerRejected: true };
+            preemptAfter = ['轻量视觉复核判定偏离', 'high'];
+          } else {
+            await executeDuplexItem(rt, item, myToken);
+          }
+        }
+      } catch (err) {
+        if (!duplexStopped(rt, myToken)) {
+          const msg = err && err.message ? err.message : String(err);
+          log('全双工', '执行器异常：' + msg, 'error');
+          state.history.push(`${item.step || state.step}. 执行异常：${msg}`);
+          result = { ok: false, error: msg };
+          preemptAfter = ['执行器异常', 'high'];
+        }
+      } finally {
+        coord.finishExecuting(item, result);
+      }
+      if (!duplexStopped(rt, myToken) && preemptAfter) duplexPreempt(rt, preemptAfter[0], preemptAfter[1]);
+      if (rt.plannerDone && !duplexStopped(rt, myToken) && !coord.queue.length && !coord.executing) {
+        finish('done', `已达到最大步数 ${state.maxSteps}，已自动停止。`);
+        return;
+      }
+    }
+  }
+
+  async function runFullDuplex() {
+    const myToken = state.token;
+    const profile = state.profile;
+    const Duplex = typeof window !== 'undefined' ? window.SkydiveDuplex : null;
+    if (!Duplex || !Duplex.DuplexCoordinator) throw new Error('全双工模块未加载（skydive-duplex.js）');
+    if (!state.firstShotDone && !state.macroReplay) {
+      const d0 = desktop();
+      if (d0 && typeof d0.skydive.minimizeMain === 'function') {
+        try { d0.skydive.minimizeMain(); } catch (_) {}
+        await sleep(260);
+      }
+      state.firstShotDone = true;
+    }
+    let rt = null;
+    const coord = new Duplex.DuplexCoordinator({
+      runId: state.runId || 'run-' + Date.now(),
+      maxAhead: DUPLEX_MAX_AHEAD,
+      onPreempt: (ev) => {
+        const curRt = state.duplex;
+        if (!curRt) return;
+        if (curRt.controller && !curRt.controller.signal.aborted) {
+          try { curRt.controller.abort(); } catch (_) {}
+        }
+        state.stats.duplexPreempts = (state.stats.duplexPreempts || 0) + 1;
+        if (ev.dropped > 0) {
+          curRt.plannerHold = false;
+          // 队列里的 ask/done 被抢占丢弃时，释放提问屏障，避免 Planner 永久等待
+          try { curRt.coord.setBarrier('ask', false); } catch (_) {}
+        }
+        log(
+          '全双工',
+          `事件抢占重规划：${ev.reason}｜epoch ${ev.epoch}，丢弃 ${ev.dropped} 个未执行动作${ev.detail ? '（' + String(ev.detail).slice(0, 60) + '）' : ''}`,
+          ev.priority >= 3 ? 'warn' : 'info'
+        );
+        renderStats();
+      },
+    });
+    rt = {
+      coord,
+      stopped: false,
+      controller: null,
+      execController: new AbortController(),
+      stopController: new AbortController(),
+      latestSnapshot: null,
+      latestFrame: null,
+      frameByStep: {},
+      frameByStepReset: true,
+      perceptionSig: '',
+      lastPerceptionPrev: null,
+      lastFrameFp: '',
+      observedSig: '',
+      tick: 0,
+      lastExternalPreemptAt: 0,
+      lastObserverAt: 0,
+      plannerDone: false,
+      plannerHold: false,
+      startedAt: Date.now(),
+    };
+    state.duplex = rt;
+    log(
+      '全双工',
+      `实验性全双工已启用：Planner / Executor / Perception 三个并发角色 + 事件总线 + 状态版本校验 + 有界预规划队列（最多 ${DUPLEX_MAX_AHEAD} 个）+ 抢占重规划`,
+      'info'
+    );
+    setStatus('全双工模式启动：感知 / 规划 / 执行并行运行中…');
+    pushBar('running', '全双工 · 启动三个角色…');
+
+    const handleFatal = (who, err) => {
+      if (duplexStopped(rt, myToken)) return;
+      if (err && err.name === 'AbortError') return;
+      let msg = err && err.message ? err.message : String(err);
+      if (/截图失败|could not create image|screencapture/i.test(msg)) {
+        refreshPermissions();
+        msg += ' —— 请检查 macOS「屏幕录制」权限：点上方「重新检测」或授权后重启应用。';
+      } else if (!/纯文本模式|视觉模型/.test(msg) && (isImageUnsupportedError(msg) || /support.*image|image.*support|not.*vision|invalid image|multimodal|does not support images/i.test(msg))) {
+        msg = `当前模型「${profile.model || profile.name}」不支持图片输入：Skydive 需要能看屏幕的视觉模型（如智谱 glm-4v-flash / glm-4.5v、本地 qwen3-vl:8b），或在面板开启「OCR 文字定位」/「控件树」自动改用纯文本模式。原始错误：${msg}`;
+      }
+      log('错误', `${who}异常：${msg}`, 'error');
+      finish('error', msg);
+    };
+
+    try {
+      const perceptionPromise = runDuplexPerception(rt, myToken).catch(() => {});
+      const plannerPromise = runDuplexPlanner(rt, myToken).catch((err) => handleFatal('全双工规划器', err));
+      const executorPromise = runDuplexExecutor(rt, myToken).catch((err) => handleFatal('全双工执行器', err));
+      await Promise.allSettled([plannerPromise, executorPromise]);
+      if (!rt.stopped && !duplexStopped(rt, myToken)) {
+        // 理论上 Planner 处理 maxSteps 后会收尾；兜底停止
+        stopDuplexRuntime();
+      }
+      await Promise.race([
+        perceptionPromise.catch(() => {}),
+        sleep(500),
+      ]);
+    } catch (err) {
+      handleFatal('全双工', err);
+    }
+  }
+
   async function loop() {
     const myToken = state.token;
     const profile = state.profile;
@@ -3002,6 +4213,8 @@ function setBtnIco(btn, name, label) {
       return;
     }
 
+    if (state.duplex) stopDuplexRuntime();
+    state.duplex = null;
     state.token += 1;
     state.running = true;
     state.paused = false;
@@ -3049,6 +4262,7 @@ function setBtnIco(btn, name, label) {
     const rmEl = $('sdRunMode');
     state.runMode = rmEl && ['act', 'background', 'dry', 'guide'].includes(rmEl.value) ? rmEl.value : 'act';
     state.lineMode = optChecked('sdLineChk', true);
+    state.fullDuplex = optChecked('sdFullDuplexChk', false);
     state.frameWatch = optChecked('sdFrameChk', true);
     state.privateMode = optChecked('sdPrivateChk', false);
     state.deciderEnabled = optChecked('sdDecideChk', true);
@@ -3074,6 +4288,7 @@ function setBtnIco(btn, name, label) {
     if (optChecked('sdAxChk', true)) feat.push('控件树');
     if (state.lineMode) feat.push('逐行流式执行');
     else feat.push('批处理');
+    if (state.fullDuplex) feat.push('实验性全双工（Planner / Executor / Perception 并发 + 事件抢占 + 版本校验）');
     feat.push('流式动作');
     feat.push('本地快速通道/宏');
     feat.push('坐标复核');
@@ -3148,7 +4363,8 @@ function setBtnIco(btn, name, label) {
       } catch (err) {
         log('快速通道', '快速通道异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
       }
-      await loop();
+      if (state.fullDuplex) await runFullDuplex();
+      else await loop();
     } catch (err) {
       if (!state.stopped) {
         finish('error', err && err.message ? err.message : String(err));
@@ -3209,6 +4425,7 @@ function setBtnIco(btn, name, label) {
 
   function finish(status, message) {
     stopFrameWatch();
+    stopDuplexRuntime();
     if (!state.running && state.lastDone) return;
     state.lastDone = true;
     if (status === 'done' && !/已达到最大步数/.test(String(message || ''))) {
@@ -3294,8 +4511,11 @@ function setBtnIco(btn, name, label) {
       return;
     }
     state.interjections.push(t);
+    if (state.fullDuplex && state.duplex && state.duplex.coord) {
+      duplexPreempt(state.duplex, '用户实时插话', 'high', t);
+    }
     log('插话', t, 'interject');
-    setStatus(`已收到插话，下一步会优先遵守：${t}`);
+    setStatus(`已收到插话，${state.fullDuplex ? '已抢占当前规划并重新规划' : '下一步会优先遵守'}：${t}`);
     pushBar(state.paused ? 'paused' : 'running', `已收到插话：${t.slice(0, 30)}`);
     speak('收到');
   }
