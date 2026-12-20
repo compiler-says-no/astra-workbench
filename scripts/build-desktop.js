@@ -44,11 +44,40 @@ const IGNORE = [
   /^\/tmp_/,
 ];
 
+function buildMacNative() {
+  const src = path.join(ROOT, 'electron', 'native', 'mac_window.mm');
+  const out = path.join(ROOT, 'electron', 'native', 'mac_window.node');
+  if (!fs.existsSync(src)) return;
+  const candidates = [
+    path.join(path.dirname(process.execPath), '..', 'include', 'node'),
+    '/opt/homebrew/include/node',
+    '/usr/local/include/node',
+    '/usr/include/node',
+  ];
+  const inc = candidates.find((p) => fs.existsSync(path.join(p, 'node_api.h')));
+  if (!inc) {
+    console.warn('  ⚠ 未找到 node_api.h，沿用已有 electron/native/mac_window.node');
+    return;
+  }
+  try {
+    console.log('▶ 编译 macOS 原生窗口模块（常驻置顶：显示桌面不隐藏）…');
+    run('clang++', [
+      '-std=c++17', '-fobjc-arc', '-bundle', '-undefined', 'dynamic_lookup',
+      '-arch', 'arm64', '-arch', 'x86_64', '-mmacosx-version-min=11.0',
+      '-framework', 'Cocoa', '-I' + inc, src, '-o', out,
+    ]);
+  } catch (err) {
+    if (fs.existsSync(out)) console.warn('  ⚠ 原生窗口模块编译失败，沿用已有文件：' + String(err.message || err).slice(0, 160));
+    else throw err;
+  }
+}
+
 async function buildMac() {
   if (process.platform !== 'darwin') {
     throw new Error('macOS 安装包只能在 macOS 上构建');
   }
   const arch = process.env.ASTRA_ARCH || (process.arch === 'arm64' ? 'arm64' : 'x64');
+  buildMacNative();
   console.log(`\n▶ 构建 macOS (${arch}) 应用…`);
   rmrf(path.join(DIST, `${APP_NAME}-darwin-${arch}`));
   const paths = await packager({

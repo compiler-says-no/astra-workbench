@@ -10,6 +10,9 @@
  *        --bg-drag fx,fy,tx,ty
  */
 const { spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const args = process.argv.slice(2);
 function has(f) { return args.includes(f); }
@@ -119,7 +122,29 @@ function Get-Screens() {
 
 function Find-Process([string]$name, [int]$wantedPid) {
   if ($wantedPid -gt 0) { return Get-Process -Id $wantedPid -ErrorAction SilentlyContinue }
-  if (-not $name) { return $null }
+  if (-not $name) {
+    # 未指定 app 时默认取前台窗口进程；前台窗口为空（桌面焦点）则回退到当前可见的大窗口
+    $fgH = [AstraWin]::GetForegroundWindow()
+    if ($fgH -ne [IntPtr]::Zero) {
+      [uint32]$fgPid = 0
+      [AstraWin]::GetWindowThreadProcessId($fgH, [ref]$fgPid) | Out-Null
+      if ($fgPid -gt 0) {
+        $fp = Get-Process -Id $fgPid -ErrorAction SilentlyContinue
+        if ($fp) { return $fp }
+      }
+    }
+    $cands = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and @('TextInputHost','ApplicationFrameHost') -notcontains $_.ProcessName }
+    $best = $null; $bestArea = 0
+    foreach ($cand in $cands) {
+      $rr = New-Object AstraWin+RECT
+      if ([AstraWin]::GetWindowRect($cand.MainWindowHandle, [ref]$rr)) {
+        $ww = $rr.Right - $rr.Left; $hh = $rr.Bottom - $rr.Top
+        if ($ww -ge 200 -and $hh -ge 120 -and ($ww * $hh) -gt $bestArea) { $best = $cand; $bestArea = $ww * $hh }
+      }
+    }
+    if ($best) { return $best }
+    return ($cands | Select-Object -First 1)
+  }
   $q = $name.ToLower()
   $procs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 }
   $hit = $procs | Where-Object { $_.ProcessName.ToLower() -eq $q -or $_.MainWindowTitle.ToLower().Contains($q) } | Select-Object -First 1
@@ -149,7 +174,13 @@ $interactive = @('Button','Edit','Hyperlink','CheckBox','RadioButton','ComboBox'
 $textRoles = @('Edit','Document')
 
 if ($P.mode -eq 'status') {
-  $front = Get-Process | Where-Object { $_.MainWindowHandle -eq [AstraWin]::GetForegroundWindow() } | Select-Object -First 1
+  $fgH = [AstraWin]::GetForegroundWindow()
+  $front = $null
+  if ($fgH -ne [IntPtr]::Zero) {
+    [uint32]$fgPid = 0
+    [AstraWin]::GetWindowThreadProcessId($fgH, [ref]$fgPid) | Out-Null
+    if ($fgPid -gt 0) { $front = Get-Process -Id $fgPid -ErrorAction SilentlyContinue }
+  }
   $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   Emit @{ ok = $true; platform = 'win32'; trusted = $true; screenRecording = $true; screen = @{ w = $scr.Width; h = $scr.Height }; screens = (Get-Screens); frontApp = $front.ProcessName; frontPid = $front.Id }
 }
@@ -373,10 +404,19 @@ Emit @{ ok = $true; app = $proc.ProcessName; bundleId = $proc.ProcessName; pid =
 `;
 
 function runPs(script) {
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-    encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
-  });
-  return r;
+  // Windows 命令行上限约 32KB，大型 UIA 脚本用 -EncodedCommand 会 ENAMETOOLONG；
+  // 改为写入临时 .ps1（带 BOM 保证 PowerShell 5.1 正确识别 UTF-8）后用 -File 执行。
+  const tmp = path.join(os.tmpdir(), `astra-uia-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.ps1`);
+  try {
+    fs.writeFileSync(tmp, '\ufeff' + script, 'utf8');
+    return spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', tmp], {
+      encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+    });
+  } catch (e) {
+    return { error: e };
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+  }
 }
 const r = runPs(ps);
 if (r.error) {

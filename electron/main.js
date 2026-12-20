@@ -541,7 +541,9 @@ function ensureSkyIconWindow() {
       pinSkyIconOnTop();
       if (skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.isVisible()) {
         try { skyIconWin.showInactive(); } catch (_) {}
+        pinSkyIconOnTop();
       }
+      pinSkyIconStationary();
     }, 40);
   });
   skyIconWin.on('closed', () => {
@@ -560,6 +562,8 @@ function ensureSkyIconWindow() {
         try { skyIconWin.setIgnoreMouseEvents(true, { forward: true }); } catch (_) {}
         if (!skyIconWin.isVisible()) skyIconWin.showInactive();
         pinSkyIconOnTop();
+        setTimeout(pinSkyIconOnTop, 120);
+        setTimeout(pinSkyIconOnTop, 600);
       }
       resolve();
     });
@@ -572,6 +576,7 @@ function ensureSkyIconWindow() {
     try {
       skyIconWin.setAlwaysOnTop(true, 'screen-saver', 1);
     } catch (_) {}
+    if (process.platform === 'darwin') pinSkyIconStationary();
     const wa = screen.getPrimaryDisplay().workArea;
     const [w] = skyIconWin.getSize();
     const x = Math.round(wa.x + (wa.width - w) / 2);
@@ -584,6 +589,34 @@ function ensureSkyIconWindow() {
       try { skyIconWin.showInactive(); } catch (_) {}
     }
   }, 1500);
+}
+
+let macWindowNative = null;
+let macWindowNativeTried = false;
+function getMacWindowNative() {
+  if (process.platform !== 'darwin') return null;
+  if (macWindowNativeTried) return macWindowNative;
+  macWindowNativeTried = true;
+  try {
+    macWindowNative = require(path.join(__dirname, 'native', 'mac_window.node'));
+  } catch (_) {
+    macWindowNative = null;
+  }
+  return macWindowNative;
+}
+
+// macOS：给悬浮窗设置 NSWindowCollectionBehaviorStationary，
+// 这样点击桌面空白触发「显示桌面 / 台前调度 / Exposé」时，呼吸灯也会留在原地不掉下去
+function pinSkyIconStationary() {
+  if (process.platform !== 'darwin' || !skyIconWin || skyIconWin.isDestroyed()) return;
+  try {
+    const native = getMacWindowNative();
+    if (native && typeof native.setStationary === 'function') {
+      native.setStationary(skyIconWin.getNativeWindowHandle());
+    }
+  } catch (_) {
+    /* ignore */
+  }
 }
 
 function pinSkyIconOnTop() {
@@ -599,6 +632,7 @@ function pinSkyIconOnTop() {
     } catch (_) {
       /* ignore */
     }
+    pinSkyIconStationary();
   }
   resetSkyIconPosition();
 }
