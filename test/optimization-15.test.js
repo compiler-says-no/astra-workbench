@@ -12,6 +12,7 @@ const miner = require('../public/workflow-miner');
 const router = require('../public/model-router');
 const taskContext = require('../public/task-context');
 const bridgeProtocol = require('../bridge/lib/protocol');
+const voiceIntent = require('../electron/voice-intent');
 
 let passed = 0;
 function ok(cond, name) { assert.ok(cond, name); passed += 1; console.log('✓', name); }
@@ -49,8 +50,12 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   const electronMain = read('electron/main.js');
   const html = read('public/index.html');
   ok(/conversationMode/.test(electronMain) && /wake_ignored/.test(electronMain) && /voiceMode/.test(read('electron/preload.js')) && /sdVoiceListenState/.test(html), 'P1-⑨ 唤醒词/PTT/连续对话与收音状态');
-  ok(/conversationMode: 'wake'/.test(electronMain) && html.includes('<option value="wake" selected>') && /voice_conversation_mode_user_set/.test(sky) && /\? savedMode : 'wake'/.test(sky), 'P0 语音默认唤醒词且仅保留用户主动选择的连续模式');
-  ok(/isRepeatedVoiceNoise/.test(electronMain) && /noise_ignored/.test(electronMain) && /unit\.repeat\(count\) === compact/.test(electronMain), 'P0 连续重复识别噪声在启动任务前被过滤');
+  ok(/conversationMode: 'continuous'/.test(electronMain) && html.includes('<option value="continuous" selected>') && /voice_conversation_mode_user_set/.test(sky) && /\? savedMode : 'continuous'/.test(sky), 'P0 默认明确任务直接执行且保留用户主动选择的严格唤醒词模式');
+  ok(voiceIntent.isActionableVoiceTask('打开系统设置') && voiceIntent.isActionableVoiceTask('打开计算器') && voiceIntent.isActionableVoiceTask('你能做什么？'), 'P0 打开系统设置/计算器与能力问题均通过语音意图识别');
+  ok(voiceIntent.isActionableVoiceTask('打开百度，然后搜索天气') && voiceIntent.isActionableVoiceTask('open system settings'), 'P0 中英文明确任务均可直接执行');
+  ok(!voiceIntent.isActionableVoiceTask('字幕志愿者 杨栋梁') && !voiceIntent.isActionableVoiceTask('字幕：CM') && !voiceIntent.isActionableVoiceTask('……………………'), 'P0 环境旁白、字幕碎片与纯标点不会启动任务');
+  ok(voiceIntent.isRepeatedVoiceNoise('一路一路一路一路一路一路一路一路') && !voiceIntent.isActionableVoiceTask('一路一路一路一路一路一路一路一路') && /noise_ignored/.test(electronMain), 'P0 连续重复识别噪声在启动任务前被过滤');
+  ok(voiceIntent.voiceListenPrompt('wake').includes('Astra') && voiceIntent.voiceListenPrompt('continuous').includes('直接说出你的任务') && /non_task_ignored/.test(electronMain), 'P0 提示语随语音模式变化且连续模式过滤非任务语音');
   const coordGuards = [...sky.matchAll(/const coordError = coordinateActionError\(action, (?:imgW|fullW), (?:imgH|fullH)\)/g)].map((m) => m.index);
   ok(coordGuards.length === 3 && coordGuards.every((p) => sky.indexOf('const risk = detectRiskReason(action', p) > p) && /已取消且不会进入风险审批/.test(sky), 'P0 宏/全双工/半双工均在风险审批前拦截 NaN/越界坐标');
   ok(html.includes('<div id="skydiveModal" class="modal-mask hidden">') && !html.includes('</div> class=') && html.indexOf('id="diagnosticsOut"') < html.indexOf('id="skydiveModal"'), 'P1-⑨ 设置诊断区与 Skydive 弹窗 DOM 结构隔离');

@@ -989,7 +989,7 @@ function setBtnIco(btn, name, label) {
     if (!sel) return;
     const modeWasExplicit = localStorage.getItem('astra.voice_conversation_mode_user_set') === '1';
     const savedMode = localStorage.getItem('astra.voice_conversation_mode');
-    sel.value = modeWasExplicit && ['wake', 'ptt', 'continuous'].includes(savedMode) ? savedMode : 'wake';
+    sel.value = modeWasExplicit && ['wake', 'ptt', 'continuous'].includes(savedMode) ? savedMode : 'continuous';
     localStorage.setItem('astra.voice_conversation_mode', sel.value);
     const badge = $('sdVoiceListenState');
     const labels = { wake: '等待唤醒词', ptt: '等待按住说话', continuous: '连续收音待命' };

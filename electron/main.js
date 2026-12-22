@@ -20,6 +20,7 @@ const os = require('os');
 const { execFile, spawn } = require('child_process');
 const voicePref = require('../src/voice');
 const astraScreen = require('../src/screen');
+const { isRepeatedVoiceNoise, isActionableVoiceTask, voiceListenPrompt } = require('./voice-intent');
 
 const APP_NAME = 'Astra 工作台';
 const HOST = '127.0.0.1';
@@ -84,7 +85,7 @@ function enterStandbyMode() {
 const voiceStandby = {
   started: false,
   enabled: true,
-  conversationMode: 'wake',
+  conversationMode: 'continuous',
   wakeUntil: 0,
   panelOpen: false,
   running: false,
@@ -1553,7 +1554,7 @@ async function voiceLoop(gen) {
   try {
     while (alive()) {
       // 新一轮聆听开始：清空上一轮识别内容，输入框重新展示本轮语音识别结果
-      setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）', '');
+      setIconState('listening', voiceListenPrompt(voiceStandby.conversationMode), '');
       emitVoiceState(true);
       const t0 = Date.now();
       let lastPart = '';
@@ -1569,7 +1570,7 @@ async function voiceLoop(gen) {
           return;
         }
         // 流式识别内容实时写入任务输入框：每次用最新识别结果整段替换旧内容
-        if (alive()) setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）', p);
+        if (alive()) setIconState('listening', voiceListenPrompt(voiceStandby.conversationMode), p);
       });
       if (!alive()) return;
       const text = r && r.text ? String(r.text).trim() : '';
@@ -1615,23 +1616,17 @@ async function voiceLoop(gen) {
   }
 }
 
-function isRepeatedVoiceNoise(text) {
-  const compact = String(text || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
-  if (compact.length < 8) return false;
-  for (let size = 1; size <= 4; size += 1) {
-    if (compact.length % size) continue;
-    const count = compact.length / size;
-    const unit = compact.slice(0, size);
-    if (count >= 4 && unit.repeat(count) === compact) return true;
-  }
-  return false;
-}
-
 function handleVoiceUtterance(text, opts) {
   const fromInput = !!(opts && opts.fromInput);
   if (!fromInput && isRepeatedVoiceNoise(text)) {
     voiceLog('noise_ignored', { text: String(text || '').slice(0, 120) });
     setIconState('listening', '已过滤重复识别噪声，未启动任务', '');
+    return false;
+  }
+  if (!fromInput && voiceStandby.conversationMode === 'continuous' && !isActionableVoiceTask(text)) {
+    const raw = String(text || '').trim();
+    voiceLog('non_task_ignored', { text: raw.slice(0, 120) });
+    setIconState('listening', '已忽略不像任务的环境语音', '');
     return false;
   }
   if (!fromInput && voiceStandby.conversationMode === 'wake') {
@@ -1810,7 +1805,7 @@ function setupSkydiveIpc() {
   });
   ipcMain.handle('skydive:voice-mode', (_e, payload) => {
     const p = payload && typeof payload === 'object' ? payload : {};
-    const mode = ['wake', 'ptt', 'continuous'].includes(p.mode) ? p.mode : 'wake';
+    const mode = ['wake', 'ptt', 'continuous'].includes(p.mode) ? p.mode : 'continuous';
     voiceStandby.conversationMode = mode;
     voiceStandby.wakeUntil = 0;
     voiceStandby.blocked = false;
