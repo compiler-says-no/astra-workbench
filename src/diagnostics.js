@@ -21,10 +21,11 @@ function refreshLight() {
   return state.latest;
 }
 async function deepChecks() {
-  const out = { screenSize: null, screenshot: null, pointer: null, accessibility: null, ocr: null, speech: null };
+  const out = { screenSize: null, screenshot: null, pointer: null, accessibility: null, ocr: null, speech: null, browserChannel: null };
   if (process.platform !== 'darwin' && process.platform !== 'win32') {
     for (const key of Object.keys(out)) out[key] = { ok: true, skipped: true, reason: '当前平台无桌面交互能力，跳过真实桌面检查' };
     out.speech.engine = 'unsupported';
+    out.browserChannel = { ok: true, skipped: true, reason: '当前平台无浏览器页面内通道' };
     return out;
   }
   try { out.screenSize = { ok: true, value: await screen.screenSize() }; } catch (e) { out.screenSize = { ok: false, error: e.message }; }
@@ -38,6 +39,7 @@ async function deepChecks() {
     out.screenshot = { ok: Boolean(image && image.data), bytes: image && image.data ? image.data.length : 0, error: shot && shot.error };
   } catch (e) { out.screenshot = { ok: false, error: e.message }; }
   out.speech = { ok: true, platform: process.platform, engine: process.platform === 'darwin' ? 'Apple / Whisper' : 'Windows System.Speech / WinRT', note: '识别准确率与麦克风输入需通过交互式冒烟验证' };
+  try { out.browserChannel = await screen.checkBrowserChannel(); } catch (e) { out.browserChannel = { ok: false, reason: e.message, guide: screen.SAFARI_JS_GUIDE }; }
   return out;
 }
 async function diagnostics(deep) {

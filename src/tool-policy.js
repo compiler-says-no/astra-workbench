@@ -15,8 +15,9 @@ function semanticRisk(name, args, context) {
     const keys = String(a.keys || a.key || '').toLowerCase();
     if (/(?:ctrl|control|cmd|command|meta|win)\s*\+\s*(?:d|delete|backspace)|shift\s*\+\s*delete|^delete$|^backspace$/.test(keys)) return { level: 'high', reason: '快捷键可能删除当前内容或文件' };
   }
-  if (/^(click|double_click|right_click|browser_click|ax_press)$/.test(n) && HIGH_TEXT.test(label)) return { level: 'high', reason: '目标控件文字包含高风险操作' };
+  if (/^(click|double_click|right_click|browser_click|browser_act|ax_press)$/.test(n) && HIGH_TEXT.test(label)) return { level: 'high', reason: '目标控件文字包含高风险操作' };
   if (n === 'system_control') return { level: 'confirm', reason: '系统开关状态变更（蓝牙/Wi-Fi），需确认后执行' };
+  if (n === 'run_skill') return { level: 'confirm', reason: '确定性技能会直接操作本机（开关/音量/退出应用/打开网页等），需确认后执行' };
   if (context && context.systemDialog && /^(click|key_press)$/.test(n)) return { level: 'high', reason: '当前动作发生在系统确认弹窗中' };
   return { level: 'normal', reason: '' };
 }

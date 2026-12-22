@@ -464,9 +464,28 @@
               <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
               <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
                 <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
+                <button id="sdDemoSkill" class="btn sd-btn-mini">存为技能</button>
                 <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
                 <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
               </div>
+            </div>
+          </div>
+          <div class="sd-demo-box" style="margin-top:10px;padding:10px;border:1px dashed rgba(125,211,252,.28);border-radius:10px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <b style="font-size:12px;color:#bae6fd">AI 同传</b>
+              <button id="sdItpStart" class="btn sd-btn-mini">● 开启同传</button>
+              <button id="sdItpStop" class="btn sd-btn-mini danger hidden">结束并归档</button>
+              <select id="sdItpTarget" class="sd-mode-select" style="width:130px" title="目标语言">
+                <option value="en-US">译 → 英语</option>
+                <option value="ja-JP">译 → 日语</option>
+                <option value="zh-CN">译 → 中文</option>
+              </select>
+              <label class="sd-chk" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> 播报译文</label>
+            </div>
+            <div id="sdItpHint" class="sd-meta" style="margin-top:6px">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
+            <div id="sdItpBoard" style="display:none;margin-top:8px;grid-template-columns:1fr 1fr;gap:8px">
+              <div><div class="sd-meta">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+              <div><div class="sd-meta">译文</div><div id="sdItpTargetCol" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
             </div>
           </div>
         </details>

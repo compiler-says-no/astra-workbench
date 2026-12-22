@@ -173,9 +173,8 @@ function cleanWhisperText(text) {
   return t;
 }
 
-// Whisper 引擎（macOS）：astra-rec 录 16kHz 单声道 WAV → whisper-cli 识别
-async function transcribeWhisper(opts = {}) {
-  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+// Whisper：对已存在的 16kHz 单声道 WAV 文件做识别（不录音）；opts.segments 时顺带解析带时间戳片段
+async function whisperRecognizeFile(wav, opts = {}) {
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   const modelId = voice.MODELS.some((m) => m.id === opts.whisperModel) ? opts.whisperModel : voice.getSettings().whisperModel;
   if (process.platform !== 'darwin') {
@@ -189,6 +188,78 @@ async function transcribeWhisper(opts = {}) {
   if (!modelPath || !voice.modelInstalled(modelId)) {
     const m = voice.MODELS.find((x) => x.id === modelId);
     return { error: 'Whisper 模型还没下载：请到「模型与设置 → 语音」或首次向导的语音页下载「' + (m ? m.name : modelId) + '」。' };
+  }
+  const prefix = wav.replace(/\.wav$/i, '');
+  const txtFile = prefix + '.txt';
+  const jsonFile = prefix + '.json';
+  const lang = locale.toLowerCase().startsWith('zh') ? 'zh' : locale.split('-')[0].toLowerCase();
+  const threads = Math.max(2, Math.min(os.cpus().length || 4, 8));
+  const args = ['-m', modelPath, '-f', wav, '-l', lang, '-nt', '-np', '-otxt', '-of', prefix, '-t', String(threads)];
+  if (opts.segments) args.push('-oj');
+  if (lang === 'zh') {
+    const mixPrompt = opts.mixed
+      ? '以下是中英文混合的普通话语音（包含英文产品名、技术术语和快捷键，如 GitHub、Windows、AI、Cmd、Shift），请保留英文原文，用简体中文和标点符号输出。'
+      : '以下是普通话的句子，请用简体中文和标点符号输出。';
+    args.push('--prompt', mixPrompt);
+  }
+  const result = await new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    let child;
+    try {
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      return finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (_) {}
+      finish({ error: 'Whisper 识别超时，请重试。' });
+    }, 180000);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.on('error', (e) => finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) }));
+    child.on('close', (code) => {
+      let text = '';
+      try { if (fs.existsSync(txtFile)) text = fs.readFileSync(txtFile, 'utf8'); } catch (_) {}
+      if (!text) text = out;
+      text = cleanWhisperText(text);
+      let segments = [];
+      if (opts.segments) {
+        try {
+          if (fs.existsSync(jsonFile)) {
+            const j = JSON.parse(fs.readFileSync(jsonFile, 'utf8'));
+            segments = (j.segments || []).map((s) => {
+              const off = s.offsets || {};
+              const from = Number(off.from_ms != null ? off.from_ms : off.from) || 0;
+              const to = Number(off.to_ms != null ? off.to_ms : off.to) || 0;
+              return { t_ms: from > 1000 ? from : Math.round(from * 1000), t_end_ms: to > 1000 ? to : Math.round(to * 1000), text: cleanWhisperText(s.text || '') };
+            }).filter((x) => x.text);
+          }
+        } catch (_) { segments = []; }
+      }
+      if (text) return finish({ text, segments });
+      if (code !== 0) return finish({ error: 'Whisper 识别失败：' + String(err || out || '退出码 ' + code).trim().slice(-200) });
+      finish({ text: '', segments: [], error: '没有听到说话声，请靠近麦克风再试一次。' });
+    });
+  });
+  return result;
+}
+
+// 对已有音频文件转写（录制闭环口播证据用；不录音、不假设文件来源）
+async function transcribeWavFile(wavPath, opts = {}) {
+  if (!wavPath || !fs.existsSync(wavPath)) return { error: '音频文件不存在：' + wavPath };
+  return await whisperRecognizeFile(wavPath, opts);
+}
+
+// Whisper 引擎（macOS）：astra-rec 录 16kHz 单声道 WAV → whisper-cli 识别
+async function transcribeWhisper(opts = {}) {
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  const modelId = voice.MODELS.some((m) => m.id === opts.whisperModel) ? opts.whisperModel : voice.getSettings().whisperModel;
+  if (process.platform !== 'darwin') {
+    return { error: 'Whisper 引擎目前仅支持 macOS；请在语音设置里切回「系统本机识别」。' };
   }
   const rec = screen.compileSwiftOnce('stt-rec-mac.swift', 'astra-rec');
   if (rec.error) return { error: '录音工具不可用：' + rec.error };
@@ -244,47 +315,8 @@ async function transcribeWhisper(opts = {}) {
     return { error: recResult.error };
   }
 
-  // 2) whisper-cli 识别
-  const lang = locale.toLowerCase().startsWith('zh') ? 'zh' : locale.split('-')[0].toLowerCase();
-  const threads = Math.max(2, Math.min(os.cpus().length || 4, 8));
-  const args = ['-m', modelPath, '-f', wav, '-l', lang, '-nt', '-np', '-otxt', '-of', prefix, '-t', String(threads)];
-  if (lang === 'zh') {
-    const mixPrompt = opts.mixed
-      ? '以下是中英文混合的普通话语音（包含英文产品名、技术术语和快捷键，如 GitHub、Windows、AI、Cmd、Shift），请保留英文原文，用简体中文和标点符号输出。'
-      : '以下是普通话的句子，请用简体中文和标点符号输出。';
-    args.push('--prompt', mixPrompt);
-  }
-  const result = await new Promise((resolve) => {
-    let out = '';
-    let err = '';
-    let done = false;
-    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
-    let child;
-    try {
-      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch (e) {
-      return finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) });
-    }
-    const timer = setTimeout(() => {
-      try { child.kill('SIGKILL'); } catch (_) {}
-      finish({ error: 'Whisper 识别超时，请重试。' });
-    }, (seconds + 90) * 1000);
-    child.stdout.on('data', (d) => (out += d.toString('utf8')));
-    child.stderr.on('data', (d) => (err += d.toString('utf8')));
-    child.on('error', (e) => finish({ error: '无法启动 Whisper：' + (e && e.message ? e.message : String(e)) }));
-    child.on('close', (code) => {
-      let text = '';
-      try {
-        if (fs.existsSync(txtFile)) text = fs.readFileSync(txtFile, 'utf8');
-      } catch (_) {}
-      if (!text) text = out;
-      // -np 模式下 stdout 也可能直接是识别结果
-      text = cleanWhisperText(text);
-      if (text) return finish({ text });
-      if (code !== 0) return finish({ error: 'Whisper 识别失败：' + String(err || out || '退出码 ' + code).trim().slice(-200) });
-      finish({ text: '', error: '没有听到说话声，请靠近麦克风再试一次。' });
-    });
-  });
+  // 2) 交给文件识别器（whisper-cli）
+  const result = await whisperRecognizeFile(wav, { ...opts, locale, whisperModel: modelId });
   cleanup();
   return result;
 }
@@ -413,6 +445,6 @@ async function transcribeStream(opts = {}) {
   });
 }
 
-module.exports = { transcribe, transcribeStream, transcribeWhisper };
+module.exports = { transcribe, transcribeStream, transcribeWhisper, transcribeWavFile };
 // keep path require referenced for older node bundlers
 void path;

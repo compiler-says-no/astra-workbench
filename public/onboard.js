@@ -442,6 +442,7 @@
         rowHtml('ax', '键鼠控制', 'Astra 可直接模拟点击、输入和滚动，无需额外授权') +
         rowHtml('screen', '屏幕捕获', 'Astra 可直接查看屏幕，无需额外授权') +
         rowHtml('mic', '麦克风', '首次使用语音时 Windows 会请求麦克风权限') +
+        rowHtml('browser', '浏览器网页通道', 'Windows 走 UIA / 坐标与 OCR 兜底，无需额外授权') +
         '</div>' +
         '<div class="ob-note">如果语音无法识别，请到 Windows「设置 → 隐私和安全性 → 麦克风」确认已允许桌面应用访问麦克风。</div>';
       refreshPerms();
@@ -454,7 +455,9 @@
       rowHtml('ax', '辅助功能', '让 Astra 能模拟点击、输入和滚动') +
       rowHtml('screen', '屏幕录制', '让 Astra 能看到屏幕') +
       rowHtml('mic', '麦克风', '让 Astra 能听懂语音指令') +
+      rowHtml('browser', '浏览器网页通道（可选）', '需要直接读/操作网页时才开；不开也能用截图 OCR 兜底') +
       '</div>' +
+      '<div id="obBrowserGuide" class="ob-muted" style="margin-top:8px;line-height:1.6"></div>' +
       '<div class="ob-perm-foot"><button id="obPermRecheck" class="btn">重新检测</button><button id="obPermRelaunch" class="btn">重启应用</button><span id="obPermMsg" class="ob-muted"></span></div>';
     $('obPermRecheck').addEventListener('click', refreshPerms);
     $('obPermRelaunch').addEventListener('click', () => dsk() && dsk().relaunch());
@@ -501,8 +504,8 @@
     }
     if (cur !== 2) return;
     if (s.platform !== 'darwin') {
-      ['ax', 'screen', 'mic'].forEach((k) => {
-        setStatus(k, true, '已就绪');
+      ['ax', 'screen', 'mic', 'browser'].forEach((k) => {
+        setStatus(k, true, k === 'browser' ? '无需授权' : '已就绪');
         setBtns(k, '');
       });
       return;
@@ -530,6 +533,35 @@
     if (msg) {
       const allOk = axOk && screenOk && micOk;
       msg.textContent = allOk ? '✓ 三项权限都已就绪' : '授权完成后如果状态没变，请点「重启应用」。';
+    }
+    refreshBrowserChannel();
+  }
+
+  // 浏览器网页通道（可选）：单独探测，不进 2.5s 轮询，避免重复截图/脚本注入
+  async function refreshBrowserChannel() {
+    if (cur !== 2) return;
+    const guide = $('obBrowserGuide');
+    try {
+      const res = await fetch('/api/diagnostics?deep=1');
+      const diag = await res.json();
+      if (cur !== 2) return;
+      const bc = diag && diag.checks && diag.checks.browserChannel;
+      if (!bc || bc.skipped) {
+        setStatus('browser', true, bc && bc.reason ? '未检测到浏览器' : '未检测');
+        setBtns('browser', '');
+        if (guide) guide.textContent = '';
+      } else if (bc.ok) {
+        setStatus('browser', true, '通道可用');
+        setBtns('browser', '');
+        if (guide) guide.textContent = bc.title ? `当前：${bc.title}` : '';
+      } else {
+        setStatus('browser', false, '未授权');
+        setBtns('browser', '');
+        if (guide) guide.textContent = bc.guide || bc.reason || '';
+      }
+    } catch (_) {
+      setStatus('browser', true, '跳过');
+      setBtns('browser', '');
     }
   }
 

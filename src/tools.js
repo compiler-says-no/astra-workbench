@@ -9,6 +9,10 @@ const browser = require('./browser');
 const mcp = require('./mcp');
 const projectInsight = require('./project-insight');
 const systemControl = require('./system-control');
+const skills = require('./skills/builtin');
+const recordFlow = require('./record-flow');
+const interpretation = require('./interpretation');
+const ctx = require('./agent-context');
 const contract = require('./tool-contract');
 
 const MAX_OUTPUT = 24000;
@@ -432,6 +436,31 @@ const TOOLS = [
     },
   },
   {
+    name: 'agent_context',
+    description: '只读返回当前会话的操作电脑规范上下文：已复用的应用句柄、坐标归一约定（0–1000）、失败分类与恢复策略表。用于动作前核对目标句柄是否仍有效，或失败时按恢复策略决定重试/列候选/提示授权。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['inspect', 'invalidate-ax', 'release-handle'], description: 'inspect=查看上下文；invalidate-ax=使控件树缓存失效；release-handle=释放某应用句柄' },
+        key: { type: 'string', description: 'release-handle / invalidate 时的应用名称或句柄 key' },
+      },
+    },
+  },
+  {
+    name: 'run_skill',
+    description: '执行 Skydive 确定性技能：把一句明确指令（如「打开百度」「百度一下 天气」「打开深色模式」「音量调到 50」「静音」「锁屏」「退出微信」「下一首」「最小化窗口」「左半屏」「列出标签页」「剪贴板里是什么」「现在几点」「电量多少」「打开下载文件夹」「提醒我买牛奶」「截个图」「粘贴」「输入你好」「向下滚动」）直接解析并执行，不依赖大模型看图。命中且成功时返回 result；matched=false 或 fallback=true 表示没有技能能可靠处理，应交给通用 Computer Use 流程。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '自然语言指令，按注册表优先级匹配技能' },
+        skill: { type: 'string', description: '可选，直接指定技能名跳过匹配（如 system.toggle、web.open）' },
+        params: { type: 'object', description: '可选，配合 skill 使用的参数对象' },
+      },
+    },
+  },
+  {
     name: 'delegate_agent',
     description: '把编码/调研子任务委派给本机已安装并登录的命令行 Agent（claude=Claude Code、codex=Codex CLI、opencode=OpenCode、gemini=Gemini CLI，或用 ASTRA_AGENT_CUSTOM 配置的自定义命令），等待其输出结果。适合复杂代码修改、仓库分析等。',
     risky: true,
@@ -564,6 +593,132 @@ const TOOLS = [
     description: '管理前台浏览器标签页：list / switch / close / new（url）。',
     risky: false,
     parameters: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'switch', 'close', 'new'] }, index: { type: 'integer' }, url: { type: 'string' } }, required: ['action'] },
+  },
+  {
+    name: 'browser_act',
+    description: '在前台浏览器当前页面按定位器原生操作：click 点击、type 填写、select 下拉选择、read 读取页面元素清单。优先按可见文字 / aria 标签 / 占位符 / 角色匹配，命中后走页面原生点击或填表，不依赖截图坐标；未命中时返回错误，再用坐标点击兜底。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['click', 'type', 'select', 'read'] },
+        text: { type: 'string', description: '元素可见文字（精确或包含匹配）' },
+        label: { type: 'string', description: 'aria-label / 标签名匹配' },
+        role: { type: 'string', description: '角色，如 button / link / textbox / tab' },
+        tag: { type: 'string', description: 'HTML 标签，如 a / button / input / select' },
+        index: { type: 'integer', description: '页面元素清单序号（从 0 开始）' },
+        value: { type: 'string', description: 'type 时填入的文字；select 时选项值或文字' },
+        enter: { type: 'boolean', description: 'type 后是否按回车提交' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'browser_read',
+    description: '只读读取前台浏览器当前页面：extract 抽正文/Markdown（标题/段落/列表/表格），readall 按选择器批量抽卡片字段（text/href，limit 上限），find 关键词命中，text 区域纯文本截断，evaluate 只读 JS 兜底（禁写操作/外联/导航）。不移动鼠标、不改页面。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['extract', 'readall', 'find', 'text', 'evaluate'] },
+        selector: { type: 'string', description: 'readall / text 的 CSS 选择器；留空时 readall 取链接，text 取整页正文' },
+        fields: { type: 'object', description: 'readall 字段：{ text: true, href: true }' },
+        limit: { type: 'integer', description: 'readall 抽取条数上限（1–100）' },
+        keyword: { type: 'string', description: 'find 的关键词' },
+        maxChars: { type: 'integer', description: 'extract / text 返回字符上限' },
+        source: { type: 'string', description: 'evaluate 的只读页面内 JS（需带 return，限 1500 字符）' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'record_flow_blocks',
+    description: '把演示录制事件流（点击/输入/快捷键/滚动/切窗）转成可复用流程内容块：意图、步骤、可变参数、固定规则、预期结果与口播证据；只做归纳，不执行操作。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        events: { type: 'array', description: '录制事件数组（含 type/ts/x/y/chars/mods 等）' },
+        name: { type: 'string', description: '流程名称（可选，缺省从口播推断）' },
+        narration: { type: 'string', description: '口播转写文本（可选，缺则标注缺口播证据）' },
+        duration_ms: { type: 'number', description: '录制时长（毫秒）' },
+      },
+      required: ['events'],
+    },
+  },
+  {
+    name: 'record_flow_save',
+    description: '审核确认后的流程内容块：校验产物一致性、注册为可检索技能条目、持久化到本机，并生成 SKILL.md 文本。坐标为参考快照，不固化复现。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        blocks: { type: 'object', description: 'record_flow_blocks 返回并经用户审核修改后的流程块' },
+        export_markdown: { type: 'boolean', description: '是否在结果中附带 SKILL.md 文本' },
+      },
+      required: ['blocks'],
+    },
+  },
+  {
+    name: 'record_flow_list',
+    description: '列出本机已保存的演示录制流程（名称、步骤数、参数、口播证据）。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'record_flow_remove',
+    description: '按名称删除已保存的演示录制流程及其注册表条目。',
+    risky: true,
+    parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  },
+  {
+    name: 'interpretation_start',
+    description: '开启 AI 同传会话：持续听取现场/通话语音并实时转写翻译。会话异步进行；译文只在会话内展示，原文结束后归档。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        source_lang: { type: 'string', description: '源语言，如 zh-CN' },
+        target_lang: { type: 'string', description: '目标语言，如 en-US' },
+        speak_translation: { type: 'boolean', description: '是否播报译文' },
+      },
+    },
+  },
+  {
+    name: 'interpretation_entry',
+    description: '向进行中的同传会话追加一条原文转写（STT 结果），返回条目索引；译文由翻译通道完成后回写。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' }, source: { type: 'string' } }, required: ['id', 'source'] },
+  },
+  {
+    name: 'interpretation_translate',
+    description: '回写同传某条目的译文（仅会话内展示，不归档译文）。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' }, index: { type: 'integer' }, translation: { type: 'string' } }, required: ['id', 'index', 'translation'] },
+  },
+  {
+    name: 'interpretation_update',
+    description: '更新同传会话设置：目标语言、源语言、是否播报译文。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' }, target_lang: { type: 'string' }, source_lang: { type: 'string' }, speak_translation: { type: 'boolean' } }, required: ['id'] },
+  },
+  {
+    name: 'interpretation_stop',
+    description: '结束同传会话并归档原文条目（译文不归档）。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'interpretation_recording',
+    description: '查询同传会话状态与已有条目（进行中读内存，已结束读归档原文）。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'interpretation_list',
+    description: '列出当前进行中的同传会话。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'transfer_data',
@@ -1099,10 +1254,31 @@ async function executeTool(name, args, workspace) {
         return { result: `该文件在 ${new Date(e.ts).toLocaleString('zh-CN')} 之前不存在，已删除 ${p}` };
       }
       case 'open_app': {
-        return await screen.openApp(a.name || a.app || '');
+        const target = a.name || a.app || '';
+        const r = await screen.openApp(target);
+        if (r && !r.error) ctx.bindHandle(target, { app: target });
+        else ctx.markHandleStale(target, (r && r.error) || '');
+        return r;
+      }
+      case 'agent_context': {
+        if (a.action === 'invalidate-ax') { ctx.invalidateAx(a.key); return { result: '控件树缓存已失效' }; }
+        if (a.action === 'release-handle') { ctx.releaseHandle(a.key); return { result: '句柄已释放' }; }
+        return {
+          result: {
+            handles: ctx.listHandles(),
+            coordinate: '坐标归一到 0–1000（nx, ny），跨分辨率复用时用 fromNormalized 还原物理像素',
+            recovery: Object.fromEntries(Object.entries(ctx.RECOVERY).map(([k, v]) => [k, v])),
+          },
+        };
       }
       case 'system_control': {
         return await systemControl.runSystemControl(a);
+      }
+      case 'run_skill': {
+        let input;
+        if (a.skill) input = { skill: a.skill, params: a.params && typeof a.params === 'object' ? a.params : {} };
+        else input = { text: a.text || a.command || '' };
+        return skills.toToolResult(await skills.runSkill(input));
       }
       case 'delegate_agent': {
         const agent = String(a.agent || '').trim().toLowerCase();
@@ -1219,6 +1395,110 @@ async function executeTool(name, args, workspace) {
           return { result: `浏览器：${r.app || ''} · 当前第 ${r.active || '-'} 个标签页\n` + r.tabs.map((t) => `${t.index}. ${t.title || '(无标题)'} — ${t.url || ''}`).join('\n') };
         }
         return { result: `${r.app || '浏览器'}：${r.note || '已执行'}${r.activeTitle ? ' · 当前：' + r.activeTitle : ''}` };
+      }
+      case 'browser_act': {
+        const r = await screen.browserAct(a.action || 'read', {
+          text: a.text, label: a.label, role: a.role, tag: a.tag, index: a.index, value: a.value,
+        });
+        if (!r) return { result: '当前前台没有可读取的浏览器页面' };
+        if (r.error) return { error: r.error, fallback: r.fallback === true, data: r.data || null };
+        if (r.app || r.elements) {
+          const els = (r.elements || []).map((e) => `${e.index != null ? e.index + '.' : ''} [${e.role || e.tag}] ${e.text || e.aria || e.ph || e.href || ''}${e.value ? '（' + e.value + '）' : ''}`).join('\n');
+          return { result: `浏览器：${r.app || ''} · ${r.title || ''}\n${els || '页面上没有可识别的可交互元素'}` };
+        }
+        if (a.action === 'type' && a.enter === true) await screen.keyPress(process.platform === 'win32' ? 'enter' : 'Return');
+        return { result: r.result, data: r.data || null };
+      }
+      case 'browser_read': {
+        const r = await screen.browserRead(a.action || 'extract', {
+          selector: a.selector, fields: a.fields, limit: a.limit, keyword: a.keyword,
+          maxChars: a.maxChars, source: a.source,
+        });
+        if (r.error) return { error: r.error, fallback: r.fallback === true };
+        const d = r.data || {};
+        if (a.action === 'readall') {
+          const rows = (d.elements || []).map((e) => `${e.index}. ${e.fields.text || ''}${e.fields.href ? ' · ' + e.fields.href : ''}`).join('\n');
+          return { result: `${d.url || ''}\n${rows || '未匹配到卡片'}${d.truncated ? '\n（结果已截断）' : ''}`, data: d };
+        }
+        if (a.action === 'find') {
+          return { result: d.matched ? `命中「${a.keyword}」${d.count} 次：${d.snippet || ''}` : `页面上未找到「${a.keyword}」`, data: d };
+        }
+        return { result: d.markdown || d.text || (d.value != null ? JSON.stringify(d.value) : ''), data: d };
+      }
+      case 'record_flow_blocks': {
+        const events = Array.isArray(a.events) ? a.events : [];
+        const blocks = recordFlow.buildBlocks(events, { name: a.name, narration: a.narration, durationMs: a.duration_ms });
+        const check = recordFlow.validateRecording({ events, narration: a.narration });
+        return {
+          result: `流程「${blocks.name}」：${blocks.steps.length} 步${blocks.params.length ? '，' + blocks.params.length + ' 个参数' : ''}${blocks.narration.has ? '，含口播证据' : '，缺口播证据'}`,
+          data: { blocks, issues: check.issues, hasAudio: check.hasAudio, asrAttached: check.asrAttached },
+        };
+      }
+      case 'record_flow_save': {
+        const b = a.blocks && typeof a.blocks === 'object' ? a.blocks : null;
+        if (!b || !Array.isArray(b.steps) || !b.steps.length) return { error: '流程至少需要 1 个步骤' };
+        const check = recordFlow.validateRecording({ events: b.steps.map((s) => ({ type: s.action })), narration: b.narration && b.narration.text });
+        let def;
+        try {
+          def = recordFlow.blocksToSkillDef(b);
+        } catch (err) {
+          return { error: err && err.message ? err.message : '流程无法注册' };
+        }
+        skills.registerSkill(def);
+        recordFlow.saveFlow(b);
+        const md = a.export_markdown === false ? '' : recordFlow.flowToSkillMarkdown(b);
+        return {
+          result: `已保存流程「${b.name}」并注册为技能条目（${b.steps.length} 步，${b.params.length} 个参数）；坐标为参考快照，不固化复现。${check.issues.length ? ' 注意：' + check.issues.join('；') : ''}`,
+          data: { skill: def.name, name: b.name, steps: b.steps.length, params: b.params.length, markdown: md || undefined, issues: check.issues },
+        };
+      }
+      case 'record_flow_list': {
+        const flows = recordFlow.loadFlows();
+        if (!flows.length) return { result: '本机还没有保存的演示录制流程' };
+        return {
+          result: flows.map((f) => `${f.name}（${(f.steps || []).length} 步，${(f.params || []).length} 参数${f.narration && f.narration.has ? '，口播' : '，无口播'}）`).join('\n'),
+          data: { flows },
+        };
+      }
+      case 'record_flow_remove': {
+        const name = String(a.name || '').trim();
+        if (!name) return { error: '缺少流程名称' };
+        recordFlow.removeFlow(name);
+        return { result: `已删除流程「${name}」` };
+      }
+      case 'interpretation_start': {
+        const s = interpretation.startSession({ sourceLang: a.source_lang, targetLang: a.target_lang, speakTranslation: a.speak_translation });
+        return { result: `同传已开启：${s.sourceLang} → ${s.targetLang}${s.speakTranslation ? '，播报译文' : ''}（会话 ${s.id}）`, data: s };
+      }
+      case 'interpretation_entry': {
+        const r = interpretation.addEntry(a.id, a.source);
+        if (r.error) return { error: r.error };
+        return { result: `已记录第 ${r.index + 1} 条原文`, data: { index: r.index, entry: r.entry } };
+      }
+      case 'interpretation_translate': {
+        const r = interpretation.setTranslation(a.id, a.index, a.translation);
+        if (r.error) return { error: r.error };
+        return { result: '译文已回写', data: { index: r.index, entry: r.entry } };
+      }
+      case 'interpretation_update': {
+        const s = interpretation.updateSession(a.id, { targetLang: a.target_lang, sourceLang: a.source_lang, speakTranslation: a.speak_translation });
+        if (s.error) return { error: s.error };
+        return { result: `同传设置已更新：${s.sourceLang} → ${s.targetLang}${s.speakTranslation ? '，播报译文' : ''}`, data: s };
+      }
+      case 'interpretation_stop': {
+        const s = interpretation.stopSession(a.id);
+        if (s.error) return { error: s.error };
+        return { result: `同传已结束，归档 ${s.entryCount} 条原文（译文未归档）`, data: s };
+      }
+      case 'interpretation_recording': {
+        const s = interpretation.getRecording(a.id);
+        if (s.error) return { error: s.error };
+        return { result: `同传记录：${s.entryCount} 条${s.active ? '（进行中）' : '（已归档）'}`, data: s };
+      }
+      case 'interpretation_list': {
+        const list = interpretation.listSessions();
+        if (!list.length) return { result: '当前没有进行中的同传会话' };
+        return { result: list.map((s) => `${s.id}：${s.sourceLang} → ${s.targetLang}，${s.entryCount} 条`).join('\n'), data: { sessions: list } };
       }
       case 'transfer_data': {
         const source = String(a.source_app || '').trim();

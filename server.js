@@ -11,6 +11,7 @@ const { listTools, executeTool } = require('./src/tools');
 const runtimeLock = require('./src/runtime-lock');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
+const ctx = require('./src/agent-context');
 const speech = require('./src/speech');
 const bridgeSettings = require('./bridge/lib/settings');
 const bridgeClientConfig = require('./bridge/lib/config');
@@ -26,7 +27,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.15.0';
+const VERSION = require('./package.json').version;
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
@@ -777,7 +778,12 @@ const server = http.createServer(async (req, res) => {
       const jobs = [];
       if (body.withScreen) jobs.push(screen.screenSize().then((s) => { out.screen = s; }).catch(() => {}));
       if (body.withOcr && body.file) jobs.push(screen.ocrImageBoxes(String(body.file)).then((r) => { out.ocr = r; }).catch(() => {}));
-      if (body.withAx) jobs.push(screen.getAxTree(body.axNodes).then((r) => { out.ax = r; }).catch(() => {}));
+      if (body.withAx) jobs.push(
+        Promise.resolve(ctx.getCachedAx('front')).then((cached) => {
+          if (cached) { out.ax = cached; return; }
+          return screen.getAxTree(body.axNodes).then((r) => { out.ax = r; if (r && !r.error) ctx.cacheAx('front', r); }).catch(() => {});
+        })
+      );
       if (body.withBrowser) {
         jobs.push(
           screen
@@ -853,7 +859,8 @@ const server = http.createServer(async (req, res) => {
       const t0 = Date.now();
       const MUTATING_RUNTIME_TOOLS = new Set([
         'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll', 'open_app',
-        'close_app', 'window_tile', 'window_state', 'clipboard_write', 'browser_tabs', 'transfer_data',
+        'close_app', 'window_tile', 'window_state', 'clipboard_write', 'browser_tabs', 'browser_act', 'record_flow_save', 'record_flow_remove', 'transfer_data',
+        'system_control', 'run_skill',
       ]);
       const runTool = () => executeTool(body.name, body.args, workspace);
       let out;

@@ -114,14 +114,14 @@ ok(/ttsStreamStart/.test(sky) && /feedStreamSayTts/.test(sky) && /endStreamSayTt
 ok(/tabs-mac\.swift/.test(screenJs) && /Firefox 标签页辅助工具/.test(screenJs) && fs.existsSync(path.join(ROOT, 'src/tabs-mac.swift')) && /AXTabGroup/.test(read('src/tabs-mac.swift')), 'macOS Firefox 通过 AX 辅助工具完整枚举/切换/关闭标签页');
 ok(/UIAutomationClient/.test(screenJs) && /SelectionItemPattern/.test(screenJs) && /windows = @\(\$all\)/.test(screenJs) && /SendKeys\]::SendWait\('\^w'\)/.test(screenJs), 'Windows 通过 UIAutomation 完整枚举/切换/关闭多浏览器标签页');
 ok(/workflow-miner\.js/.test(html) && /sdWorkflowSuggestions/.test(html) && /AstraWorkflowMiner/.test(sky) && /recordWorkflowMinerRun/.test(sky) && /saveWorkflowSuggestion/.test(sky), '独立长期流程挖掘模型已接入 Skydive UI 与任务结束链路');
-ok(/\/workflow-miner\.js/.test(read('public/sw.js')) && /astra-shell-v3[2-9]/.test(read('public/sw.js')), 'Service Worker 预缓存并升级到 v33+');
+ok(/\/workflow-miner\.js/.test(read('public/sw.js')) && /astra-shell-v(?:3[2-9]|[4-9]\d)/.test(read('public/sw.js')), 'Service Worker 预缓存并升级到 v33+');
 ok(/workflow-miner\.test\.js/.test(read('package.json')), 'npm test 已纳入流程挖掘单测');
 ok(/workflow-miner/.test(server), '服务端 features 声明 workflow-miner');
 
 
 // v0.14.2：能力问答与打开网站本地直答，避免反复空转
 ok(/ASTRA_CAPABILITY_REPLY/.test(app) && /tryLocalDirect/.test(app) && /resolveOpenSiteUrl/.test(app) && /ASTRA_SITE_ALIASES/.test(app) && /'百度': 'https:\/\/www\.baidu\.com'/.test(app), '主对话：能力问答本地直答、打开常见网站/域名直接调用 open_url');
-ok(/能力问答：直接本地回答/.test(sky) && /打开网站：识别常见站点与域名/.test(sky) && /siteAliases/.test(sky) && /callTool\('open_url', \{ url \}\)/.test(sky), 'Skydive 快速通道：能力问答与打开网站直出，不再走模型空转');
+ok(/能力问答：直接本地回答/.test(sky) && /callTool\('run_skill', \{ text: g \}\)/.test(sky) && /'百度': 'https:\/\/www\.baidu\.com'/.test(read('src/skills/web.js')) && /function openInBrowser/.test(read('src/skills/web.js')), 'Skydive 快速通道：能力问答本地直答，打开网站/搜索走确定性技能注册表');
 ok(/不要反复尝试 open_app/.test(sky), 'Skydive 快速通道打开应用失败时写入禁止重试提示');
 
 
@@ -136,6 +136,23 @@ ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /pro
 
 // v0.14.4：Skydive 模式顶部 Switch 开关
 ok(/id="skydiveModeChk"/.test(html) && /Skydive<\/span>/.test(html) && /syncModeSwitch/.test(sky) && /skydiveModeChk/.test(sky) && /if \(modeChk\.checked\) openModal\(\)/.test(sky), 'Skydive 模式顶部 Switch 开关与面板打开/关闭状态同步');
+
+
+// v0.17.1：浏览器定位器与页面内原生操作通道（不依赖截图坐标）
+ok(/name: 'browser_act'/.test(tools) && /enum: \['click', 'type', 'select', 'read'\]/.test(tools) && /case 'browser_act'/.test(tools), 'browser_act 工具已注册并接入执行分支（click/type/select/read）');
+ok(/function browserAct\(/.test(screenJs) && /function browserActScript\(/.test(screenJs) && /function detectFrontBrowser\(/.test(screenJs) && /function runInBrowserTab\(/.test(screenJs), 'screen.js 提供页面内定位器、前台浏览器识别与标签页 JS 执行通道');
+ok(/aria:\(el\.getAttribute\('aria-label'\)/.test(screenJs) && /ph:\(el\.getAttribute\('placeholder'\)/.test(screenJs) && /href:/ .test(screenJs) && /value:/ .test(screenJs) && /id:\(el\.id/.test(screenJs), 'DOM 快照补齐 aria-label / placeholder / href / value / id 定位依据');
+ok(/browser_act/.test(read('src/tool-policy.js')) && /未命中时返回错误，再用坐标点击兜底/.test(tools), '高风险文案判定纳入 browser_act，未命中如实回退坐标兜底');
+
+// Safari「允许 Apple 事件中的 JavaScript」通道探测与手动授权引导（可选）
+ok(/function checkBrowserChannel\(/.test(read('src/screen.js')) && /SAFARI_JS_GUIDE/.test(read('src/screen.js')), 'screen.js 提供浏览器通道只读探测与 Safari 手动开启指引');
+ok(/browserChannel/.test(read('src/diagnostics.js')), '深度诊断纳入浏览器通道检查项');
+const ob = read('public/onboard.js');
+ok(/obBrowserGuide/.test(ob) && /refreshBrowserChannel/.test(ob) && /浏览器网页通道（可选）/.test(ob), '首次向导权限步展示可选浏览器通道与分步指引');
+const guideText = read('src/screen.js');
+ok(/高级/.test(guideText) && /开发者/.test(guideText) && /允许 Apple 事件中的 JavaScript/.test(guideText), '指引覆盖高级→开发者→允许确认三步路径');
+ok(/CHROME_JS_GUIDE/.test(guideText) && /browserGuideFor/.test(guideText) && /自动化/.test(guideText), 'Chrome 系指引与 Safari 分流（自动化授权检查）');
+ok(/浏览器网页通道/.test(ob) && /UIA \/ 坐标与 OCR 兜底/.test(ob), 'Windows 权限步浏览器通道说明按系统出（无需额外授权）');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

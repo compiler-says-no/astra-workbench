@@ -14,6 +14,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const br = require('./browser-read');
 
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
@@ -1011,23 +1012,21 @@ function browserDomScript() {
     "for(var i=0;i<nodes.length&&arr.length<45;i++){",
     "var el=nodes[i];var r=el.getBoundingClientRect();",
     "if(r.width<6||r.height<6||r.bottom<0||r.right<0||r.top>window.innerHeight||r.left>window.innerWidth)continue;",
+    "var tag=(el.tagName||'').toLowerCase();",
     "var label=(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.value||el.getAttribute('title')||'').toString().replace(/\\s+/g,' ').trim().slice(0,60);",
-    "var role=(el.tagName||'').toLowerCase();if(el.getAttribute('role'))role=el.getAttribute('role');",
-    "arr.push({role:role,text:label,x:Math.round(r.left+window.scrollX+r.width/2),y:Math.round(r.top+window.scrollY+r.height/2),w:Math.round(r.width),h:Math.round(r.height)});",
+    "var role=tag;if(el.getAttribute('role'))role=el.getAttribute('role');",
+    "arr.push({index:arr.length,tag:tag,role:role,text:label,aria:(el.getAttribute('aria-label')||'').trim(),ph:(el.getAttribute('placeholder')||'').trim(),href:(el.getAttribute('href')||''),value:(el.value||el.textContent||'').toString().trim().slice(0,60),id:(el.id||''),x:Math.round(r.left+window.scrollX+r.width/2),y:Math.round(r.top+window.scrollY+r.height/2),w:Math.round(r.width),h:Math.round(r.height)});",
     "}",
     "JSON.stringify({url:location.href,title:document.title,text:(document.body?document.body.innerText:'').slice(0,2800),elements:arr});",
   ].join('');
 }
 
-function getBrowserDom() {
-  if (!IS_MAC) return Promise.resolve(null);
+// 识别前台浏览器类型；返回 { front, kind, appName }，kind ∈ safari/chrome/edge/brave/firefox/''
+function detectFrontBrowser() {
   return new Promise((resolve) => {
-    const js = browserDomScript();
-    const q = asAppleScriptString(js);
-    const run = (script, timeout = 7000) =>
+    const run = (script, timeout = 2500) =>
       new Promise((res) => {
         let out = '';
-        let err = '';
         let child;
         try {
           child = spawn('osascript', ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1037,64 +1036,212 @@ function getBrowserDom() {
         }
         const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, timeout);
         child.stdout.on('data', (d) => (out += d.toString('utf8')));
-        child.stderr.on('data', (d) => (err += d.toString('utf8')));
-        child.on('error', (e) => { clearTimeout(t); res({ code: -1, stdout: '', stderr: e.message }); });
-        child.on('close', (code) => { clearTimeout(t); res({ code, stdout: out, stderr: err }); });
+        child.on('error', () => { clearTimeout(t); res({ code: -1, stdout: '' }); });
+        child.on('close', (code) => { clearTimeout(t); res({ code, stdout: out }); });
       });
-
     (async () => {
       let front = '';
       try {
-        const f = await run(
-          'tell application "System Events" to get name of first application process whose frontmost is true',
-          2500
-        );
+        const f = await run('tell application "System Events" to get name of first application process whose frontmost is true');
         front = (f.stdout || '').trim();
       } catch (_) {
         front = '';
       }
       let kind = '';
       if (/Safari/i.test(front)) kind = 'safari';
-      else if (/Chrome|Chromium/i.test(front)) kind = 'chrome';
       else if (/Edge/i.test(front)) kind = 'edge';
       else if (/Brave/i.test(front)) kind = 'brave';
+      else if (/Chrome|Chromium/i.test(front)) kind = 'chrome';
       else if (/Arc/i.test(front)) kind = 'chrome';
       else if (/Firefox/i.test(front)) kind = 'firefox';
-      if (!kind) return resolve(null);
+      const appName =
+        kind === 'safari' ? 'Safari' :
+        kind === 'edge' ? 'Microsoft Edge' :
+        kind === 'brave' ? 'Brave Browser' :
+        kind === 'chrome' ? 'Google Chrome' : '';
+      resolve({ front, kind, appName });
+    })();
+  });
+}
 
-      let r;
-      if (kind === 'safari') {
-        r = await run(
-          `tell application "Safari"\nif (count of windows) is 0 then return "__NONE__"\nset t to current tab of front window\nset u to URL of t\nset tt to name of t\ntry\nset domResult to do JavaScript ${q} in t\non error errm\nreturn "ERROR:" & errm\nend try\nreturn u & linefeed & tt & linefeed & domResult\nend tell`
-        );
-      } else if (kind === 'firefox') {
-        return resolve(null);
-      } else {
-        const appName = kind === 'edge' ? 'Microsoft Edge' : kind === 'brave' ? 'Brave Browser' : 'Google Chrome';
-        r = await run(
-          `tell application ${asAppleScriptString(appName)}\nif (count of windows) is 0 then return "__NONE__"\nset t to active tab of front window\nset u to URL of t\nset tt to title of t\ntry\nset domResult to execute t javascript ${q}\non error errm\nreturn "ERROR:" & errm\nend try\nreturn u & linefeed & tt & linefeed & domResult\nend tell`
-        );
-      }
+// 在前台浏览器当前标签页执行一段 JS，返回 stdout（可能含 ERROR: 前缀）
+function runInBrowserTab(kind, appName, js, timeout = 9000) {
+  const q = asAppleScriptString(js);
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let child;
+    const script =
+      kind === 'safari'
+        ? `tell application "Safari"\nif (count of windows) is 0 then return "__NONE__"\nset t to current tab of front window\ntry\nset domResult to do JavaScript ${q} in t\non error errm\nreturn "ERROR:" & errm\nend try\nreturn domResult\nend tell`
+        : `tell application ${asAppleScriptString(appName)}\nif (count of windows) is 0 then return "__NONE__"\nset t to active tab of front window\ntry\nset domResult to execute t javascript ${q}\non error errm\nreturn "ERROR:" & errm\nend try\nreturn domResult\nend tell`;
+    try {
+      child = spawn('osascript', ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      resolve({ code: -1, stdout: '', stderr: e.message });
+      return;
+    }
+    const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, timeout);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.on('error', (e) => { clearTimeout(t); resolve({ code: -1, stdout: '', stderr: e.message }); });
+    child.on('close', (code) => { clearTimeout(t); resolve({ code, stdout: out, stderr: err }); });
+  });
+}
+
+// 页面内定位 + 原生操作脚本：click / type / select；返回 JSON（matched 标志）
+function browserActScript(action, target) {
+  const T = JSON.stringify(target || {});
+  const act = String(action || '').toLowerCase();
+  return [
+    '(function(){',
+    'var T=' + T + ';',
+    "var sel='a,button,input,textarea,select,[role=button],[role=link],[role=checkbox],[role=tab],[contenteditable=true]';",
+    "var nodes=Array.prototype.slice.call(document.querySelectorAll(sel));",
+    "function norm(s){return String(s==null?'':s).trim().toLowerCase();}",
+    "function info(el){var tag=(el.tagName||'').toLowerCase();var optText=tag==='select'?Array.prototype.slice.call(el.options||[]).map(function(o){return o.text||o.value||'';}).join('/'):'';return {tag:tag,role:el.getAttribute('role')||tag,text:norm(el.innerText||el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.value||el.getAttribute('title')||optText||''),aria:norm(el.getAttribute('aria-label')||''),ph:norm(el.getAttribute('placeholder')||''),href:el.getAttribute('href')||'',value:norm(el.value||el.textContent||''),id:el.id||''};}",
+    "function score(el){var n=info(el),s=0;var idx=nodes.indexOf(el);",
+    "if(T.index!=null&&idx===Number(T.index))s+=100;",
+    "if(T.role&&n.role===norm(T.role))s+=30;",
+    "if(T.tag&&n.tag===norm(T.tag))s+=20;",
+    "var q=norm(T.text);if(q){if(n.text===q)s+=50;else if(n.text.indexOf(q)>=0)s+=25;if(n.aria===q)s+=40;if(n.ph===q)s+=20;}",
+    "var qa=norm(T.label);if(qa){if(n.aria===qa)s+=40;else if(n.text===qa)s+=30;else if(n.text.indexOf(qa)>=0)s+=15;}",
+    "return s;}",
+    "var best=null,bestS=0;nodes.forEach(function(el){var s=score(el);if(s>bestS){bestS=s;best=el;}});",
+    "if(!best||bestS<=0)return JSON.stringify({matched:false,reason:'no-candidate',url:location.href,title:document.title});",
+    "var n=info(best);",
+    act === 'click'
+      ? "var c=best.closest('a,button,[role=button],[role=tab]')||best;c.click();return JSON.stringify({matched:true,action:'click',tag:n.tag,role:n.role,text:n.text,url:location.href,title:document.title});"
+      : act === 'type'
+        ? "var val=T.value==null?'':String(T.value);best.focus();if(n.tag==='input'||n.tag==='textarea'){var proto=n.tag==='textarea'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;var setter=Object.getOwnPropertyDescriptor(proto,'value');if(setter&&setter.set){setter.set.call(best,val);}else{best.value=val;}best.dispatchEvent(new Event('input',{bubbles:true}));best.dispatchEvent(new Event('change',{bubbles:true}));}else if(best.isContentEditable){best.textContent=val;}return JSON.stringify({matched:true,action:'type',tag:n.tag,text:n.text,value:val,url:location.href});"
+        : "if(n.tag!=='select')return JSON.stringify({matched:false,reason:'not-select',tag:n.tag});var ov=norm(T.value),ol=norm(T.label||T.text),opt=null;Array.prototype.slice.call(best.options).forEach(function(o){var tv=norm(o.value),tl=norm(o.text);if((ov&&tv===ov)||(ol&&tl===ol))opt=o;});if(!opt)return JSON.stringify({matched:false,reason:'option-not-found',options:Array.prototype.slice.call(best.options).map(function(o){return o.text;})});best.value=opt.value;best.dispatchEvent(new Event('change',{bubbles:true}));return JSON.stringify({matched:true,action:'select',option:opt.text,url:location.href});",
+    '})();',
+  ].join('');
+}
+
+// 前台浏览器页面内原生操作：click / type / select / read；未命中或不支持时返回 fallback 提示，交由坐标点击兜底
+async function browserAct(action, target) {
+  const act = String(action || '').toLowerCase();
+  if (!['click', 'type', 'select', 'read'].includes(act)) return { error: 'action 必须是 click / type / select / read' };
+  if (act === 'read') return getBrowserDom();
+  if (!IS_MAC) return { error: 'Windows 暂不支持页面内原生定位操作，请用坐标点击兜底', fallback: true };
+  const det = await detectFrontBrowser();
+  if (!det.kind) return { error: '当前前台不是受支持的浏览器（Safari / Chrome / Edge / Brave / Arc）', fallback: true };
+  if (det.kind === 'firefox') return { error: 'Firefox 未开放页面内 JS 执行通道，请用坐标操作', fallback: true };
+  const js = browserActScript(act, target || {});
+  const r = await runInBrowserTab(det.kind, det.appName, js);
+  const out = String(r.stdout || '').trim();
+  if (!out || out === '__NONE__') return { error: '前台浏览器没有可操作的标签页', fallback: true };
+  if (out.startsWith('ERROR:')) return { error: out.slice(6).trim().slice(0, 180), fallback: true };
+  let j;
+  try {
+    j = JSON.parse(out);
+  } catch (_) {
+    return { error: '浏览器返回不可解析：' + out.slice(0, 160), fallback: true };
+  }
+  if (!j.matched) return { error: j.reason || '页面上未找到匹配元素', fallback: true, data: j };
+  return { ok: true, result: `已${act === 'click' ? '点击' : act === 'type' ? '填写' : '选择'}：${j.text || j.tag || ''}`, data: j };
+}
+
+// Safari「允许 Apple 事件中的 JavaScript」手动开启指引（实测：命令行直写偏好不生效，必须界面勾选）
+const SAFARI_JS_GUIDE =
+  '网页通道为可选项：只有需要 Astra 直接读取/操作浏览器页面时才需要，纯桌面操作与截图 OCR 不依赖它。' +
+  'Safari 开启路径（中文界面）：① Safari 设置 → 高级 → 勾选「显示网页开发者功能」，菜单栏才会出现「开发」；' +
+  '② Safari 设置 → 开发者 → 勾选「允许 Apple 事件中的 JavaScript」；③ 在弹出的安全确认框点「允许」，不点确认框等于没生效。' +
+  '注意：命令行直写偏好（IncludeDevelopMenu / AllowJavaScriptAppleEvents）重启后会被忽略，必须在界面勾选。';
+
+// Chrome / Edge / Brave / Arc（macOS）指引：无需 Safari 开发菜单，被拦时检查自动化授权
+const CHROME_JS_GUIDE =
+  '网页通道为可选项：只有需要 Astra 直接读取/操作浏览器页面时才需要，纯桌面操作与截图 OCR 不依赖它。' +
+  'Chrome / Edge / Brave / Arc 通过 AppleScript `execute javascript` 注入；若被拦截，到「系统设置 → 隐私与安全性 → 自动化」，' +
+  '允许 Astra（或运行它的终端 / Electron）控制该浏览器；必要时重启浏览器与 Astra 后再试。';
+
+function browserGuideFor(kind) {
+  return kind === 'safari' ? SAFARI_JS_GUIDE : CHROME_JS_GUIDE;
+}
+
+// 探测前台浏览器是否具备页面内 JS 通道（只读探测，不点击/不改动页面）
+async function checkBrowserChannel() {
+  if (!IS_MAC) return { ok: true, skipped: true, reason: 'Windows 浏览器走 UIA / 截图 OCR 兜底，无需额外授权' };
+  const det = await detectFrontBrowser();
+  if (!det.kind) return { ok: true, skipped: true, reason: '前台未打开受支持的浏览器，跳过通道探测' };
+  if (det.kind === 'firefox') {
+    return { ok: false, browser: det.front, channel: 'none', reason: 'Firefox 未开放页面内 JS 通道，请用截图 OCR 兜底', guide: CHROME_JS_GUIDE };
+  }
+  const js = '(function(){return JSON.stringify({title:document.title||"",url:location.href||""});})();';
+  const r = await runInBrowserTab(det.kind, det.appName, js, 4000);
+  const out = String(r.stdout || '').trim();
+  if (!out || out === '__NONE__') return { ok: true, skipped: true, browser: det.front, reason: '浏览器没有打开标签页' };
+  if (out.startsWith('ERROR:')) {
+    return { ok: false, browser: det.front, channel: 'blocked', reason: out.slice(6).trim().slice(0, 160), guide: browserGuideFor(det.kind) };
+  }
+  try {
+    const j = JSON.parse(out);
+    return { ok: true, browser: det.front, channel: 'apple-event-js', kind: det.kind, title: j.title, url: j.url };
+  } catch (_) {
+    return { ok: false, browser: det.front, channel: 'unparsed', reason: out.slice(0, 120), guide: browserGuideFor(det.kind) };
+  }
+}
+
+// 浏览器读取层：extract 正文/Markdown、readAll 卡片字段、find 关键词、text 区域纯文本、evaluate 只读兜底
+async function browserRead(action, opts = {}) {
+  const act = String(action || 'extract').toLowerCase();
+  if (!['extract', 'readall', 'find', 'text', 'evaluate'].includes(act)) return { error: 'action 必须是 extract / readall / find / text / evaluate' };
+  if (!IS_MAC) return { error: 'Windows 暂不支持页面内读取通道，请用截图 OCR 兜底', fallback: true };
+  const det = await detectFrontBrowser();
+  if (!det.kind) return { error: '当前前台不是受支持的浏览器（Safari / Chrome / Edge / Brave / Arc）', fallback: true };
+  if (det.kind === 'firefox') return { error: 'Firefox 未开放页面内 JS 通道，请用截图 OCR 兜底', fallback: true };
+
+  let js;
+  if (act === 'extract') js = br.extractScript(opts);
+  else if (act === 'readall') js = br.readAllScript(opts.selector, opts.fields, opts.limit);
+  else if (act === 'find') js = br.findScript(opts.keyword);
+  else if (act === 'text') js = br.textScript(opts.selector, opts.maxChars);
+  else {
+    const g = br.guardEvaluate(opts.source);
+    if (!g.ok) return { error: g.reason };
+    js = br.evaluateScript(opts.source);
+  }
+  const r = await runInBrowserTab(det.kind, det.appName, js, 8000);
+  const p = br.parseBrowserJson(r.stdout);
+  if (p.error) return p;
+  return { ok: true, data: p.json };
+}
+
+function getBrowserDom() {
+  if (!IS_MAC) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    (async () => {
+      const det = await detectFrontBrowser();
+      const front = det.front;
+      if (!det.kind || det.kind === 'firefox') return resolve(null);
+      const js = browserDomScript();
+      const r = await runInBrowserTab(det.kind, det.appName, js, 7000);
       const out = String(r.stdout || '').trim();
       if (!out || out === '__NONE__') return resolve(null);
       if (out.startsWith('ERROR:')) return resolve({ app: front, error: out.slice(6).trim().slice(0, 160) });
-      const lines = out.split(/\r?\n/);
-      const domJson = lines.pop() || '';
       let dom = null;
       try {
-        dom = JSON.parse(domJson);
+        dom = JSON.parse(out);
       } catch (_) {
         return resolve({ app: front, error: '浏览器没有返回可解析的 DOM（可能需在浏览器设置中允许 Apple 事件执行 JavaScript）' });
       }
       if (!dom || !Array.isArray(dom.elements)) return resolve(null);
       return resolve({
         app: front,
-        url: String(dom.url || lines[0] || '').slice(0, 300),
-        title: String(dom.title || lines[1] || '').slice(0, 200),
+        url: String(dom.url || '').slice(0, 300),
+        title: String(dom.title || '').slice(0, 200),
         text: String(dom.text || '').replace(/\s+\n/g, '\n').slice(0, 2800),
         elements: dom.elements.slice(0, 45).map((e) => ({
+          index: Math.round(Number(e.index) || 0),
+          tag: String(e.tag || '').slice(0, 12),
           role: String(e.role || '').slice(0, 20),
           text: String(e.text || '').slice(0, 80),
+          aria: String(e.aria || '').slice(0, 60),
+          ph: String(e.ph || '').slice(0, 60),
+          href: String(e.href || '').slice(0, 200),
+          value: String(e.value || '').slice(0, 60),
+          id: String(e.id || '').slice(0, 60),
           x: Math.round(Number(e.x) || 0),
           y: Math.round(Number(e.y) || 0),
           w: Math.round(Number(e.w) || 0),
@@ -1490,5 +1637,5 @@ Write-Output 'ok'`;
 module.exports = {
   screenshot, click, drag, typeText, keyPress, scroll, mouseMove, mousePosition,
   readClipboard, writeClipboard, ocrImage, ocrImageData, ocrImageBoxes, ocrImageBoxesData,
-  getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
+  getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserAct, browserRead, checkBrowserChannel, SAFARI_JS_GUIDE, CHROME_JS_GUIDE, browserGuideFor, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
 };

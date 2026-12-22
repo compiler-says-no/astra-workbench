@@ -296,6 +296,54 @@ astra-workbench/
 
 ## 十二、测试
 
+### v0.18.0：四技能搬迁（录制闭环 · AI 同传 · 操作电脑规范层 · 浏览器读取层）
+
+对照四个参考技能插件落地，分两条通道：本机后端纯函数模块 + 前端面板接线，全部配离线单测。
+
+**① 录制 → 技能导出闭环**（`src/record-flow.js`）
+- 演示录制事件流 → 规范化步骤 + 可变参数 + 固定规则（`summarizeSteps`）→ 内容块（意图 / 步骤 / 参数 / 固定规则 / 预期结果 / 口播证据，缺口播时如实标注不臆造）→ 一致性校验（空事件 / 无效音频 / 有录音无转写降级提示）→ 注册表条目 + `SKILL.md` 导出，持久化到 `data/recorded-flows.json`。
+- 工具：`record_flow_blocks / save / list / remove`；`speech.js` 抽出 `transcribeWavFile`（可带片段时间戳）供文件转写。
+
+**② AI 同传会话**（`src/interpretation.js`）
+- 会话状态机（内存 + 结束归档）：原文持久化到 `data/interpretations/<id>.json`，译文只在本次会话展示、不归档；翻译复用现有 LLM 通道回写，模块不绑定 provider。
+- 工具：`interpretation_start / entry / translate / update / stop / recording / list`；前端双栏面板（原文 / 译文并排、目标语言、播报开关、语音说一句即入同传条目）。
+
+**③ 操作电脑规范层**（`src/agent-context.js`）
+- 句柄复用绑定（TTL 过期 / 失焦标记 / 释放）、AX 树短 TTL 缓存 + 签名失效、0–1000 坐标归一互转与越界 clamp、错误分类与恢复策略表（过期树刷新重试 / 失焦重聚焦 / 歧义列候选 / 句柄重绑 / 权限不重试 / 未命中回退坐标）。
+- 工具：`agent_context`（inspect / 失效缓存 / 释放句柄）；`open_app` 成功后绑定句柄。
+
+**④ 浏览器读取层**（`src/browser-read.js` + `screen.browserRead`）
+- `extract` 正文/Markdown（标题 / 段落 / 列表 / 表格 + 截断标记）、`readall` 卡片字段（text/href/limit）、`find` 关键词命中与上下文、`text` 区域纯文本截断、`evaluate` 只读兜底（静态黑名单拦截 fetch / 导航 / cookie / 写操作 / 存储）。
+- 工具：`browser_read`（只读，风险级 read）；诊断 `browserChannel` 只读探测前台浏览器通道，向导权限步按 Safari / Chrome 系分别给指引。
+
+**尚未落实（受通道 / 架构限制，未假实现）**
+- *操作电脑*：模态弹窗主动跟随（目前仅记录 `followModal` 标记）；多桌面 / 跨显示器句柄迁移；按恢复表自动重试 / 列候选的执行闭环（目前只产出策略与分类）。
+- *操作浏览器*：文件上传（file input 填路径）、直链下载落盘；Windows DOM 通道（UIA 文本回退）；iframe 内定位 / 读取；标签句柄池跨标签复用与关闭释放；网络请求 / 控制台日志读取。Firefox 无页面内 JS 通道。
+- *AI 同传*：后台常驻麦克风串流（现为点按一段，无持续监听循环）；并行长录音（30 分钟旁白）；结束后纪要导出；历史会话前端回览列表。
+- *录制闭环*：并行长录音口播旁白（现有录音器固定 N 秒）；录制中实时 ASR 字幕（停录后才转写）；导出技能的前端一键回测入口。
+
+### v0.17.1：浏览器定位器与页面内原生操作通道
+
+- 新增工具 `browser_act`：在前台浏览器当前页面按定位器执行 `click` / `type` / `select` / `read`，优先按可见文字、aria-label、占位符、角色、标签与快照序号匹配，命中后走页面原生点击 / 填表 / 下拉选择，不再依赖截图坐标；未命中或浏览器不支持时如实返回 fallback，再交坐标点击兜底。
+- DOM 快照补齐 `tag / aria-label / placeholder / href / value / id` 等定位依据；定位评分支持精确、包含、选项文字匹配；下拉框可按选项文字选择。
+- 通道现状：macOS 经 Safari `do JavaScript` 与 Chrome 系 `execute javascript` 注入页面脚本；Firefox 未开放 JS 通道、Windows 暂未接入页面内原生定位，均如实回退坐标操作。Safari 需在「开发 → 允许 Apple 事件中的 JavaScript」开启后才能走通页面内通道。
+- 页面内定位脚本已用伪 DOM 离线验证：点击登录、按占位符填表、按选项文字选下拉、未命中如实回退；真机 Safari 已实测通道可用（需先在「开发 → 允许 Apple 事件中的 JavaScript」勾选并确认弹窗）。
+- 浏览器网页通道标注为**可选项**：深度诊断与首次设置向导的权限步会只读探测前台浏览器是否具备页面内 JS 通道；未开启时给出 Safari 分步指引（设置 → 高级 → 显示网页开发者功能 → 设置 → 开发者 → 允许 Apple 事件中的 JavaScript → 弹窗点「允许」）。纯桌面操作与截图 OCR 不依赖该通道，未开启不阻塞。
+
+### v0.17.0：第二批确定性技能（剪贴板 / 窗口 / 标签 / 信息 / 目录 / 提醒）
+
+- 新增 13 个技能：`clipboard.read`（读剪贴板）、`clipboard.write`（写剪贴板并回读比对）、`window.manage`（最小化/最大化/还原/关闭窗口）、`window.tile`（左右上下半屏/居中）、`browser.tabs`（列出/新建/上下切换/关闭标签）、`screenshot.capture`（截屏快照）、`nav.quickkeys`（复制/粘贴/剪切/撤销/重做/全选/保存/回车/Esc 等固定快捷键）、`input.type`（纯文字输入）、`scroll.pane`（纯滚动）、`app.switch`（切到已运行应用并复核前台）、`system.info`（时间/电量/Wi-Fi/前台应用/曲目）、`file.folder`（打开桌面/下载/文档/图片等目录）、`reminder.create`（macOS 提醒事项新建并回查）。
+- 原 Skydive 硬编码的快捷键、纯输入、纯滚动正则迁入注册表，前端只保留 `run_skill` 一个入口；未命中仍回退模型循环。
+- macOS 真机冒烟：时间/电量/剪贴板/曲目读取、应用打开→切换→退出、剪贴板写入回读比对、下载目录打开、提醒事项新建回查、窗口最小化/还原/左半屏、截屏均通过；未连接 Wi-Fi 时如实回退。Windows 前台切换/目录打开走 PowerShell 通道，未在 Windows 实机读回复核。
+
+### v0.16.0：确定性技能注册表（Skydive 不依赖大模型 Computer Use）
+
+- 新增 `src/skills/` 技能注册表：规则解析 → 平台确定性执行 → 读回状态复核；命中直接执行并返回结果，未命中或技能显式 `fallback` 才交给旧快速通道与大模型。
+- 技能契约：`match(text)` 解析参数、`run(params)` 返回 `{ok, summary, verified, fallback}`；注册表按 `priority` 排序、按平台过滤，支持按文本或技能名调用。
+- 第一批 9 个技能：`web.open`（打开网站）、`web.search`（网页搜索）、`system.toggle`（蓝牙/Wi-Fi）、`system.appearance`（深色/浅色模式）、`system.volume`（音量/静音）、`media.control`（播放/暂停/切歌）、`system.power`（锁屏/睡眠）、`app.open`（打开应用）、`app.quit`（退出应用并复核进程）。
+- 新增工具 `run_skill`，Skydive 快速通道改为先调用它；复合指令（「打开X然后输入Y」）、非指令句不会误触发。
+- macOS 已真实桌面验证：音量 63%→65%→63%、静音→取消静音、浅色→深色→浅色、打开计算器→退出计算器（进程复核），全部读回复核通过；Windows 外观走注册表+广播复核，音量/媒体走媒体键（不支持读回，结果如实标注未复核）。
+
 ### v0.15.2：系统设置开关确定性控制
 
 - 蓝牙 / Wi-Fi 不再依赖小模型“看图找开关”：直达对应设置面板，通过辅助功能读取开关状态，按目标切换并再次复核。
@@ -322,7 +370,7 @@ cd astra-workbench
 npm test
 ```
 
-用本地 Mock 服务模拟 OpenAI 兼容 / Anthropic / Gemini 三种协议的**流式与非流式**响应，并执行真实文件、截图、项目扫描和诊断检查。当前主测试链共 209 项：62 项服务与协议测试、8 项全双工、6 项 Copilot、79 项功能集成、12 项性能、8 项流程挖掘、34 项 15 类优化专项；Bridge 另有 75 项测试。
+用本地 Mock 服务模拟 OpenAI 兼容 / Anthropic / Gemini 三种协议的**流式与非流式**响应，并执行真实文件、截图、项目扫描和诊断检查。当前主测试链共 361 项：62 项服务与协议测试、8 项全双工、6 项 Copilot、89 项功能集成、12 项性能、8 项流程挖掘、34 项 15 类优化专项、60 项技能注册表、23 项录制闭环、16 项同传会话、23 项操作电脑规范层、20 项浏览器读取层测试；Bridge 36 项通过。
 
 > OCR、Light 路由、成本估算、PWA、浏览器端一键运行等已在 macOS 上手动验证；Windows 的 OCR PowerShell 脚本与快捷方式脚本按同一接口实现，但未在 Windows 实机测试，如遇问题请把报错发我。
 
@@ -504,4 +552,4 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 - 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
 - 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
 
-版本：Astra 工作台 **v0.14.4**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
+版本：Astra 工作台 **v0.18.0**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。

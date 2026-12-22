@@ -86,7 +86,7 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   ];
   const matchedSwitch = systemControl.findSwitch(settingsTree, 'bluetooth');
   ok(matchedSwitch && matchedSwitch.role === 'CheckBox' && matchedSwitch.value === '1', '系统设置：右侧真实开关优先于侧边栏导航按钮配对');
-  ok(/system_control', \{ target: sysTarget, action: sysAction/.test(sky) && /直达设置面板 \+ 辅助功能复核/.test(sky), 'Skydive 快速通道直达系统设置开关，不依赖模型视觉找控件');
+  ok(/callTool\('run_skill', \{ text: g \}\)/.test(sky) && /sk\.matched && !sk\.fallback/.test(sky), 'Skydive 快速通道先走确定性技能注册表，未命中再回退旧快速通道与大模型');
   const diag = await diagnostics.diagnostics(true);
   const needsRealScreenshot = process.platform === 'darwin' || process.platform === 'win32';
   ok(diag.ok && diag.resources.rssMb > 0 && diag.checks && diag.checks.screenshot && (!needsRealScreenshot || (diag.checks.screenshot.ok && diag.checks.screenshot.bytes > 0)) && (needsRealScreenshot || diag.checks.screenshot.skipped === true) && diag.checks.screenSize, 'P2-⑫ 桌面诊断确认真实截图非空，Linux CI 明确跳过桌面截图');

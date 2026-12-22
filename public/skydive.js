@@ -102,6 +102,7 @@ function setBtnIco(btn, name, label) {
     screenH: 0,
     shareSources: { displays: [], windows: [] },
     shareTarget: { kind: 'auto', key: 'auto', name: '自动（当前活动窗口 / 主屏）', bounds: null },
+    itp: { id: '', targetLang: 'en-US', speak: false },
     shareWindowLost: false,
     shotMode: 'auto',
     needVisualNext: false,
@@ -1092,6 +1093,10 @@ function setBtnIco(btn, name, label) {
           speak('目标已填入');
         }
       } else {
+        if (state.itp && state.itp.id) {
+          await itpPushSource(text);
+          return;
+        }
         if (targetInput) targetInput.value = '';
         await captureVoiceSnapshot(text);
         const resolved = await resolveDeicticReference(text);
@@ -2069,6 +2074,9 @@ function setBtnIco(btn, name, label) {
       case 'browser_tabs': {
         return callTool('browser_tabs', { action: a.mode || a.op || a.subaction || 'list', index: a.index || a.tab, url: a.url || '' }, signal);
       }
+      case 'browser_act': {
+        return callTool('browser_act', { action: a.action || a.mode || 'read', text: a.text, label: a.label, role: a.role, tag: a.tag, index: a.index, value: a.value, enter: a.enter === true }, signal);
+      }
       case 'transfer_data': {
         return callTool('transfer_data', { text: a.text, source_app: a.source_app || a.from_app, target_app: a.target_app || a.to_app, submit: Boolean(a.submit) }, signal);
       }
@@ -2660,55 +2668,28 @@ function setBtnIco(btn, name, label) {
 
     // 0) 能力问答：直接本地回答，避免模型不熟悉自身功能而兜圈子
     if (/^(?:你|astra|工作台)?\s*(?:到底|都|还|现在)?\s*(?:能|会|可以)\s*(?:干|做)\s*(?:什么|啥|哪些|点什么)|^(?:你|astra|工作台)\s*(?:有|支持)?\s*(?:哪些|什么|啥)\s*功能|^(?:介绍|说说|讲讲)(?:一下)?(?:你自己|你的功能|你的能力)|^(?:你|astra)\s*是谁|^what\s+can\s+you\s+do/i.test(g)) {
-      return { done: true, summary: 'Astra 工作台能帮你做这些：① 日常问答与写作、翻译、总结；② 读写本机文件、文档与表格，执行终端命令和代码；③ 联网搜索、抓取网页；④ Skydive 桌面操控（看屏幕、鼠标键盘、点按界面）；⑤ 语音输入、实时播报与全双工边思考边执行；⑥ 浏览器标签页、窗口、剪贴板与应用启动；⑦ 录制/回放流程、重复流程自动建议；⑧ 接入本机模型、GitHub Copilot、MCP 与子任务并行。' };
+      return { done: true, summary: 'Astra 工作台能帮你做这些：① 日常问答与写作、翻译、总结；② 读写本机文件、文档与表格，执行终端命令和代码；③ 联网搜索、抓取网页；④ Skydive 桌面操控（看屏幕、鼠标键盘、点按界面）；⑤ 语音输入、实时播报与全双工边思考边执行；⑥ 浏览器标签页、窗口布局、剪贴板、应用启动/切换、截屏、常用目录与提醒事项；⑦ 录制/回放流程、重复流程自动建议；⑧ 接入本机模型、GitHub Copilot、MCP 与子任务并行。' };
     }
 
-    // 0.5) 打开网站：识别常见站点与域名，直接用默认浏览器打开并结束，避免被当成应用名反复尝试
-    const siteAliases = {
-      '百度': 'https://www.baidu.com', 'baidu': 'https://www.baidu.com', '百度一下': 'https://www.baidu.com',
-      '淘宝': 'https://www.taobao.com', '天猫': 'https://www.tmall.com', '京东': 'https://www.jd.com',
-      '拼多多': 'https://www.pinduoduo.com', '微博': 'https://weibo.com', '知乎': 'https://www.zhihu.com',
-      'b站': 'https://www.bilibili.com', '哔哩哔哩': 'https://www.bilibili.com', '小红书': 'https://www.xiaohongshu.com',
-      '抖音': 'https://www.douyin.com', '豆瓣': 'https://www.douban.com', '腾讯视频': 'https://v.qq.com',
-      '爱奇艺': 'https://www.iqiyi.com', '优酷': 'https://www.youku.com', '美团': 'https://www.meituan.com',
-      '携程': 'https://www.ctrip.com', '12306': 'https://www.12306.cn', 'github': 'https://github.com',
-      '谷歌': 'https://www.google.com', 'google': 'https://www.google.com', '必应': 'https://www.bing.com',
-      'bing': 'https://www.bing.com', '网易': 'https://www.163.com', 'qq邮箱': 'https://mail.qq.com',
-      '阿里云': 'https://www.aliyun.com', '腾讯云': 'https://cloud.tencent.com', '百度地图': 'https://map.baidu.com',
-      '高德地图': 'https://www.amap.com', '支付宝': 'https://www.alipay.com',
-    };
-    const siteM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|访问|浏览|进入|open)\s*(?:一下)?\s*(?:网站|网页)?\s*([^\s，,。]+?)\s*(?:网站|网页|首页)?$/i);
-    if (siteM && siteM[1]) {
-      let target = stripQuote(siteM[1]).replace(/^(?:https?:\/\/)/i, '').replace(/^www\./i, '').replace(/[\/。]+$/g, '').trim();
-      const lower = target.toLowerCase();
-      let url = siteAliases[target] || siteAliases[lower] || '';
-      if (!url && /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/.*)?$/i.test(target)) url = 'https://' + target;
-      if (url) {
-        pushBar('running', `快速通道 · 打开 ${target || url}`);
-        const r = await callTool('open_url', { url });
-        if (r && !r.error) {
-          log('快速通道', `识别到打开网站指令：直接用默认浏览器打开 ${url}（跳过模型）`, 'info');
-          await sleep(700);
-          return { done: true, summary: `已打开${target || '网站'}：${url}` };
+    // 0.4) 确定性技能注册表（src/skills）：命中即直达执行并复核，不调模型、不截图
+    //      覆盖：打开网站/搜索、蓝牙 Wi-Fi 开关、深色浅色模式、音量、媒体控制、锁屏睡眠、打开/退出应用
+    //      未命中（matched=false）或技能显式 fallback=true 时，继续走下面的旧快速通道与模型循环
+    try {
+      const sk = await callTool('run_skill', { text: g });
+      if (sk && sk.matched && !sk.fallback) {
+        if (!sk.error && sk.result) {
+          pushBar('running', `技能 · ${sk.title || sk.skill || '确定性技能'}`);
+          log('快速通道', `技能「${sk.title || sk.skill}」命中：${sk.result}（跳过模型）`, 'info');
+          state.runFrames.push({ step: 0, desc: `快速通道·技能：${sk.result}`, ok: true, ms: 0, at: 0, image: '' });
+          return { done: true, summary: sk.result };
         }
-        log('快速通道', `打开网站失败，继续交给模型：${(r && r.error) || '未知错误'}`, 'warn');
+        const why = sk.error || '技能未返回结果';
+        log('快速通道', `技能「${sk.title || sk.skill}」未完成：${why}`, 'warn');
+        state.runFrames.push({ step: 0, desc: `快速通道·技能：${why}`, ok: false, ms: 0, at: 0, image: '' });
+        return { done: true, summary: why };
       }
-    }
-
-    // 0.8) 系统设置开关：蓝牙 / Wi-Fi 直达面板并复核状态，不让小模型看图找开关
-    const sysM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:在|进入|打开)?(?:系统设置|设置|控制面板|偏好设置)?(?:里面|里面|中|里)?\s*(关闭|关掉|断开|打开|开启|切换|toggle|on|off)?\s*(蓝牙|bluetooth|wi-?fi|wifi|无线局域网|无线网络)/i);
-    if (sysM) {
-      const sysTarget = /蓝牙|bluetooth/i.test(sysM[2]) ? 'bluetooth' : 'wifi';
-      const sysActionRaw = String(sysM[1] || '').toLowerCase();
-      const sysAction = /关闭|关掉|断开|off/.test(sysActionRaw) ? 'off' : /打开|开启|on/.test(sysActionRaw) ? 'on' : /切换|toggle/.test(sysActionRaw) ? 'toggle' : 'open';
-      pushBar('running', `快速通道 · 控制${sysTarget === 'bluetooth' ? '蓝牙' : 'Wi-Fi'}`);
-      log('快速通道', `识别到系统开关指令：${g}（直达设置面板 + 辅助功能复核，跳过模型视觉找控件）`, 'info');
-      const sr = await callTool('system_control', { target: sysTarget, action: sysAction, text: g });
-      if (sr && !sr.error) {
-        state.runFrames.push({ step: 0, desc: `快速通道：${sr.result || '系统开关已处理'}`, ok: true, ms: 0, at: 0, image: '' });
-        return { done: true, summary: sr.result || '系统开关已处理' };
-      }
-      log('快速通道', `系统开关直接控制未成功，继续交给模型：${(sr && sr.error) || '未知错误'}`, 'warn');
+    } catch (err) {
+      log('快速通道', '技能注册表异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
     }
 
     // 1) 打开应用（可选跟一个「输入/键入 XXX」）
@@ -2751,79 +2732,8 @@ function setBtnIco(btn, name, label) {
       }
     }
 
-    // 1.5) 系统级即时命令：固定键位，不截图、不调模型（对齐 Freefall 的 instant commands）
-    const isMac = clientIsMac();
-    const mod = isMac ? 'cmd' : 'ctrl';
-    const quickCmds = [
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:复制|拷贝)(?:一下)?[。！]?$/, mod + '+c', '已复制'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*粘贴(?:一下)?[。！]?$/, mod + '+v', '已粘贴'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*剪切(?:一下)?[。！]?$/, mod + '+x', '已剪切'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*撤销(?:一下|上一步)?[。！]?$/, mod + '+z', '已撤销'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:重做)[。！]?$/, mod + '+shift+z', '已重做'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*全选[。！]?$/, mod + '+a', '已全选'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*保存(?:一下)?[。！]?$/, mod + '+s', '已保存'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:回车|确认|确定)(?:一下)?[。！]?$/, 'Enter', '已按回车'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:取消|退出输入)[。！]?$/, 'Escape', '已按 Esc'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*退格[。！]?$/, 'Backspace', '已退格'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:关闭窗口|关掉窗口)[。！]?$/, mod + '+w', '已关闭窗口'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*最小化(?:窗口)?[。！]?$/ , mod + '+m', '已最小化'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:切换应用|切到上一个应用|切应用)[。！]?$/, mod + '+tab', '已切换应用'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:下一个标签页?|下个标签)[。！]?$/, 'ctrl+tab', '已切到下一个标签'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:上一个标签页?|上个标签)[。！]?$/, 'ctrl+shift+tab', '已切到上一个标签'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:新建标签页?|新标签)[。！]?$/, mod + '+t', '已新建标签'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:新建窗口)[。！]?$/, mod + '+n', '已新建窗口'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:放大|放大一点|放大页面)[。！]?$/, mod + '+=', '已放大'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:缩小|缩小一点|缩小页面)[。！]?$/, mod + '+-', '已缩小'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:刷新|刷新页面)[。！]?$/, mod + '+r', '已刷新'],
-      [/^(?:请|帮我|帮忙|麻烦)?\s*(?:回到桌面|显示桌面)[。！]?$/, 'F11', '已显示桌面'],
-    ];
-    for (const [re, keys, summary] of quickCmds) {
-      if (!re.test(g)) continue;
-      log('快速通道', `即时命令：${summary}（${keys}，不截图不调模型）`, 'info');
-      pushBar('running', `即时命令 · ${summary}`);
-      bumpAiInput();
-      const r = await callTool('key_press', { keys });
-      if (r && !r.error) {
-        state.runFrames.push({ step: 0, desc: `快速通道：${summary}（${keys}）`, ok: true, ms: 0, at: 0, image: '' });
-        return { done: true, summary };
-      }
-      log('快速通道', `即时命令执行失败（${(r && r.error) || '未知错误'}），交给模型处理`, 'warn');
-      break;
-    }
-
-    // 2) 纯滚动
-    const scrollM = g.match(/^(?:请|帮我|帮忙|麻烦)?\s*(向上|往上|向下|往下|向左|往左|向右|往右|上|下|左|右)?\s*(?:滚动|滚|滑动|滑)\s*(.*)$/);
-    if (scrollM && !/打开|输入|搜索|点击|保存/.test(scrollM[2] || '')) {
-      const dirRaw = scrollM[1] || '下';
-      const direction = /上/.test(dirRaw) ? 'up' : /左/.test(dirRaw) ? 'left' : /右/.test(dirRaw) ? 'right' : 'down';
-      const numM = String(scrollM[2] || '').match(/(\d+)/);
-      const amount = clamp(numM ? Number(numM[1]) : 5, 1, 30);
-      log('快速通道', `识别到明确指令：滚动 ${direction} ${amount} 格（跳过模型）`, 'info');
-      pushBar('running', `快速通道 · 滚动 ${direction}`);
-      bumpAiInput();
-      const r = await callTool('scroll', { direction, amount });
-      if (r && !r.error) {
-        state.runFrames.push({ step: 0, desc: `快速通道：滚动 ${direction} ${amount} 格`, ok: true, ms: 0, at: 0, image: '' });
-        return { done: true, summary: `已${direction === 'up' ? '向上' : direction === 'down' ? '向下' : direction === 'left' ? '向左' : '向右'}滚动 ${amount} 格` };
-      }
-    }
-
-    // 3) 纯输入
-    const typeM = g.match(/^(?:请|帮我|帮忙|麻烦)?\s*(?:输入|键入|打字)\s*(?:一下)?\s*[：: ]?\s*(.+)$/);
-    if (typeM && !/打开|窗口|应用|浏览器/.test(typeM[1])) {
-      const t = stripQuote(typeM[1]);
-      if (t) {
-        await guardFront('快速通道输入');
-        log('快速通道', `识别到明确指令：直接输入文字（跳过模型）`, 'info');
-        pushBar('running', '快速通道 · 输入文字');
-        bumpAiInput();
-        const r = await callTool('type_text', { text: t });
-        if (r && !r.error) {
-          state.runFrames.push({ step: 0, desc: `快速通道：输入「${t.slice(0, 30)}」`, ok: true, ms: 0, at: 0, image: '' });
-          return { done: true, summary: `已输入「${t.slice(0, 60)}」` };
-        }
-      }
-    }
+    // 1.5) 固定快捷键 / 纯输入 / 纯滚动已迁入确定性技能注册表（nav.quickkeys / input.type / scroll.pane），
+    //      由上方 0.4) run_skill 通道统一匹配执行；未命中再落到模型循环。
     return { done: false };
   }
 
@@ -6228,15 +6138,110 @@ function setBtnIco(btn, name, label) {
       return;
     }
     const defaultName = '演示流程 ' + new Date().toLocaleString();
-    const name = window.prompt('给这个流程起个名字', defaultName) || defaultName;
-    const wf = demoEventsToWorkflow(events, name);
+    // 后端归纳为内容块（意图/步骤/参数/固定规则/口播证据）；不可用时回退本地流程归纳
+    let wf = null;
+    try {
+      const br = await callTool('record_flow_blocks', { events, name: defaultName, duration_ms: r && r.duration_ms });
+      if (br && br.data && br.data.blocks) wf = br.data.blocks;
+    } catch (_) { wf = null; }
+    if (!wf) wf = demoEventsToWorkflow(events, defaultName);
+    if (!Array.isArray(wf.actions) && Array.isArray(wf.steps)) wf.actions = wf.steps;
     state.demo.workflow = wf;
     const ta = $('sdDemoJson'), rev = $('sdDemoReview');
     if (ta) ta.value = JSON.stringify(wf, null, 2);
     if (rev) rev.classList.remove('hidden');
-    if (hint) hint.textContent = `已生成 ${wf.actions.length} 步流程${wf.params.length ? '，自动抽取 ' + wf.params.length + ' 个参数' : ''}：请审核/修改下面的 JSON，再点「保存 Workflow」或「导出 Skill」。`;
-    log('演示', `录制完成：${wf.actions.length} 步，${wf.params.length} 个参数，${wf.keyframes.length} 张关键帧`, 'ok');
+    const stepCount = (wf.actions || wf.steps || []).length;
+    const noNarration = wf.narration && wf.narration.has === false;
+    if (hint) hint.textContent = `已生成 ${stepCount} 步流程${wf.params.length ? '，自动抽取 ' + wf.params.length + ' 个参数' : ''}${noNarration ? '（缺口播证据）' : ''}：审核后可「保存 Workflow」「存为技能」或「导出 Skill」。`;
+    log('演示', `录制完成：${stepCount} 步，${wf.params.length} 个参数${noNarration ? '，无口播转写' : ''}`, 'ok');
     setStatus('演示已生成，请审核流程后保存');
+  }
+
+  // 审核后的流程块 → 注册表条目 + 本机持久化（坐标为参考快照，不固化复现）
+  async function saveDemoSkill() {
+    const ta = $('sdDemoJson');
+    let w = null;
+    try { w = JSON.parse(String((ta && ta.value) || '')); } catch (err) {
+      toast('流程 JSON 格式有误：' + (err && err.message ? err.message : '无法解析'));
+      return;
+    }
+    if (!w) { toast('没有可保存的流程'); return; }
+    if (!Array.isArray(w.steps) && Array.isArray(w.actions)) w.steps = w.actions;
+    if (!Array.isArray(w.steps) || !w.steps.length) { toast('流程至少需要 1 个步骤'); return; }
+    const res = await callTool('record_flow_save', { blocks: w, export_markdown: true });
+    if (res && res.error) { toast(res.error); log('演示', '存为技能失败：' + res.error, 'error'); return; }
+    toast('已存为技能：' + w.name);
+    log('演示', `流程「${w.name}」已注册为可检索技能条目并持久化`, 'ok');
+  }
+
+  /* ------------------------------ AI 同传 ------------------------------ */
+  function itpLangName(code) {
+    return { 'en-US': '英语', 'ja-JP': '日语', 'zh-CN': '简体中文' }[code] || code;
+  }
+
+  function appendItpRow(col, index, text) {
+    const box = $(col === 'source' ? 'sdItpSource' : 'sdItpTargetCol');
+    if (!box) return;
+    const div = document.createElement('div');
+    div.dataset.index = index;
+    div.style.cssText = 'padding:4px 6px;border-bottom:1px solid rgba(125,211,252,.12);font-size:12px;line-height:1.5';
+    div.textContent = text;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  async function itpStart() {
+    const target = ($('sdItpTarget') || {}).value || 'en-US';
+    const speak = Boolean($('sdItpSpeak') && $('sdItpSpeak').checked);
+    const r = await callTool('interpretation_start', { target_lang: target, speak_translation: speak });
+    if (r && r.error) { toast(r.error); log('同传', r.error, 'error'); return; }
+    state.itp = { id: r.data.id, targetLang: target, speak };
+    $('sdItpStart').classList.add('hidden');
+    $('sdItpStop').classList.remove('hidden');
+    const board = $('sdItpBoard'); if (board) board.style.display = 'grid';
+    const src = $('sdItpSource'), tgt = $('sdItpTargetCol');
+    if (src) src.innerHTML = ''; if (tgt) tgt.innerHTML = '';
+    $('sdItpHint').textContent = '同传进行中：点语音按钮说话，原文与译文会并排显示。';
+    log('同传', '会话已开启（' + r.data.id + '）', 'info');
+  }
+
+  async function itpStop() {
+    if (!state.itp.id) return;
+    await callTool('interpretation_stop', { id: state.itp.id });
+    log('同传', '会话结束，原文已归档（译文未保存）', 'ok');
+    state.itp = { id: '', targetLang: 'en-US', speak: false };
+    $('sdItpStart').classList.remove('hidden');
+    $('sdItpStop').classList.add('hidden');
+    const board = $('sdItpBoard'); if (board) board.style.display = 'none';
+    $('sdItpHint').textContent = '同传已结束，原文已归档（译文未保存）。';
+    toast('同传已结束');
+  }
+
+  async function itpPushSource(text) {
+    if (!state.itp.id || !text) return;
+    const entry = await callTool('interpretation_entry', { id: state.itp.id, source: text });
+    if (entry && entry.error) { log('同传', entry.error, 'warn'); return; }
+    const index = entry.data.index;
+    appendItpRow('source', index, text);
+    let translation = '';
+    if (state.profile) {
+      try {
+        const out = await postJson('/api/llm', {
+          provider: Object.assign({}, state.profile, { maxTokens: 200, temperature: 0 }),
+          system: '你是同声传译。把给定原文翻译成' + itpLangName(state.itp.targetLang) + '，只输出译文本身，不要解释、不要加注。',
+          messages: [{ role: 'user', content: text }],
+          tools: [],
+        });
+        translation = String((out && out.text) || '').trim();
+      } catch (_) { translation = ''; }
+    }
+    if (translation) {
+      await callTool('interpretation_translate', { id: state.itp.id, index, translation });
+      appendItpRow('target', index, translation);
+      if (state.itp.speak) speak(translation);
+    } else {
+      appendItpRow('target', index, '（翻译不可用）');
+    }
   }
 
   function saveDemoWorkflow() {
@@ -6246,7 +6251,9 @@ function setBtnIco(btn, name, label) {
       toast('流程 JSON 格式有误：' + (err && err.message ? err.message : '无法解析'));
       return;
     }
-    if (!w || !Array.isArray(w.actions) || !w.actions.length) { toast('流程至少需要 1 个动作'); return; }
+    if (!w) { toast('没有可保存的流程'); return; }
+    if (!Array.isArray(w.actions) && Array.isArray(w.steps)) w.actions = w.steps;
+    if (!Array.isArray(w.actions) || !w.actions.length) { toast('流程至少需要 1 个动作'); return; }
     w.name = String(w.name || '演示流程').trim() || '演示流程';
     w.actions = w.actions.slice(0, 40);
     w.savedAt = Date.now();
@@ -6269,7 +6276,9 @@ function setBtnIco(btn, name, label) {
   function exportDemoSkill() {
     let w = null;
     try { w = JSON.parse(String(($('sdDemoJson') && $('sdDemoJson').value) || '')); } catch (_) {}
-    if (!w || !Array.isArray(w.actions)) { toast('没有可导出的流程'); return; }
+    if (!w) { toast('没有可导出的流程'); return; }
+    if (!Array.isArray(w.actions) && Array.isArray(w.steps)) w.actions = w.steps;
+    if (!Array.isArray(w.actions)) { toast('没有可导出的流程'); return; }
     w.name = String(w.name || '演示流程').trim() || '演示流程';
     const md = workflowToSkillMarkdown(w);
     try {
@@ -6457,7 +6466,7 @@ function setBtnIco(btn, name, label) {
         log('宏', '已清空保存的固定流程宏', 'info');
       });
     }
-    const dStart = $('sdDemoStart'), dStop = $('sdDemoStop'), dMine = $('sdDemoMine'), dSave = $('sdDemoSave'), dExp = $('sdDemoExport'), dDiscard = $('sdDemoDiscard');
+    const dStart = $('sdDemoStart'), dStop = $('sdDemoStop'), dMine = $('sdDemoMine'), dSave = $('sdDemoSave'), dSkill = $('sdDemoSkill'), dExp = $('sdDemoExport'), dDiscard = $('sdDemoDiscard');
     const perfRun = $('sdPerfRun');
     if (perfRun) perfRun.addEventListener('click', () => runPerfBenchmark());
     const recModeBtn = $('sdRecommendMode');
@@ -6530,7 +6539,19 @@ function setBtnIco(btn, name, label) {
     if (dStop) dStop.addEventListener('click', () => demoRecordStop());
     if (dMine) dMine.addEventListener('click', () => listDemoWorkflows());
     if (dSave) dSave.addEventListener('click', () => saveDemoWorkflow());
+    if (dSkill) dSkill.addEventListener('click', () => saveDemoSkill());
     if (dExp) dExp.addEventListener('click', () => exportDemoSkill());
+    const itpStartBtn = $('sdItpStart'), itpStopBtn = $('sdItpStop'), itpTarget = $('sdItpTarget'), itpSpeak = $('sdItpSpeak');
+    if (itpStartBtn) itpStartBtn.addEventListener('click', () => itpStart());
+    if (itpStopBtn) itpStopBtn.addEventListener('click', () => itpStop());
+    if (itpTarget) itpTarget.addEventListener('change', async () => {
+      state.itp.targetLang = itpTarget.value;
+      if (state.itp.id) await callTool('interpretation_update', { id: state.itp.id, target_lang: itpTarget.value });
+    });
+    if (itpSpeak) itpSpeak.addEventListener('change', async () => {
+      state.itp.speak = itpSpeak.checked;
+      if (state.itp.id) await callTool('interpretation_update', { id: state.itp.id, speak_translation: itpSpeak.checked });
+    });
     if (dDiscard) dDiscard.addEventListener('click', () => {
       state.demo.workflow = null;
       const rev = $('sdDemoReview');
