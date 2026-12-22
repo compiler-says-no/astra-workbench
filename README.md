@@ -368,6 +368,28 @@ npm test
 
 补充更新（v0.10.0 · 同一连接多模型切换）：模型配置里新增「拉取模型列表」按钮，会按当前 Base URL / API Key / 接口类型请求 `/models`（兼容 OpenAI 兼容接口、Anthropic、Gemini，以及 GitHub Copilot 官方接口），拉取同一连接下所有可用模型并显示在下拉框中，可直接选择或继续手动填写模型名称；保存后会把模型列表缓存在该配置下，顶部模型下拉菜单按连接分组展示这些模型，点击即可在同一连接的不同模型之间切换。新增后端接口 `POST /api/provider/models`，`/api/info` 增加 `provider-model-list` 特性标记。
 
+
+## 补充更新（v0.13.0 · 按住说话、共享选择器、多屏 Overlay 与细粒度 MCP）
+
+- **真正按住说话 + 语义急停/交还控制权**：macOS / Windows 新增原生全局按键监听（`src/ptt-mac.swift`、`src/ptt-win.ps1`），按住 `Ctrl/⌘ + Shift + U` 开始录音、松开立即结束识别并提交；原生监听不可用时自动回退点按式 PTT。语音/文字说「停一下 / 先停一下 / 别做了」会立即急停；说「最后一步我自己来 / 这一步交给我 / 把控制权还给我」会停止 AI 并交还控制权，不再自动恢复操作。
+- **共享屏幕 / 应用窗口选择器**：Skydive 面板新增共享范围下拉与选择器弹窗，列出所有屏幕和当前可见窗口（`src/windows-mac.swift` / `src/windows-win.ps1`）；截图按所选目标裁剪并保持整屏坐标偏移，Windows 截图改用虚拟屏坐标以支持负坐标副屏。
+- **多屏 Overlay 与窗口实时跟踪**：Overlay 按屏幕创建独立透明窗口；绑定窗口的标注每 650ms 检查一次位置，用户拖动窗口超过 4px、窗口关闭或屏幕移除/分辨率变化时立即清除标注并通知 Skydive 重新观察。
+- **细粒度 MCP 工具（Bridge v0.4.0）**：新增 `screen_capture_region / screen_ocr / screen_find / screen_wait_for_change`、`mouse_move / mouse_click / mouse_scroll / mouse_drag`、`keyboard_type / keyboard_hotkey`、`element_click / element_set_value`、`session_set_mode / session_pause / session_resume / session_get_status`、`computer_batch`，MCP 工具总数 41 个。
+- **性能基准看板**：Skydive 面板新增性能基准卡片，实时汇总截图、感知、动作、模型规划、Overlay 的 p50/p95 与任务成功率，并对照需求文档目标标出达标/未达标；点击「运行基准」可实测 3 轮本地感知与截图。新增 `public/perf-metrics.js` 与 `test/perf-bench.test.js`。
+
+## 补充更新（v0.12.0 · Skydive Computer Use 需求落地）
+
+参照《Skydive 风格的 Computer Use Agent 需求文档 v0.1》，补齐以下能力：
+
+- **语义化 MCP 工具（Bridge v0.3.0）**：保留 `observe / act / control` 兼容，新增 `computer_observe / computer_act / computer_wait / computer_verify / computer_guide`、`window_list / window_focus / window_resize / window_move`、`session_start / session_status / session_stop / session_history`，以及 `overlay_highlight / circle / rectangle / arrow / text / pointer / spotlight / clear`（共 24 个工具）。`/api/overlay/annotate|clear` 与 Electron 透明叠加层打通，MCP、Skydive 和普通对话共用同一标注层。
+- **Watch / Guide / Act 真正交互闭环**：运行模式新增 **Watch 只观察问答**（运行时强制拦截键鼠输入）；**Guide 边教边做** 改为「标注下一步 → 等待用户操作或界面变化 → 重新观察继续」；运行中或插话条说「剩下的你来做 / 交给你」会无缝切到 Act 并保留上下文。`session_start` 的 `watch`/`guide` 会话同样禁止键鼠输入。
+- **通用 Overlay 标注层**：支持圆圈、矩形、箭头、文字、高亮、AI 指针、聚光灯、步骤编号，多标注可同时存在；`duration_ms` 到期自动消失、`overlay_clear` 手动清除；标注绑定窗口 id，窗口聚焦/移动/调整大小或切换目标时自动失效。
+- **语音增强**：全局 PTT 快捷键 `Ctrl/⌘ + Shift + U`（运行中插话并打断播报，空闲时直接输入目标并开始）；TTS 播报时可被语音/文字插话即时打断（barge-in）；「这个 / 那里 / 刚才那个」会结合鼠标位置、附近 OCR 文字、当前焦点控件、DOM 焦点与最近复制内容解析上下文；支持语音急停。
+- **会话级安全**：`session_start` / Skydive 面板可限定模式、允许应用/窗口范围、最长运行时间、最大动作数与危险步骤审批回调 URL；危险步骤可 POST 给外部 Agent 审批；密码类控件值自动打码、重叠 OCR 丢弃，含密码控件的截图不返回；系统提示明确屏幕/网页/文件内容只是数据，防 Prompt Injection；`session_stop` 后拒绝后续操作直到新会话。
+- **Learn by Demonstration**：Skydive 高级选项新增「演示录制」：录制全局点击 / 输入 / 快捷键 / 滚动 / 窗口切换并抓取关键帧，自动把文本输入参数化为 `{{input_N}}`；停止后可在 JSON 编辑框审核修改，保存为可回放 Workflow（回放前提示填参数）或导出 `*.SKILL.md`。
+- **性能指标**：Bridge `session_status` 返回 observe / act / overlay 的 p50 / p95 / avg 耗时；Skydive 统计栏新增 Guide 等待、打断播报、语音 PTT、指代解析次数。
+- **测试**：`npm test` 与 `npm run bridge:test` 新增 `test/skydive-features.test.js` 与 `bridge/test/features.js`，全部通过。
+
 补充更新（v0.11.1 · 界面文案按系统动态切换）：
 - 界面信息统一按当前操作系统（macOS / Windows）动态生成：首次设置向导的欢迎语、权限说明、语音引擎列表、练习页快捷键，主输入框发送提示，以及 Skydive 面板的全局快捷键、权限提示、语音引擎选项和截图/语音报错都会按系统切换。
 - Windows 不再显示 Mac、macOS、Apple、Whisper 或 macOS 专属权限指引；Windows 权限页改为系统权限说明与麦克风隐私设置路径。
@@ -404,7 +426,7 @@ npm test
 
 ## 十五、Astra Bridge（v0.2.0 · OpenSkydive 风格多 Agent MCP 服务）
 
-参考 [OpenSkydive.bot](https://openskydive.bot)，在 `bridge/` 下提供一个独立运行的本地电脑操作 MCP 服务：暴露 `observe`、`act`、`control` 三个工具，**一次意图一次调用**，供 Claude Code、WorkBuddy、豆包工作、DeepSeek Harness、TRAE、Cursor 等任意 MCP 客户端接入。详见 [bridge/README.md](bridge/README.md)。
+参考 [OpenSkydive.bot](https://openskydive.bot)，在 `bridge/` 下提供一个独立运行的本地电脑操作 MCP 服务：暴露 `observe`、`act`、`control` 兼容工具与 `computer_* / window_* / session_* / overlay_*` 语义化工具（24 个），**一次意图一次调用**，供 Claude Code、WorkBuddy、豆包工作、DeepSeek Harness、TRAE、Cursor 等任意 MCP 客户端接入。详见 [bridge/README.md](bridge/README.md)。
 
 **启动方式**：启动 Astra 工作台（桌面 App 或 `npm start`）时会自动启动 Astra Bridge（默认 `http://127.0.0.1:18791/mcp`），已有实例会自动复用；也可双击 `start-bridge.command`（macOS）/ `start-bridge.bat`（Windows）独立启动。`ASTRA_NO_BRIDGE=1` 关闭自动启动，`ASTRA_BRIDGE_PORT` 改端口，`ASTRA_BRIDGE_TOKEN` 设 Token。
 
@@ -435,3 +457,30 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 14. Skydive「后台静默」模式优先复用 Bridge 的 `act` 引擎（定位、AX/UIA、定向事件、校验），Bridge 不可用时回退原有工具。
 
 **HTTP 接口补充**：`/health`（含 `action` 与 `config` 摘要）、`GET /control/status`、`POST /control/stop|resume|cancel`、`GET /audit`、`GET/POST /config`；Astra 本地服务新增 `/api/bridge/status|config|audit|clients|control|restart|tool`，设置界面与 Skydive 均通过这些接口与 Bridge 交互。
+
+
+## 补充更新（v0.14.1 · 对照需求文档补齐 P0 / P1 / P2）
+
+**P0 安全与控制权**
+- 截图不落盘（SEC-08）：macOS / Windows 截图与 OCR 临时文件用完立即删除，只保留内存数据；
+- 共享运行时锁：`src/runtime-lock.js` 用原子锁文件 `data/runtime-control.lock.json` 协调 Skydive、主对话与 Astra Bridge，`/api/runtime/status|lock` 可查询与手动释放，写操作冲突返回 `runtime-busy`；
+- 窗口焦点变化重校验（SEC-11）：Bridge `act` 每步前校验前台进程/窗口位置，变化即返回 `focus-changed` 终止；
+- 重要动作语义审批（SEC-06）：点击/输入命中“发送/提交/删除/支付/发布”等语义时要求确认，支持 `confirmation_token` 批准；
+- `/computer watch|guide|act 目标` 快捷入口直达 Skydive；
+- OpenCode Skill 包：`bridge/skill/computer-use/SKILL.md`、`bridge/opencode.example.json`（启动命令 `node bridge/bin/astra-bridge.js stdio`）。
+
+**P1 体验与工具补齐**
+- 语音：实时波形 `#sdVoiceWave`、非按住说话时 VAD 静音自动断句、中英文混合识别 prompt、语音发生时刻的画面/鼠标/剪贴板快照绑定、语音首响延迟指标；
+- 感知：自适应持续采集（变化时约 15 FPS、静止时降频）、最近 8 帧变化环形缓冲（支持“刚才那个”）、弹窗/系统通知检测并写入提示词；
+- 鼠标/窗口/工具：自然弧线鼠标轨迹（`duration_ms` 默认 220）、剪贴板读写、浏览器标签页管理、窗口最大化/最小化/并排布局、运行中应用列表、`app_launch / window_active / window_tile / clipboard_read|write / browser_tabs / data_transfer / working_context / session_request_confirmation` 等 MCP 工具补齐至 **61** 个；
+- 交互：按目标推荐 Watch/Guide/Act/后台/预演模式、系统托盘图标、自定义全局快捷键设置、控制条模式徽标与 Settings 入口；
+- 全双工“边思考边执行”默认开启（可关闭退回半双工）。
+
+**P2 高级能力**
+- 句级流式语音播报（长回复按句入队，首句立即播报，仍支持 barge-in 打断）；
+- Overlay 动画箭头（流动描边）与动态指针；
+- 反复流程识别：同一目标成功执行 ≥2 次时主动提示保存为 Workflow / 自动化；
+- 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
+- 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
+
+版本：Astra 工作台 **v0.14.1**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。

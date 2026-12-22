@@ -97,7 +97,7 @@
         <div class="composer">
           <button id="attachBtn" class="attach-btn" title="添加图片或文本文件" aria-label="添加附件"><svg class="ui-ico"><use href="#i-paperclip"/></svg></button>
           <input id="fileInput" type="file" multiple hidden />
-          <textarea id="input" rows="2" placeholder="描述你的任务，例如：帮我看一下当前目录的项目结构，并写一个 README…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
+          <textarea id="input" rows="2" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
           <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span>发送</span></button>
         </div>
         <div class="composer-foot">
@@ -345,7 +345,7 @@
       <div class="sd-hint">
         <ul>
           <li>AI 会直接模拟鼠标键盘执行任务，主窗口自动最小化。</li>
-          <li id="sdShortcutHint"><b>急停：Ctrl + Shift + Space</b> · <b>暂停/继续：Ctrl + Shift + P</b></li>
+          <li id="sdShortcutHint"><b>急停：Ctrl + Shift + Space</b> · <b>暂停/继续：Ctrl + Shift + P</b> · <b>语音/插话 PTT：Ctrl + Shift + U</b></li>
           <li>请选择支持图片输入的视觉模型；首次使用语音输入时，系统可能会请求麦克风或语音识别权限。</li>
         </ul>
       </div>
@@ -371,13 +371,16 @@
             <option value="text">文本感知（不截图）</option>
           </select>
         </label>
-        <label class="sd-chk" title="直接执行 / 后台静默（用辅助功能点控件，真实鼠标指针不动）/ 预演（只标注不点）/ 讲解（只讲解并标注）">运行模式
+        <label class="sd-chk" title="直接执行 / 后台静默 / 观察（只读问答，不操作键鼠）/ 预演 / 讲解（标注并等你操作后继续，可直接说“剩下的你来做”交给 Act）">运行模式
           <select id="sdRunMode" class="sd-mode-select">
-            <option value="act" selected>直接执行</option>
+            <option value="act" selected>直接执行（Act）</option>
             <option value="background">后台静默（不动指针）</option>
+            <option value="watch">只观察问答（Watch）</option>
             <option value="dry">预演（只看不点）</option>
-            <option value="guide">讲解（指给你看）</option>
+            <option value="guide">边教边做（Guide）</option>
           </select>
+          <button id="sdRecommendMode" class="btn sd-btn-mini" title="根据任务目标自动推荐 Watch / Guide / Act / 后台 / 预演">推荐模式</button>
+          <span id="sdModeRecommend" class="sd-meta"></span>
         </label>
         <details class="sd-adv">
           <summary>高级选项（控件树、语音引擎、动作标记、逐行执行、复核模型等）</summary>
@@ -395,17 +398,59 @@
             <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
             <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
             <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
-            <label class="sd-chk" title="实验性：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认关闭，保持现有半双工行为）"><input type="checkbox" id="sdFullDuplexChk" /> 实验性全双工</label>
+            <label class="sd-chk" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> 全双工（边思考边执行）</label>
             <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
             <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
               <select id="sdDecider" class="sd-mode-select"></select>
             </label>
+            <label class="sd-chk" title="会话安全：限定允许操作的应用/窗口（逗号分隔；留空不限制）">授权范围
+              <input id="sdAllowedApps" class="sd-mode-select" style="width:150px" placeholder="如 Safari, 备忘录" />
+            </label>
+            <label class="sd-chk" title="会话安全：单任务最长运行分钟数，超时自动停止">最长运行
+              <input id="sdMaxMinutes" type="number" min="1" max="120" value="10" style="width:64px" /> 分钟
+            </label>
+            <label class="sd-chk" title="全局急停快捷键（Electron Accelerator 格式，如 CommandOrControl+Shift+Space）">急停快捷键
+              <input id="sdShortcutStop" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+Space" />
+            </label>
+            <label class="sd-chk" title="全局暂停/继续快捷键">暂停快捷键
+              <input id="sdShortcutPause" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+P" />
+            </label>
+            <label class="sd-chk" title="语音按住说话 / 点按插话快捷键（改用自定义键时回退为点按式）">语音 PTT 快捷键
+              <input id="sdShortcutPtt" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+U" />
+            </label>
+            <button id="sdShortcutsSave" class="btn sd-btn-mini primary" title="保存并立即生效">保存快捷键</button>
+            <button id="sdShortcutsReset" class="btn sd-btn-mini" title="恢复默认快捷键">恢复默认</button>
             <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
           </div>
+          <div class="sd-demo-box" style="margin-top:10px;padding:10px;border:1px dashed rgba(125,211,252,.28);border-radius:10px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <b style="font-size:12px;color:#bae6fd">Learn by Demonstration · 演示学习</b>
+              <button id="sdDemoStart" class="btn sd-btn-mini" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换">● 演示录制</button>
+              <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" title="停止录制并生成可参数化的 Workflow">■ 停止并生成</button>
+              <button id="sdDemoMine" class="btn sd-btn-mini" title="查看并运行已保存的演示流程">我的流程</button>
+            </div>
+            <div id="sdDemoHint" class="sd-meta" style="margin-top:6px">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
+            <div id="sdWorkflowSuggestions" class="sd-wf-suggestions" style="margin-top:8px"></div>
+            <div id="sdDemoReview" class="hidden" style="margin-top:8px">
+              <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
+              <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+                <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
+                <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
+                <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
+              </div>
+            </div>
+          </div>
         </details>
-        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 可实验性全双工</span>
+        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 全双工默认开启 · 语音波形/VAD</span>
       </div>
       <div class="sd-form">
+        <div class="sd-share-bar">
+          <span class="sd-share-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> 共享范围</span>
+          <select id="sdShareSelect" class="sd-mode-select" title="选择 Astra 要查看/操作的屏幕或应用窗口"><option value="auto">自动（当前活动窗口 / 主屏）</option></select>
+          <button id="sdSharePick" class="btn sd-btn-mini" title="打开屏幕 / 应用窗口选择器，包含缩略信息与实时共享状态">选择屏幕 / 窗口…</button>
+          <button id="sdShareRefresh" class="btn sd-btn-mini" title="重新枚举当前屏幕和可见窗口">刷新</button>
+          <span id="sdShareStatus" class="sd-share-status">共享：自动（当前活动窗口 / 主屏）</span>
+        </div>
         <textarea id="sdGoal" rows="2" placeholder="输入任务目标，例如：打开系统设置 → 显示器，把亮度调到 50%。支持随时通过控制条插话纠偏。"></textarea>
         <div class="sd-row">
           <label class="sd-step-label">最大步数 <input id="sdMaxSteps" type="number" min="1" max="100" value="30" /></label>
@@ -432,6 +477,14 @@
           </div>
           <div id="sdStatus" class="sd-status">准备就绪</div>
           <div id="sdStats" class="sd-meta sd-stats">统计：尚未运行（截图 0 次）</div>
+          <div id="sdPerfBox" class="sd-perf-box">
+            <div class="sd-perf-head">
+              <b>性能基准</b>
+              <span id="sdPerfSummary" class="sd-perf-sum">尚无采样 · 点击右侧运行本地基准</span>
+              <button id="sdPerfRun" class="btn sd-btn-mini" title="实测 3 轮本地感知与截图耗时，并与需求文档目标对比">运行基准</button>
+            </div>
+            <div id="sdPerfTable" class="sd-perf-table"></div>
+          </div>
           <div class="sd-log-tools">
             <button id="sdReplayBtn" class="btn sd-btn-mini" title="查看历史任务每一步的截图与动作回放"><svg class="ui-ico"><use href="#i-replay"/></svg> 回放记录</button>
             <button id="sdDoctor" class="btn sd-btn-mini" title="自检：权限、辅助工具、数据目录、MCP、版本"><svg class="ui-ico"><use href="#i-pulse"/></svg> 自检</button>
@@ -441,10 +494,28 @@
       </div>
       </div>
       <div class="sd-say">
+        <div id="sdVoiceWave" class="sd-voice-wave" title="实时语音波形（说话时跳动）" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
         <input id="sdSayInput" type="text" placeholder="随时插话纠偏，例如：先别点了，改去打开浏览器…（运行中可用）" disabled />
         <button id="sdVoiceSay" class="btn" title="语音插话（运行中可用）" disabled><svg class="ui-ico"><use href="#i-mic"/></svg> 语音插话</button>
         <button id="sdSayBtn" class="btn" disabled>发送插话</button>
       </div>
+    </div>
+  </div>
+
+  <div id="sdShareModal" class="modal-mask hidden">
+    <div class="sd-modal sd-share-modal">
+      <div class="sd-head">
+        <div>
+          <div class="sd-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> 选择共享屏幕或应用窗口 <span class="sd-badge">多屏 · 窗口跟踪</span></div>
+          <div class="sd-sub">只截取你选中的屏幕或窗口；窗口移动 / 关闭时绑定标注会自动失效并重新观察。Astra 自身窗口不会出现在列表里。</div>
+        </div>
+        <button id="sdShareModalClose" class="icon-btn" title="关闭" aria-label="关闭共享选择器"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="sd-share-toolbar">
+        <button id="sdShareReload" class="btn sd-btn-mini" title="重新枚举当前屏幕和可见窗口">↻ 刷新列表</button>
+        <span class="sd-meta">选择后立即生效；也可在任务运行中切换共享范围（下一步生效）。</span>
+      </div>
+      <div id="sdShareList" class="sd-share-list"></div>
     </div>
   </div>
 
@@ -477,6 +548,8 @@
     <button id="undoToastBtn" class="undo-btn" type="button"></button>
   </div>
   <div id="toast" class="toast hidden"></div>
+  <script src="/perf-metrics.js"></script>
+  <script src="/workflow-miner.js"></script>
   <script src="/app.js"></script>
   <script src="/skydive-duplex.js"></script>
   <script src="/skydive.js"></script>

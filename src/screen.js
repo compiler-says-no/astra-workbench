@@ -235,15 +235,19 @@ async function screenshotMac(region) {
   }
   if (!w || !h) return { error: '截图失败：无法读取截图尺寸' };
 
-  const data = fs.readFileSync(outFile).toString('base64');
-  cleanupOldShots(dir);
+  let data = '';
+  let mime = outFile.endsWith('.png') ? 'image/png' : 'image/jpeg';
+  try {
+    data = fs.readFileSync(outFile).toString('base64');
+  } finally {
+    for (const f of [outFile, png, jpg]) { try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch (_) {} }
+  }
   const regionNote = hasRegion
     ? `这是屏幕区域 (${region.x}, ${region.y}, ${region.w}x${region.h}) 的截图；图中坐标 (px, py) 对应的整屏坐标为 (${region.x}+px, ${region.y}+py)。`
     : '打开的是主显示屏，鼠标坐标直接使用这张截图的像素坐标，左上角为 (0,0)。';
   return {
-    result: `截图成功：${hasRegion ? '区域' : '屏幕'} ${w}x${h} 像素。${regionNote}截图文件：${outFile}`,
-    file: outFile,
-    images: [{ mime: outFile.endsWith('.jpg') ? 'image/jpeg' : 'image/png', data }],
+    result: `截图成功：${hasRegion ? '区域' : '屏幕'} ${w}x${h} 像素。${regionNote}（截图仅保存在内存，不落盘）`,
+    images: [{ mime, data }],
   };
 }
 
@@ -452,16 +456,20 @@ using System.Runtime.InteropServices;
 public class AstraDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }
 "@
 [AstraDpi]::SetProcessDPIAware() | Out-Null
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$primary = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 $rx = ${rx}; $ry = ${ry}; $rw = ${rw}; $rh = ${rh}
-if ($rw -le 0 -or $rh -le 0) { $rw = $b.Width; $rh = $b.Height; $rx = 0; $ry = 0 }
-if ($rx -lt 0) { $rx = 0 } ; if ($ry -lt 0) { $ry = 0 }
-if ($rx + $rw -gt $b.Width) { $rw = $b.Width - $rx }
-if ($ry + $rh -gt $b.Height) { $rh = $b.Height - $ry }
+if ($rw -le 0 -or $rh -le 0) {
+  $rx = $primary.X; $ry = $primary.Y; $rw = $primary.Width; $rh = $primary.Height
+}
+if ($rx -lt $vs.Left) { $rw -= ($vs.Left - $rx); $rx = $vs.Left }
+if ($ry -lt $vs.Top) { $rh -= ($vs.Top - $ry); $ry = $vs.Top }
+if ($rx + $rw -gt $vs.Right) { $rw = $vs.Right - $rx }
+if ($ry + $rh -gt $vs.Bottom) { $rh = $vs.Bottom - $ry }
 if ($rw -le 0 -or $rh -le 0) { throw '截图区域超出屏幕范围' }
 $bmp = New-Object System.Drawing.Bitmap -ArgumentList $rw, $rh
 $g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Left + $rx, $b.Top + $ry, 0, 0, $bmp.Size)
+$g.CopyFromScreen($rx, $ry, 0, 0, $bmp.Size)
 $bmp.Save($env:ASTRA_SHOT, [System.Drawing.Imaging.ImageFormat]::Jpeg)
 $g.Dispose(); $bmp.Dispose()
 Write-Output ("{0}x{1}@{2},{3}" -f $rw, $rh, $rx, $ry)
@@ -476,14 +484,17 @@ Write-Output ("{0}x{1}@{2},{3}" -f $rw, $rh, $rx, $ry)
   const ox = m ? Number(m[3]) : 0;
   const oy = m ? Number(m[4]) : 0;
   const hasRegion = Boolean(region && region.w > 0 && region.h > 0);
-  const data = fs.readFileSync(file).toString('base64');
-  cleanupOldShots(dir);
+  let data = '';
+  try {
+    data = fs.readFileSync(file).toString('base64');
+  } finally {
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (_) {}
+  }
   const regionNote = hasRegion
     ? `这是屏幕区域 (${ox}, ${oy}, ${w}x${h}) 的截图；图中坐标 (px, py) 对应的整屏坐标为 (${ox}+px, ${oy}+py)。`
     : '打开的是主显示屏，鼠标坐标直接使用这张截图的像素坐标，左上角为 (0,0)。';
   return {
-    result: `截图成功：${hasRegion ? '区域' : '屏幕'} ${w}x${h} 像素。${regionNote}截图文件：${file}`,
-    file,
+    result: `截图成功：${hasRegion ? '区域' : '屏幕'} ${w}x${h} 像素。${regionNote}（截图仅保存在内存，不落盘）`,
     images: [{ mime: 'image/jpeg', data }],
   };
 }
@@ -1094,4 +1105,390 @@ function getBrowserDom() {
   });
 }
 
-module.exports = { screenshot, click, drag, typeText, keyPress, scroll, ocrImage, ocrImageBoxes, getAxTree, compileSwiftOnce, openApp, getBrowserDom, screenSize, axAct, axGeometry };
+async function mouseMove(x, y, opts = {}) {
+  const px = Math.round(Number(x));
+  const py = Math.round(Number(y));
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return { error: 'mouseMove 需要有效坐标' };
+  const duration = Math.max(0, Math.min(1200, Number(opts && opts.duration_ms !== undefined ? opts.duration_ms : 220) || 0));
+  if (IS_MAC) {
+    const c = compileSwiftOnce('mouse-move-mac.swift', 'astra-mouse-move');
+    if (c.error) return { error: c.error };
+    const r = await runCmd(c.bin, [String(px), String(py), String(Math.round(duration))], { timeout: 8000 });
+    if (r.code !== 0) return { error: decodeText(r.stderr) || '鼠标移动失败' };
+    return { ok: true, result: duration > 0 ? `已沿自然轨迹移动到 (${px}, ${py})（${duration}ms）` : `已移动到 (${px}, ${py})` };
+  }
+  if (IS_WIN) {
+    const steps = Math.max(1, Math.min(36, Math.round(duration / 12) || 1));
+    const script = `${PS_DEFS}Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+public class AstraMove {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  public static void Run(int x, int y, int steps, int ms) {
+    SetProcessDPIAware();
+    var p = System.Windows.Forms.Cursor.Position;
+    int sx = p.X, sy = p.Y;
+    double dx = x - sx, dy = y - sy;
+    double dist = Math.Max(1.0, Math.Sqrt(dx * dx + dy * dy));
+    double bend = Math.Min(36.0, Math.Max(4.0, dist * 0.045));
+    double cx = (sx + x) / 2.0 - dy / dist * bend;
+    double cy = (sy + y) / 2.0 + dx / dist * bend;
+    for (int i = 1; i <= steps; i++) {
+      double t = (double)i / steps;
+      double e = t * t * (3 - 2 * t);
+      double bx = (1 - e) * (1 - e) * sx + 2 * (1 - e) * e * cx + e * e * x;
+      double by = (1 - e) * (1 - e) * sy + 2 * (1 - e) * e * cy + e * e * y;
+      SetCursorPos((int)Math.Round(bx), (int)Math.Round(by));
+      Thread.Sleep(Math.Max(4, ms));
+    }
+    SetCursorPos(x, y);
+  }
+}
+"@
+[AstraMove]::Run(${px}, ${py}, ${steps}, ${Math.max(4, Math.round(duration / steps) || 4)})
+Write-Output 'ok'`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_UTF8_PREFIX + script], { timeout: 12000 });
+    if (r.code !== 0) return { error: decodeText(r.stderr) || '鼠标移动失败' };
+    return { ok: true, result: duration > 0 ? `已沿自然轨迹移动到 (${px}, ${py})（${duration}ms）` : `已移动到 (${px}, ${py})` };
+  }
+  return { error: '当前平台不支持 mouse_move' };
+}
+
+async function mousePosition() {
+  if (IS_MAC) {
+    const script = `
+ObjC.import('ApplicationServices');
+ObjC.import('CoreGraphics');
+var p = $.CGEventGetLocation($.CGEventCreate(null));
+JSON.stringify({ ok: true, x: Math.round(p.x), y: Math.round(p.y) });`;
+    const r = await runCmd('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 5000 });
+    try { return JSON.parse((r.stdout || '').trim()); } catch (_) { return { ok: false, error: '读取鼠标位置失败' }; }
+  }
+  if (IS_WIN) {
+    const script = `${PS_DEFS}[System.Windows.Forms.Cursor]::Position | ForEach-Object { Write-Output ("{0},{1}" -f $_.X, $_.Y) }`;
+    const r = await psRun(script, {}, 6000);
+    const m = String(r.stdout || '').match(/(-?\d+)\s*,\s*(-?\d+)/);
+    if (r.code === 0 && m) return { ok: true, x: Number(m[1]), y: Number(m[2]) };
+    return { ok: false, error: decodeText(r.stderr) || '读取鼠标位置失败' };
+  }
+  return { ok: false, error: '当前平台不支持 mousePosition' };
+}
+
+async function readClipboard() {
+  if (IS_MAC) {
+    const r = await runCmd('pbpaste', [], { timeout: 4000 });
+    if (r.code !== 0) return { error: '读取剪贴板失败：' + (r.stderr || '').slice(0, 200) };
+    return { text: decodeText(r.stdout || '') };
+  }
+  if (IS_WIN) {
+    const script = `${PS_UTF8_PREFIX}$s = Get-Clipboard -Raw; if ($null -eq $s) { $s = '' }; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s))`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 6000 });
+    if (r.code !== 0) return { error: '读取剪贴板失败：' + decodeText(r.stderr).slice(0, 200) };
+    try { return { text: Buffer.from(String(r.stdout || '').trim(), 'base64').toString('utf8') }; } catch (_) { return { error: '读取剪贴板失败：解码错误' }; }
+  }
+  return { error: '当前平台暂不支持读取剪贴板' };
+}
+
+async function writeClipboard(text) {
+  const str = String(text == null ? '' : text);
+  if (IS_MAC) {
+    const r = await runCmd('pbcopy', [], { input: str, timeout: 5000 });
+    if (r.code !== 0) return { error: '写入剪贴板失败：' + (r.stderr || '').slice(0, 200) };
+    return { ok: true };
+  }
+  if (IS_WIN) {
+    const b64 = Buffer.from(str, 'utf8').toString('base64');
+    const script = `${PS_UTF8_PREFIX}Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))); Write-Output 'ok'`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 6000 });
+    if (r.code !== 0) return { error: '写入剪贴板失败：' + decodeText(r.stderr).slice(0, 200) };
+    return { ok: true };
+  }
+  return { error: '当前平台暂不支持写入剪贴板' };
+}
+
+/** 把内存里的图片写到临时文件，交给 OCR，然后立刻删除（不长期落盘） */
+async function withTempImage(dataBase64, mime, fn) {
+  const dir = shotDir();
+  const ext = /png/i.test(String(mime || '')) ? '.png' : '.jpg';
+  const file = path.join(dir, `ocr-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1000)}${ext}`);
+  try {
+    fs.writeFileSync(file, Buffer.from(String(dataBase64 || ''), 'base64'));
+    return await fn(file);
+  } finally {
+    try { if (fs.existsSync(file)) fs.unlinkSync(file); } catch (_) {}
+  }
+}
+
+async function ocrImageData(dataBase64, mime) {
+  return withTempImage(dataBase64, mime, (file) => ocrImage(file));
+}
+
+async function ocrImageBoxesData(dataBase64, mime) {
+  return withTempImage(dataBase64, mime, (file) => ocrImageBoxes(file));
+}
+
+async function browserTabs(action, opts = {}) {
+  const act = String(action || 'list').toLowerCase();
+  const index = Math.max(1, Math.round(Number(opts.index || opts.tab || 1) || 1));
+  const url = String(opts.url || '');
+  if (IS_MAC) {
+    let front = '';
+    try {
+      const f = await runCmd('osascript', ['-e', 'tell application "System Events" to get name of first application process whose frontmost is true'], { timeout: 3000 });
+      front = (f.stdout || '').trim();
+    } catch (_) {}
+    let appName = '';
+    let kind = '';
+    if (/Safari/i.test(front)) { appName = 'Safari'; kind = 'safari'; }
+    else if (/Google Chrome/i.test(front)) { appName = 'Google Chrome'; kind = 'chrome'; }
+    else if (/Microsoft Edge/i.test(front)) { appName = 'Microsoft Edge'; kind = 'chrome'; }
+    else if (/Brave/i.test(front)) { appName = 'Brave Browser'; kind = 'chrome'; }
+    else if (/Arc/i.test(front)) { appName = 'Arc'; kind = 'chrome'; }
+    else if (/Firefox/i.test(front)) { appName = 'Firefox'; kind = 'firefox'; }
+    if (!kind) return { error: '当前前台不是受支持的浏览器（Safari / Chrome / Edge / Brave / Arc / Firefox）' };
+    if (kind === 'firefox') {
+      const c = compileSwiftOnce('tabs-mac.swift', 'astra-tabs');
+      if (c.error) return { error: 'Firefox 标签页辅助工具不可用：' + c.error };
+      const args = [c.bin, act, 'Firefox', String(index)];
+      const r = await runCmd(args[0], args.slice(1), { timeout: 9000 });
+      const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+      let j = null;
+      try { j = JSON.parse(raw); } catch (_) {}
+      if (j && j.ok) return Object.assign({ app: 'Firefox' }, j);
+      return { error: (j && j.error) || ('Firefox 标签页操作失败：' + (decodeText(r.stderr) || raw || '没有输出').slice(0, 180)) };
+    }
+    const isSafari = kind === 'safari';
+    if (act === 'list') {
+      const script = isSafari
+        ? `tell application "Safari"\nif (count of windows) is 0 then return "__NONE__"\nset w to front window\nset out to ""\nrepeat with i from 1 to count of tabs of w\nset t to tab i of w\nset out to out & i & tab & (URL of t) & tab & (name of t) & linefeed\nend repeat\nif (count of tabs of w) > 0 then set out to out & "ACTIVE\\t" & (index of current tab of w)\nreturn out\nend tell`
+        : `tell application ${asAppleScriptString(appName)}\nif (count of windows) is 0 then return "__NONE__"\nset w to front window\nset out to ""\nrepeat with i from 1 to count of tabs of w\nset t to tab i of w\nset out to out & i & tab & (URL of t) & tab & (title of t) & linefeed\nend repeat\nif (count of tabs of w) > 0 then set out to out & "ACTIVE\\t" & (active tab index of w)\nreturn out\nend tell`;
+      const r = await runCmd('osascript', ['-e', script], { timeout: 6000 });
+      if (r.code !== 0) return { error: '读取标签页失败：' + decodeText(r.stderr).slice(0, 200) };
+      const raw = String(r.stdout || '').trim();
+      if (!raw || raw === '__NONE__') return { ok: true, app: appName, tabs: [], active: 0 };
+      const tabs = [];
+      let active = 0;
+      for (const line of raw.split(/\r?\n/)) {
+        const p = line.split('\t');
+        if (p[0] === 'ACTIVE') { active = Number(p[1]) || 0; continue; }
+        tabs.push({ index: Number(p[0]) || tabs.length + 1, url: p[1] || '', title: p[2] || '' });
+      }
+      return { ok: true, app: appName, active, tabs };
+    }
+    if (act === 'new') {
+      if (!url) return { error: 'browser_tabs new 需要 url' };
+      const script = `tell application ${asAppleScriptString(appName)}\nopen location ${asAppleScriptString(url)}\nend tell`;
+      const r = await runCmd('osascript', ['-e', script], { timeout: 6000 });
+      if (r.code !== 0) return { error: '新建标签页失败：' + decodeText(r.stderr).slice(0, 200) };
+      return { ok: true, app: appName, action: 'new', url };
+    }
+    if (act === 'switch') {
+      const script = isSafari
+        ? `tell application "Safari"\nset w to front window\nset current tab of w to tab ${index} of w\nend tell`
+        : `tell application ${asAppleScriptString(appName)}\nset active tab index of front window to ${index}\nend tell`;
+      const r = await runCmd('osascript', ['-e', script], { timeout: 6000 });
+      if (r.code !== 0) return { error: '切换标签页失败：' + decodeText(r.stderr).slice(0, 200) };
+      return { ok: true, app: appName, action: 'switch', index };
+    }
+    if (act === 'close') {
+      const script = isSafari
+        ? `tell application "Safari"\nclose tab ${index} of front window\nend tell`
+        : `tell application ${asAppleScriptString(appName)}\nclose tab ${index} of front window\nend tell`;
+      const r = await runCmd('osascript', ['-e', script], { timeout: 6000 });
+      if (r.code !== 0) return { error: '关闭标签页失败：' + decodeText(r.stderr).slice(0, 200) };
+      return { ok: true, app: appName, action: 'close', index };
+    }
+    return { error: '未知 browser_tabs 动作：' + act + '（支持 list / switch / close / new）' };
+  }
+  if (IS_WIN) {
+    if (act === 'new' && url) return await openApp(url);
+    if (!['list', 'switch', 'close'].includes(act)) return { error: '未知 browser_tabs 动作：' + act + '（支持 list / switch / close / new）' };
+    // Windows：用 UIAutomation 枚举浏览器窗口的 TabItem，选中/关闭指定标签页；Firefox 同样适用
+    const script = `$ErrorActionPreference='SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class WinTabsAstra {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+"@
+$fg = [WinTabsAstra]::GetForegroundWindow()
+$procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '^(chrome|msedge|brave|firefox|opera)$' })
+$all = @()
+$fgRoot = $null; $fgItems = $null; $fgProc = $null
+foreach ($p in $procs) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if (-not $root) { continue }
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    if (-not $items -or $items.Count -eq 0) { continue }
+    $tabs = @()
+    for ($i = 0; $i -lt $items.Count; $i++) {
+      $it = $items.Item($i)
+      $sel = $false
+      try {
+        $sp = $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+        if ($sp) { $sel = [bool]$sp.Current.IsSelected }
+      } catch {}
+      if (-not $sel) {
+        try { $sel = [bool]$it.Current.HasKeyboardFocus } catch {}
+      }
+      $tabs += @{ index = ($i + 1); title = [string]$it.Current.Name; url = ''; active = $sel }
+    }
+    $all += @{ process = $p.ProcessName; pid = $p.Id; window = [string]$p.MainWindowTitle; tabs = $tabs }
+    if ([IntPtr]$p.MainWindowHandle -eq [IntPtr]$fg) { $fgRoot = $root; $fgItems = $items; $fgProc = $p }
+  } catch {}
+}
+$action = '${act}'
+$idx = ${index}
+$chosen = $null; $chosenRoot = $null; $chosenItems = $null; $chosenProc = $null
+if ($fgItems) { $chosen = $fgRoot; $chosenRoot = $fgRoot; $chosenItems = $fgItems; $chosenProc = $fgProc }
+elseif ($procs.Count -gt 0 -and $all.Count -gt 0) {
+  $first = $all[0]
+  $p = $procs | Where-Object { $_.Id -eq $first.pid } | Select-Object -First 1
+  if ($p) {
+    $chosenProc = $p
+    $chosenRoot = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
+    $chosenItems = $chosenRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+  }
+}
+if ($action -eq 'list') {
+  $activeApp = if ($fgProc) { $fgProc.ProcessName } elseif ($all.Count -gt 0) { $all[0].process } else { '' }
+  @{ ok = $true; app = $activeApp; windows = @($all); tabs = if ($all.Count -gt 0) { @($all[0].tabs) } else { @() }; source = 'uia' } | ConvertTo-Json -Depth 6 -Compress
+  exit 0
+}
+if (-not $chosenItems -or $chosenItems.Count -eq 0) { @{ ok = $false; error = '没有找到可枚举标签页的浏览器窗口（请先打开 Chrome / Edge / Brave / Firefox）' } | ConvertTo-Json -Compress; exit 0 }
+$i = [Math]::Max(0, [Math]::Min($chosenItems.Count - 1, $idx - 1))
+$item = $chosenItems.Item($i)
+$selected = $false
+try {
+  $sp = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+  if ($sp) { $sp.Select(); $selected = $true }
+} catch {}
+if (-not $selected) {
+  try {
+    $ip = $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    if ($ip) { $ip.Invoke(); $selected = $true }
+  } catch {}
+}
+if ($chosenProc -and $chosenProc.MainWindowHandle) { [WinTabsAstra]::SetForegroundWindow([IntPtr]$chosenProc.MainWindowHandle) | Out-Null }
+Start-Sleep -Milliseconds 150
+if ($action -eq 'close') {
+  [System.Windows.Forms.SendKeys]::SendWait('^w')
+  @{ ok = $true; app = $chosenProc.ProcessName; action = 'close'; index = ($i + 1); title = [string]$item.Current.Name; source = 'uia' } | ConvertTo-Json -Compress
+} else {
+  @{ ok = [bool]$selected; app = $chosenProc.ProcessName; action = 'switch'; index = ($i + 1); title = [string]$item.Current.Name; source = 'uia' } | ConvertTo-Json -Compress
+}`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 12000 });
+    const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+    let j = null;
+    try { j = JSON.parse(raw); } catch (_) {}
+    if (j && j.ok) {
+      if (act === 'list') {
+        const tabs = Array.isArray(j.tabs) ? j.tabs : [];
+        let active = 0;
+        for (const t of tabs) if (t && t.active) active = Number(t.index) || 0;
+        return { ok: true, app: j.app || '', active, tabs, windows: Array.isArray(j.windows) ? j.windows : [], source: 'uia' };
+      }
+      return Object.assign({ app: j.app || '' }, j);
+    }
+    return { error: (j && j.error) || ('Windows 标签页操作失败：' + (decodeText(r.stderr) || raw || '没有输出').slice(0, 180)) };
+  }
+  return { error: '当前平台不支持浏览器标签页管理' };
+}
+
+async function windowState(stateName, app) {
+  const want = String(stateName || '').toLowerCase();
+  if (!['maximize', 'minimize', 'restore', 'normal'].includes(want)) return { error: 'state 必须是 maximize / minimize / restore' };
+  const nm = String(app || '').trim();
+  if (IS_MAC) {
+    const proc = nm ? `application process "${nm.replace(/"/g, '\\"')}"` : 'first application process whose frontmost is true';
+    const action = want === 'maximize'
+      ? 'set value of attribute "AXFullScreen" of w to true'
+      : want === 'minimize'
+        ? 'set value of attribute "AXMinimized" of w to true'
+        : 'set value of attribute "AXMinimized" of w to false\n    try\n      set value of attribute "AXFullScreen" of w to false\n    end try';
+    const script = `tell application "System Events"\n  set p to ${proc}\n  set frontmost of p to true\n  set w to front window of p\n  ${action}\n  return name of p\nend tell`;
+    const r = await runCmd('osascript', ['-e', script], { timeout: 8000 });
+    if (r.code !== 0) return { error: '窗口状态切换失败：' + decodeText(r.stderr).slice(0, 200) };
+    return { ok: true, app: String(r.stdout || nm || '').trim(), state: want };
+  }
+  if (IS_WIN) {
+    const cmd = want === 'maximize' ? 3 : want === 'minimize' ? 6 : 9;
+    const script = `${PS_UTF8_PREFIX}Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class WinShowAstra {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd,int nCmdShow);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$h = [WinShowAstra]::GetForegroundWindow()
+$name = '${nm.replace(/'/g, "''")}'
+if ($name) { $p = Get-Process | Where-Object { $_.ProcessName -like "*$name*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $h = $p.MainWindowHandle } }
+[WinShowAstra]::ShowWindow($h, ${cmd}) | Out-Null
+Write-Output 'ok'`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 9000 });
+    if (r.code !== 0) return { error: '窗口状态切换失败：' + decodeText(r.stderr).slice(0, 200) };
+    return { ok: true, app: nm, state: want };
+  }
+  return { error: '当前系统不支持窗口状态切换' };
+}
+
+async function windowTile(position, app) {
+  const pos = String(position || 'left').toLowerCase();
+  const sc = await screenSize();
+  const sw = Number(sc.w) || 1440;
+  const sh = Number(sc.h) || 900;
+  const sx = Number(sc.x) || 0;
+  const sy = Number(sc.y) || 0;
+  const hw = Math.round(sw / 2), hh = Math.round(sh / 2);
+  const layouts = {
+    left: { x: sx, y: sy, w: hw, h: sh }, right: { x: sx + hw, y: sy, w: sw - hw, h: sh },
+    top: { x: sx, y: sy, w: sw, h: hh }, bottom: { x: sx, y: sy + hh, w: sw, h: sh - hh },
+    'top-left': { x: sx, y: sy, w: hw, h: hh }, 'top-right': { x: sx + hw, y: sy, w: sw - hw, h: hh },
+    'bottom-left': { x: sx, y: sy + hh, w: hw, h: sh - hh }, 'bottom-right': { x: sx + hw, y: sy + hh, w: sw - hw, h: sh - hh },
+    center: { x: sx + Math.round(sw * 0.15), y: sy + Math.round(sh * 0.12), w: Math.round(sw * 0.7), h: Math.round(sh * 0.76) },
+    full: { x: sx, y: sy, w: sw, h: sh },
+  };
+  const b = layouts[pos];
+  if (!b) return { error: 'position 必须是 left/right/top/bottom/top-left/top-right/bottom-left/bottom-right/center/full' };
+  const nm = String(app || '').trim();
+  if (IS_MAC) {
+    const proc = nm ? `application process "${nm.replace(/"/g, '\\"')}"` : 'first application process whose frontmost is true';
+    const script = `tell application "System Events"\n  set p to ${proc}\n  set frontmost of p to true\n  tell p\n    set position of front window to {${b.x}, ${b.y}}\n    set size of front window to {${b.w}, ${b.h}}\n  end tell\n  return name of p\nend tell`;
+    const r = await runCmd('osascript', ['-e', script], { timeout: 8000 });
+    if (r.code !== 0) return { error: '窗口并排失败：' + decodeText(r.stderr).slice(0, 200) };
+    return { ok: true, app: String(r.stdout || nm || '').trim(), position: pos, window: b };
+  }
+  if (IS_WIN) {
+    const script = `${PS_UTF8_PREFIX}Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class WinTileAstra {
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd,int X,int Y,int W,int H,bool repaint);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+}
+"@
+$h = [WinTileAstra]::GetForegroundWindow()
+$name = '${nm.replace(/'/g, "''")}'
+if ($name) { $p = Get-Process | Where-Object { $_.ProcessName -like "*$name*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1; if ($p) { $h = $p.MainWindowHandle } }
+[WinTileAstra]::MoveWindow($h, ${b.x}, ${b.y}, ${b.w}, ${b.h}, $true) | Out-Null
+Write-Output 'ok'`;
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 9000 });
+    if (r.code !== 0) return { error: '窗口并排失败：' + decodeText(r.stderr).slice(0, 200) };
+    return { ok: true, app: nm, position: pos, window: b };
+  }
+  return { error: '当前系统不支持窗口并排' };
+}
+
+module.exports = {
+  screenshot, click, drag, typeText, keyPress, scroll, mouseMove, mousePosition,
+  readClipboard, writeClipboard, ocrImage, ocrImageData, ocrImageBoxes, ocrImageBoxesData,
+  getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
+};

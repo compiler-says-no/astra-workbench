@@ -12,13 +12,14 @@
  *  - Skydive 运行期间的全局快捷键（急停、暂停/继续）
  */
 
-const { app, BrowserWindow, Menu, shell, dialog, ipcMain, globalShortcut, screen, systemPreferences } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, ipcMain, globalShortcut, screen, systemPreferences, clipboard } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const voicePref = require('../src/voice');
+const astraScreen = require('../src/screen');
 
 const APP_NAME = 'Astra 工作台';
 const HOST = '127.0.0.1';
@@ -26,8 +27,8 @@ const PORT = Number(process.env.PORT || 3210);
 const URL = `http://${HOST}:${PORT}`;
 
 let mainWindow = null;
-let overlayWin = null;
-let overlayReady = null;
+const overlayWins = new Map(); // displayId -> { win, ready }
+let overlayWatch = { timer: null, windowId: null, bounds: null };
 let barWin = null;
 let barReady = null;
 let serverStartedHere = false;
@@ -255,52 +256,327 @@ function createWindow(opts = {}) {
 
 /* ------------------------------ Skydive 桌面能力 ------------------------------ */
 
+// 共享源列表：屏幕来自 Electron screen，窗口来自原生窗口枚举（macOS CGWindowList / Windows EnumWindows）
+const shareSourcesCache = { at: 0, data: null };
+let shareSourcesPending = null;
+
+function runJsonLines(bin, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (_) {
+      resolve([]);
+      return;
+    }
+    let out = '';
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      const rows = [];
+      for (const line of String(out).split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t) continue;
+        try {
+          const j = JSON.parse(t);
+          if (j && Number.isFinite(Number(j.id))) rows.push(j);
+        } catch (_) {}
+      }
+      resolve(rows);
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch (_) {}
+      finish();
+    }, timeoutMs || 4500);
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.stderr.on('data', () => {});
+    child.on('error', () => { clearTimeout(timer); finish(); });
+    child.on('close', () => { clearTimeout(timer); finish(); });
+  });
+}
+
+async function listNativeWindows() {
+  if (process.platform === 'darwin') {
+    const c = astraScreen.compileSwiftOnce('windows-mac.swift', 'astra-windows');
+    if (c.error) return [];
+    return await runJsonLines(c.bin, [], 3500);
+  }
+  if (process.platform === 'win32') {
+    return await runJsonLines('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'windows-win.ps1')], 5000);
+  }
+  return [];
+}
+
+function displaySources() {
+  const primary = screen.getPrimaryDisplay();
+  return screen.getAllDisplays().map((d, i) => ({
+    key: 'display:' + d.id,
+    kind: 'display',
+    id: d.id,
+    name: `屏幕 ${i + 1}${d.id === primary.id ? '（主屏）' : ''}`,
+    bounds: { x: d.bounds.x, y: d.bounds.y, w: d.bounds.width, h: d.bounds.height },
+    workArea: { x: d.workArea.x, y: d.workArea.y, w: d.workArea.width, h: d.workArea.height },
+    scaleFactor: d.scaleFactor || 1,
+    primary: d.id === primary.id,
+  }));
+}
+
+function findDisplayForRect(rect) {
+  const displays = screen.getAllDisplays();
+  if (!rect || !displays.length) return screen.getPrimaryDisplay();
+  const cx = Number(rect.x || 0) + Number(rect.w || rect.width || 0) / 2;
+  const cy = Number(rect.y || 0) + Number(rect.h || rect.height || 0) / 2;
+  const hit = displays.find((d) => cx >= d.bounds.x && cx < d.bounds.x + d.bounds.width && cy >= d.bounds.y && cy < d.bounds.y + d.bounds.height);
+  if (hit) return hit;
+  let best = displays[0];
+  let bestArea = -1;
+  for (const d of displays) {
+    const b = d.bounds;
+    const x1 = Math.max(b.x, Number(rect.x || 0));
+    const y1 = Math.max(b.y, Number(rect.y || 0));
+    const x2 = Math.min(b.x + b.width, Number(rect.x || 0) + Number(rect.w || rect.width || 0));
+    const y2 = Math.min(b.y + b.height, Number(rect.y || 0) + Number(rect.h || rect.height || 0));
+    const area = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+    if (area > bestArea) { bestArea = area; best = d; }
+  }
+  return best;
+}
+
+async function listShareSources(force) {
+  const now = Date.now();
+  if (!force && shareSourcesCache.data && now - shareSourcesCache.at < 1800) return shareSourcesCache.data;
+  if (shareSourcesPending && !force) return shareSourcesPending;
+  shareSourcesPending = (async () => {
+    const displays = displaySources();
+    const raw = await listNativeWindows();
+    const own = [APP_NAME, 'Astra 工作台', 'Electron', 'astra-workbench'];
+    const windows = raw
+      .map((w) => ({
+        key: 'window:' + w.id,
+        kind: 'window',
+        id: Number(w.id),
+        app: String(w.app || ''),
+        title: String(w.title || w.app || '未命名窗口'),
+        name: (w.title ? `${w.app} · ${w.title}` : String(w.app || '未命名窗口')).slice(0, 90),
+        bounds: { x: Math.round(Number(w.x) || 0), y: Math.round(Number(w.y) || 0), w: Math.round(Number(w.w) || 0), h: Math.round(Number(w.h) || 0) },
+        pid: Number(w.pid) || 0,
+      }))
+      .filter((w) => w.bounds.w >= 120 && w.bounds.h >= 80)
+      .filter((w) => !own.some((n) => w.app.toLowerCase().includes(n.toLowerCase())))
+      .slice(0, 30);
+    const data = { ok: true, at: Date.now(), platform: process.platform, displays, windows };
+    shareSourcesCache.at = now;
+    shareSourcesCache.data = data;
+    return data;
+  })();
+  try {
+    return await shareSourcesPending;
+  } finally {
+    shareSourcesPending = null;
+  }
+}
+
+// 查询某个窗口的实时位置；窗口已关闭返回 {ok:false, code:'window-closed'}
+async function getWindowBounds(windowId) {
+  const id = Number(windowId);
+  if (!Number.isFinite(id)) return { ok: false, error: '无效的窗口 id' };
+  shareSourcesCache.at = 0;
+  const data = await listShareSources(true);
+  const w = (data.windows || []).find((x) => Number(x.id) === id);
+  if (!w) return { ok: false, code: 'window-closed', error: '目标窗口已关闭或不可见' };
+  return { ok: true, window: w, bounds: w.bounds, app: w.app, title: w.title };
+}
+
+const SHORTCUT_DEFAULTS = { stop: 'CommandOrControl+Shift+Space', pause: 'CommandOrControl+Shift+P', ptt: 'CommandOrControl+Shift+U' };
+let activeShortcutKeys = [];
+function shortcutConfigPath() {
+  const dir = process.env.ASTRA_DATA_DIR ? String(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch (_) {}
+  return path.join(dir, 'shortcuts.json');
+}
+function loadShortcutConfig() {
+  const out = { ...SHORTCUT_DEFAULTS };
+  try {
+    const raw = JSON.parse(fs.readFileSync(shortcutConfigPath(), 'utf8'));
+    for (const k of Object.keys(SHORTCUT_DEFAULTS)) {
+      if (raw && typeof raw[k] === 'string' && raw[k].trim()) out[k] = raw[k].trim();
+    }
+  } catch (_) {}
+  return out;
+}
+function saveShortcutConfig(next) {
+  const cfg = { ...SHORTCUT_DEFAULTS };
+  for (const k of Object.keys(SHORTCUT_DEFAULTS)) {
+    if (next && typeof next[k] === 'string' && next[k].trim()) cfg[k] = next[k].trim().slice(0, 80);
+  }
+  try { fs.writeFileSync(shortcutConfigPath(), JSON.stringify(cfg, null, 2)); } catch (_) {}
+  return cfg;
+}
+
 function sendSkydiveCommand(cmd) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('skydive:command', cmd);
   }
 }
 
+// 按住说话（Hold-to-Talk）：Electron globalShortcut 只有按下没有松开，
+// 因此用原生监听器观察 Cmd/Ctrl+Shift+U 的 down/up；原生不可用时回退为旧版点按切换。
+const PTU_KEY = 'CommandOrControl+Shift+U';
+const pttHold = { proc: null, buf: '', active: false, fallbackRegistered: false };
+
+function stopPttHoldHelper() {
+  const proc = pttHold.proc;
+  pttHold.proc = null;
+  pttHold.buf = '';
+  pttHold.active = false;
+  if (proc && !proc.killed) {
+    try { proc.kill(); } catch (_) {}
+  }
+}
+
+function registerPttToggleFallback(accel) {
+  if (pttHold.fallbackRegistered) return true;
+  const key = accel || PTU_KEY;
+  try {
+    pttHold.fallbackRegistered = globalShortcut.register(key, () => sendSkydiveCommand({ type: 'ptt', source: 'shortcut' }));
+    if (pttHold.fallbackRegistered) activeShortcutKeys.push(key);
+  } catch (_) {
+    pttHold.fallbackRegistered = false;
+  }
+  return pttHold.fallbackRegistered;
+}
+
+function startPttHoldHelper() {
+  if (pttHold.proc && !pttHold.proc.killed) return true;
+  let bin = '';
+  let args = [];
+  if (process.platform === 'darwin') {
+    const c = astraScreen.compileSwiftOnce('ptt-mac.swift', 'astra-ptt');
+    if (c.error) return false;
+    bin = c.bin;
+  } else if (process.platform === 'win32') {
+    bin = 'powershell.exe';
+    args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'ptt-win.ps1')];
+  } else {
+    return false;
+  }
+  try {
+    const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    pttHold.proc = proc;
+    pttHold.buf = '';
+    pttHold.active = true;
+    proc.stdout.on('data', (chunk) => {
+      pttHold.buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = pttHold.buf.indexOf('\n')) !== -1) {
+        const line = pttHold.buf.slice(0, idx).trim();
+        pttHold.buf = pttHold.buf.slice(idx + 1);
+        if (!line) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev.type === 'ptt-down') sendSkydiveCommand({ type: 'ptt-down', source: 'hold' });
+          else if (ev.type === 'ptt-up') sendSkydiveCommand({ type: 'ptt-up', source: 'hold' });
+          else if (ev.type === 'error') throw new Error(ev.error || 'ptt-helper-error');
+        } catch (_) {
+          if (/NO_AX/.test(line)) {
+            stopPttHoldHelper();
+            if (skydiveShortcutsOn) registerPttToggleFallback();
+          }
+        }
+      }
+    });
+    proc.on('exit', () => {
+      if (pttHold.proc !== proc) return;
+      const wasDown = pttHold.active;
+      pttHold.proc = null;
+      pttHold.buf = '';
+      pttHold.active = false;
+      if (wasDown) sendSkydiveCommand({ type: 'ptt-up', source: 'hold-exit' });
+      // 监听器异常退出时回退为点按切换，确保语音快捷键仍可用
+      if (skydiveShortcutsOn) {
+        registerPttToggleFallback();
+        sendSkydiveCommand({ type: 'ptt-mode', mode: pttHold.fallbackRegistered ? 'toggle' : 'off' });
+      }
+    });
+    proc.on('error', () => {
+      if (pttHold.proc === proc) {
+        pttHold.proc = null;
+        pttHold.active = false;
+      }
+    });
+    return true;
+  } catch (_) {
+    pttHold.proc = null;
+    pttHold.active = false;
+    return false;
+  }
+}
+
 function setSkydiveShortcuts(active) {
-  const stopKey = 'CommandOrControl+Shift+Space';
-  const pauseKey = 'CommandOrControl+Shift+P';
-  if (!active) {
-    try {
-      globalShortcut.unregister(stopKey);
-      globalShortcut.unregister(pauseKey);
-    } catch (_) {
-      /* ignore */
+  const cfg = loadShortcutConfig();
+  const stopKey = cfg.stop;
+  const pauseKey = cfg.pause;
+  const pttKey = cfg.ptt;
+  const unregisterAll = () => {
+    const keys = new Set([SHORTCUT_DEFAULTS.stop, SHORTCUT_DEFAULTS.pause, SHORTCUT_DEFAULTS.ptt, ...activeShortcutKeys]);
+    for (const k of keys) {
+      try { globalShortcut.unregister(k); } catch (_) {}
     }
+    activeShortcutKeys = [];
+  };
+  if (!active) {
+    unregisterAll();
+    pttHold.fallbackRegistered = false;
+    stopPttHoldHelper();
     skydiveShortcutsOn = false;
-    return { active: false, stop: false, pause: false };
+    return { active: false, stop: false, pause: false, ptt: false, pttMode: 'off', keys: cfg };
   }
   // 幂等：先注销再注册，避免重复调用时被判定为被占用
-  try {
-    globalShortcut.unregister(stopKey);
-    globalShortcut.unregister(pauseKey);
-  } catch (_) {
-    /* ignore */
-  }
+  unregisterAll();
+  pttHold.fallbackRegistered = false;
+  stopPttHoldHelper();
   let stop = false;
   let pause = false;
   try {
     stop = globalShortcut.register(stopKey, () => sendSkydiveCommand({ type: 'stop', source: 'shortcut' }));
+    if (stop) activeShortcutKeys.push(stopKey);
   } catch (_) {
     stop = false;
   }
   try {
     pause = globalShortcut.register(pauseKey, () => sendSkydiveCommand({ type: 'toggle-pause', source: 'shortcut' }));
+    if (pause) activeShortcutKeys.push(pauseKey);
   } catch (_) {
     pause = false;
   }
-  skydiveShortcutsOn = Boolean(stop || pause);
-  return { active: true, stop, pause };
+  // 默认键优先使用原生按住说话；自定义键或原生不可用时回退点按式 PTT
+  let hold = false;
+  if (pttKey === PTU_KEY) hold = startPttHoldHelper();
+  const ptt = hold ? true : registerPttToggleFallback(pttKey);
+  skydiveShortcutsOn = Boolean(stop || pause || ptt);
+  return { active: true, stop, pause, ptt, pttMode: hold ? 'hold' : ptt ? 'toggle' : 'off', keys: cfg };
 }
 
-function ensureOverlayWindow() {
-  if (overlayWin && !overlayWin.isDestroyed()) return;
-  const b = screen.getPrimaryDisplay().bounds;
-  overlayWin = new BrowserWindow({
+function overlayDisplayFromPayload(payload) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  if (p.display_id !== undefined && p.display_id !== null && p.display_id !== '') {
+    const d = screen.getAllDisplays().find((x) => String(x.id) === String(p.display_id));
+    if (d) return d;
+  }
+  if (p.bounds && Number.isFinite(Number(p.bounds.x)) && Number.isFinite(Number(p.bounds.w || p.bounds.width))) {
+    return findDisplayForRect({ x: Number(p.bounds.x), y: Number(p.bounds.y), w: Number(p.bounds.w || p.bounds.width), h: Number(p.bounds.h || p.bounds.height) });
+  }
+  return screen.getPrimaryDisplay();
+}
+
+function ensureOverlayWindow(display) {
+  const d = display || screen.getPrimaryDisplay();
+  const key = String(d.id);
+  const exist = overlayWins.get(key);
+  if (exist && exist.win && !exist.win.isDestroyed()) return exist;
+  const b = d.bounds;
+  const win = new BrowserWindow({
     x: b.x,
     y: b.y,
     width: b.width,
@@ -325,57 +601,228 @@ function ensureOverlayWindow() {
       backgroundThrottling: false,
     },
   });
-  overlayWin.setIgnoreMouseEvents(true, { forward: false });
-  overlayWin.setAlwaysOnTop(true, 'screen-saver');
+  win.setIgnoreMouseEvents(true, { forward: false });
+  win.setAlwaysOnTop(true, 'screen-saver');
   if (process.platform === 'darwin') {
     try {
-      overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     } catch (_) {
       /* ignore */
     }
   }
   // 从屏幕捕获中排除，避免 AI 在截图里看到自己的动作光圈和叠加文字
   try {
-    overlayWin.setContentProtection(true);
+    win.setContentProtection(true);
   } catch (_) {
     /* ignore */
   }
-  overlayWin.on('closed', () => {
-    overlayWin = null;
-    overlayReady = null;
+  const entry = {
+    win,
+    displayId: d.id,
+    ready: new Promise((resolve) => {
+      win.webContents.once('did-finish-load', () => resolve());
+    }),
+  };
+  win.on('closed', () => {
+    const cur = overlayWins.get(key);
+    if (cur && cur.win === win) overlayWins.delete(key);
   });
-  overlayReady = new Promise((resolve) => {
-    overlayWin.webContents.once('did-finish-load', () => resolve());
-  });
-  overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
+  overlayWins.set(key, entry);
+  win.loadFile(path.join(__dirname, 'overlay.html'));
+  return entry;
+}
+
+function fitOverlayEntry(entry, display) {
+  if (!entry || !entry.win || entry.win.isDestroyed()) return;
+  const b = display.bounds;
+  try {
+    const cur = entry.win.getBounds();
+    if (cur.x !== b.x || cur.y !== b.y || cur.width !== b.width || cur.height !== b.height) entry.win.setBounds(b, false);
+  } catch (_) {
+    try { entry.win.setBounds(b, false); } catch (_) {}
+  }
+  if (!entry.win.isVisible()) entry.win.showInactive();
 }
 
 async function showOverlay(payload) {
-  ensureOverlayWindow();
-  await overlayReady;
-  if (!overlayWin || overlayWin.isDestroyed()) return false;
-  const b = screen.getPrimaryDisplay().bounds;
-  try {
-    overlayWin.setBounds(b, false);
-  } catch (_) {
-    /* ignore */
+  const p = payload && typeof payload === 'object' ? payload : {};
+  let display = overlayDisplayFromPayload(p);
+  if (p.window_id) {
+    const wb = await getWindowBounds(p.window_id);
+    if (wb && wb.ok) {
+      display = findDisplayForRect(wb.bounds);
+      if (!overlayWatch.windowId || Number(overlayWatch.windowId) !== Number(p.window_id)) startOverlayWatch(p.window_id, wb.bounds);
+    }
   }
-  if (!overlayWin.isVisible()) overlayWin.showInactive();
-  overlayWin.webContents.send('skydive:overlay-draw', payload || {});
+  const entry = ensureOverlayWindow(display);
+  await entry.ready;
+  if (!entry.win || entry.win.isDestroyed()) return false;
+  fitOverlayEntry(entry, display);
+  entry.win.webContents.send('skydive:overlay-draw', { ...p, bounds: display.bounds, display_id: display.id });
   return true;
 }
 
-function clearOverlay() {
-  if (overlayWin && !overlayWin.isDestroyed()) {
-    overlayWin.webContents.send('skydive:overlay-clear');
+function stopOverlayWatch() {
+  if (overlayWatch.timer) clearInterval(overlayWatch.timer);
+  overlayWatch = { timer: null, windowId: null, bounds: null };
+}
+
+function clearOverlay(opts) {
+  for (const entry of overlayWins.values()) {
+    if (entry.win && !entry.win.isDestroyed()) entry.win.webContents.send('skydive:overlay-clear');
   }
+  if (opts && opts.keepWatch) return true;
+  stopOverlayWatch();
   return true;
 }
 
 function hideOverlay() {
   clearOverlay();
-  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.hide();
+  for (const entry of overlayWins.values()) {
+    if (entry.win && !entry.win.isDestroyed()) entry.win.hide();
+  }
   return true;
+}
+
+// 绑定窗口的标注：每 650ms 检查一次窗口位置/是否关闭；移动超过 4px 或关闭立即清除标注并通知 Skydive 重新观察
+function startOverlayWatch(windowId, bounds) {
+  stopOverlayWatch();
+  const id = Number(windowId);
+  if (!Number.isFinite(id) || !bounds) return;
+  overlayWatch.windowId = id;
+  overlayWatch.bounds = { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h };
+  overlayWatch.timer = setInterval(async () => {
+    if (!overlayWatch.windowId) return;
+    const cur = await getWindowBounds(overlayWatch.windowId);
+    if (overlayWatch.windowId !== id) return;
+    if (!cur || !cur.ok) {
+      const wid = overlayWatch.windowId;
+      clearOverlay();
+      sendSkydiveCommand({ type: 'overlay-invalidated', reason: 'window-closed', window_id: wid });
+      return;
+    }
+    const b = cur.bounds;
+    const prev = overlayWatch.bounds;
+    if (prev && (Math.abs(b.x - prev.x) > 4 || Math.abs(b.y - prev.y) > 4 || Math.abs(b.w - prev.w) > 4 || Math.abs(b.h - prev.h) > 4)) {
+      const wid = overlayWatch.windowId;
+      clearOverlay();
+      sendSkydiveCommand({ type: 'overlay-invalidated', reason: 'window-moved', window_id: wid, bounds: b, window: cur.window });
+    }
+  }, 650);
+}
+
+// 通用标注层：支持多标注同时存在、自动消失、清空与窗口绑定（跨屏时选择目标窗口/坐标所在的屏幕窗口）
+async function showOverlayAnnotations(payload) {
+  const p = payload && typeof payload === 'object' ? { ...payload } : {};
+  let display = screen.getPrimaryDisplay();
+  let winInfo = null;
+  if (p.window_id) {
+    const wb = await getWindowBounds(p.window_id);
+    if (!wb || !wb.ok) {
+      clearOverlay();
+      return { ok: false, error: (wb && wb.error) || '目标窗口已关闭或不可见', code: 'window-closed' };
+    }
+    winInfo = wb;
+    display = findDisplayForRect(wb.bounds);
+    p.window_title = wb.title;
+    p.window_app = wb.app;
+    startOverlayWatch(p.window_id, wb.bounds);
+  } else {
+    display = overlayDisplayFromPayload(p);
+    if (p.bounds && Number.isFinite(Number(p.bounds.x)) && Number.isFinite(Number(p.bounds.w || p.bounds.width))) {
+      p.target_bounds = p.bounds;
+    }
+    stopOverlayWatch();
+  }
+  const entry = ensureOverlayWindow(display);
+  await entry.ready;
+  if (!entry.win || entry.win.isDestroyed()) return { ok: false, error: 'overlay-window-unavailable' };
+  fitOverlayEntry(entry, display);
+  entry.win.webContents.send('skydive:overlay-annotate', { ...p, bounds: display.bounds, display_id: display.id });
+  return { ok: true, count: Array.isArray(p.items) ? p.items.length : 1, display_id: display.id };
+}
+
+// 鼠标位置 + 最近复制/选中内容，供“这个/那里/刚才那个”指代解析使用
+function getPointerContext() {
+  let p = { x: 0, y: 0 };
+  try { p = screen.getCursorScreenPoint(); } catch (_) {}
+  let clip = '';
+  try { clip = String(clipboard.readText() || '').trim().slice(0, 500); } catch (_) {}
+  return { ok: true, x: p.x, y: p.y, clipboard: clip };
+}
+
+// Learn by Demonstration：全局录制用户点击/输入/窗口切换，并抓关键帧
+const demoRecorder = { proc: null, events: [], startedAt: 0, buf: '', frameAt: 0, frameBusy: false };
+function finishDemoRecord() {
+  const out = { ok: true, events: demoRecorder.events.slice(), started_at: demoRecorder.startedAt, duration_ms: demoRecorder.startedAt ? Date.now() - demoRecorder.startedAt : 0 };
+  demoRecorder.events = [];
+  demoRecorder.startedAt = 0;
+  demoRecorder.proc = null;
+  demoRecorder.buf = '';
+  return out;
+}
+function stopDemoRecorder() {
+  const proc = demoRecorder.proc;
+  if (proc && !proc.killed) {
+    try { proc.kill(); } catch (_) {}
+  }
+  return finishDemoRecord();
+}
+function pushDemoEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  ev.ts = Number(ev.ts) || Date.now();
+  demoRecorder.events.push(ev);
+  if (demoRecorder.events.length > 2000) demoRecorder.events.shift();
+  // 点击/窗口切换附近抓取关键帧（节流 1.2s，异步不阻塞事件流）
+  if ((ev.type === 'click' || ev.type === 'right_click' || ev.type === 'window_switch') && Date.now() - demoRecorder.frameAt > 1200 && !demoRecorder.frameBusy) {
+    demoRecorder.frameAt = Date.now();
+    demoRecorder.frameBusy = true;
+    astraScreen.screenshot().then((r) => {
+      demoRecorder.frameBusy = false;
+      if (r && r.file) demoRecorder.events.push({ ts: Date.now(), type: 'keyframe', file: r.file });
+    }).catch(() => { demoRecorder.frameBusy = false; });
+  }
+}
+function startDemoRecorder() {
+  if (demoRecorder.proc) stopDemoRecorder();
+  demoRecorder.events = [];
+  demoRecorder.startedAt = Date.now();
+  demoRecorder.buf = '';
+  demoRecorder.frameAt = 0;
+  let bin = '';
+  let args = [];
+  if (process.platform === 'darwin') {
+    const c = astraScreen.compileSwiftOnce('record-mac.swift', 'astra-record');
+    if (c.error) return { ok: false, error: '录制辅助程序不可用：' + c.error };
+    bin = c.bin;
+    args = [];
+  } else if (process.platform === 'win32') {
+    bin = 'powershell';
+    args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'record-win.ps1')];
+  } else {
+    return { ok: false, error: '当前系统暂不支持全局演示录制（支持 macOS / Windows）' };
+  }
+  try {
+    const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    demoRecorder.proc = proc;
+    proc.stdout.on('data', (chunk) => {
+      demoRecorder.buf += chunk.toString('utf8');
+      let idx;
+      while ((idx = demoRecorder.buf.indexOf('\n')) !== -1) {
+        const line = demoRecorder.buf.slice(0, idx).trim();
+        demoRecorder.buf = demoRecorder.buf.slice(idx + 1);
+        if (!line) continue;
+        try { pushDemoEvent(JSON.parse(line)); } catch (_) {}
+      }
+    });
+    proc.on('exit', () => { if (demoRecorder.proc === proc) demoRecorder.proc = null; });
+    proc.on('error', () => { demoRecorder.proc = null; });
+    pushDemoEvent({ ts: Date.now(), type: 'record_start' });
+    return { ok: true, platform: process.platform };
+  } catch (err) {
+    demoRecorder.proc = null;
+    return { ok: false, error: (err && err.message) || String(err) };
+  }
 }
 
 function ensureBarWindow() {
@@ -461,16 +908,21 @@ function hideBar() {
 }
 
 function destroyAuxWindows() {
-  for (const w of [overlayWin, barWin]) {
+  stopOverlayWatch();
+  for (const entry of overlayWins.values()) {
     try {
-      if (w && !w.isDestroyed()) w.destroy();
+      if (entry.win && !entry.win.isDestroyed()) entry.win.destroy();
     } catch (_) {
       /* ignore */
     }
   }
-  overlayWin = null;
+  overlayWins.clear();
+  try {
+    if (barWin && !barWin.isDestroyed()) barWin.destroy();
+  } catch (_) {
+    /* ignore */
+  }
   barWin = null;
-  overlayReady = null;
   barReady = null;
 }
 
@@ -807,7 +1259,7 @@ function requestStt(seconds, track) {
       resolve(r);
     };
     const vs = voicePref.getSettings();
-    const payload = JSON.stringify({ seconds: Number(seconds) || 8, locale: 'zh-CN', engine: vs.engine, whisperModel: vs.whisperModel });
+    const payload = JSON.stringify({ seconds: Number(seconds) || 8, locale: 'zh-CN', engine: vs.engine, whisperModel: vs.whisperModel, mixed: true });
     req = http.request(
       {
         host: HOST,
@@ -843,34 +1295,44 @@ function requestStt(seconds, track) {
 
 
 // P0：流式语音识别请求（SSE：partial 中间结果实时显示在悬浮图标，final 触发执行）
-function requestSttStream(seconds, track, onPartial) {
+// holder 可选：用于按住说话松键时提前结束，返回当前已识别到的 partial 文本
+function requestSttStream(seconds, track, onPartial, holder) {
   const fake = process.env.ASTRA_STT_FAKE;
   if (fake) {
     const items = fake.split('|');
     const item = items[voiceStandby.fakeIndex % items.length];
     voiceStandby.fakeIndex += 1;
     return new Promise((resolve) => {
-      setTimeout(() => {
+      const t = setTimeout(() => {
         const out = item === 'SILENT' ? { text: '', error: '没有听到说话声，请靠近麦克风再试一次。' } : { text: item };
         if (out.text && typeof onPartial === 'function') {
           try { onPartial(out.text); } catch (_) {}
         }
         resolve(out);
       }, item === 'SILENT' ? 300 : 250);
+      if (holder) holder.cancel = (text) => { clearTimeout(t); resolve({ text: String(text || '') }); };
     });
   }
   return new Promise((resolve) => {
     let done = false;
     let req = null;
     let buf = '';
+    let lastPartial = '';
     const finish = (r) => {
       if (done) return;
       done = true;
+      if (holder) holder.cancel = null;
       if (track && voiceStandby.currentReq === req) voiceStandby.currentReq = null;
       resolve(r);
     };
+    if (holder) {
+      holder.cancel = (text) => {
+        try { if (req) req.destroy(); } catch (_) {}
+        finish({ text: String(text != null ? text : lastPartial || '').trim() });
+      };
+    }
     const vs = voicePref.getSettings();
-    const payload = JSON.stringify({ seconds: Number(seconds) || 8, locale: 'zh-CN', engine: vs.engine, whisperModel: vs.whisperModel });
+    const payload = JSON.stringify({ seconds: Number(seconds) || 8, locale: 'zh-CN', engine: vs.engine, whisperModel: vs.whisperModel, mixed: true });
     req = http.request(
       {
         host: HOST,
@@ -891,17 +1353,20 @@ function requestSttStream(seconds, track, onPartial) {
             if (!line.startsWith('data:')) continue;
             try {
               const ev = JSON.parse(line.slice(5).trim());
-              if (ev.type === 'partial' && ev.text && typeof onPartial === 'function') {
-                try { onPartial(String(ev.text)); } catch (_) {}
+              if (ev.type === 'partial' && ev.text) {
+                lastPartial = String(ev.text).trim();
+                if (typeof onPartial === 'function') {
+                  try { onPartial(lastPartial); } catch (_) {}
+                }
               } else if (ev.type === 'final') {
-                finish({ text: String(ev.text || '') });
+                finish({ text: String(ev.text || lastPartial || '') });
               } else if (ev.type === 'error') {
                 finish({ error: String(ev.error || '语音识别失败') });
               }
             } catch (_) {}
           }
         });
-        res.on('end', () => finish({ text: '' }));
+        res.on('end', () => finish({ text: lastPartial || '' }));
       }
     );
     if (track) voiceStandby.currentReq = req;
@@ -909,7 +1374,11 @@ function requestSttStream(seconds, track, onPartial) {
       req.destroy();
       finish({ error: '语音识别超时' });
     });
-    req.on('error', (err) => finish({ error: '语音服务连接失败：' + (err && err.message ? err.message : String(err)) }));
+    req.on('error', (err) => {
+      // 按住说话松键会主动 destroy 请求，此时不应报连接失败
+      if (done) return;
+      finish({ error: '语音服务连接失败：' + (err && err.message ? err.message : String(err)) });
+    });
     req.write(payload);
     req.end();
   });
@@ -1214,20 +1683,96 @@ function showSkyIconMenu() {
   Menu.buildFromTemplate(items).popup({ window: skyIconWin });
 }
 
+let appTray = null;
+function setupTray() {
+  if (appTray) return appTray;
+  try {
+    const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+    let img = nativeImage.createFromPath(iconPath);
+    if (process.platform === 'darwin') img = img.resize({ width: 18, height: 18 });
+    appTray = new Tray(img);
+    appTray.setToolTip('Astra 工作台');
+    const rebuildMenu = () => {
+      const menu = Menu.buildFromTemplate([
+        { label: '打开 Astra 工作台', click: () => showMainPanel() },
+        {
+          label: 'Skydive：直接执行（Act）',
+          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'act' }); },
+        },
+        {
+          label: 'Skydive：边教边做（Guide）',
+          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'guide' }); },
+        },
+        {
+          label: 'Skydive：只观察问答（Watch）',
+          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'watch' }); },
+        },
+        { type: 'separator' },
+        {
+          label: voiceStandby.enabled ? '暂停语音聆听' : '继续语音聆听',
+          click: () => {
+            if (voiceStandby.enabled) {
+              voiceStandby.enabled = false;
+              stopVoiceLoop();
+              refreshVoiceStandby();
+            } else {
+              voiceStandby.enabled = true;
+              voiceStandby.blocked = false;
+              voiceStandby.blockedReason = '';
+              refreshVoiceStandby();
+            }
+            rebuildMenu();
+          },
+        },
+        { label: '退出 Astra 工作台', click: () => app.quit() },
+      ]);
+      appTray.setContextMenu(menu);
+    };
+    rebuildMenu();
+    appTray.on('click', () => showMainPanel());
+    appTray.on('double-click', () => showMainPanel());
+  } catch (_) {
+    appTray = null;
+  }
+  return appTray;
+}
+
 function setupSkydiveIpc() {
   ipcMain.handle('skydive:overlay-show', (_e, payload) => showOverlay(payload));
+  ipcMain.handle('skydive:overlay-annotate', (_e, payload) => showOverlayAnnotations(payload));
   ipcMain.handle('skydive:overlay-clear', () => clearOverlay());
   ipcMain.handle('skydive:overlay-hide', () => hideOverlay());
+  ipcMain.handle('skydive:pointer-context', () => getPointerContext());
+  ipcMain.handle('skydive:share-sources', (_e, force) => listShareSources(Boolean(force)));
+  ipcMain.handle('skydive:window-bounds', (_e, windowId) => getWindowBounds(windowId));
+  ipcMain.handle('skydive:demo-record-start', () => startDemoRecorder());
+  ipcMain.handle('skydive:demo-record-stop', () => stopDemoRecorder());
+  // 供本地 HTTP /api/overlay/* 与 Bridge MCP overlay_* 工具共用同一标注层
+  global.__astraOverlayHandler = async (action, payload) => {
+    if (action === 'annotate') return await showOverlayAnnotations(payload);
+    if (action === 'clear') { clearOverlay(); return true; }
+    if (action === 'hide') { hideOverlay(); return true; }
+    return false;
+  };
   ipcMain.handle('skydive:bar-show', (_e, state) => showBar(state));
   ipcMain.on('skydive:bar-update', (_e, state) => updateBar(state));
   ipcMain.on('skydive:bar-hide', () => hideBar());
-  ipcMain.on('skydive:bar-cmd', (_e, cmd) => sendSkydiveCommand(cmd || {}));
+  ipcMain.on('skydive:bar-cmd', (_e, cmd) => {
+    if (cmd && cmd.type === 'open-settings') showMainPanel();
+    sendSkydiveCommand(cmd || {});
+  });
   ipcMain.handle('skydive:set-active', (_e, active) => {
     const on = Boolean(active);
     if (!on) stopTakeoverMonitor();
     const res = setSkydiveShortcuts(on);
     onSkydiveActiveChanged(on);
     return res;
+  });
+  ipcMain.handle('skydive:get-shortcuts', () => ({ ok: true, config: loadShortcutConfig(), defaults: { ...SHORTCUT_DEFAULTS } }));
+  ipcMain.handle('skydive:set-shortcuts', (_e, next) => {
+    const config = saveShortcutConfig(next || {});
+    const reg = skydiveShortcutsOn ? setSkydiveShortcuts(true) : null;
+    return { ok: true, config, defaults: { ...SHORTCUT_DEFAULTS }, registration: reg };
   });
 
   // P0：AI 正在执行时检测用户移动鼠标接管；AI 自己的点击/拖拽前调用 aiInput 刷新基线
@@ -1554,13 +2099,47 @@ function setupSkydiveIpc() {
   // 悬浮控制条上的语音插话 / 面板语音输入：由主进程请求本地 /api/stt，避免 file:// 页面跨域
   ipcMain.handle('skydive:stt', (_e, seconds) => requestStt(seconds, false));
   // 面板内 Skydive 语音输入：流式识别，partial 实时推给渲染层写入任务输入框
-  ipcMain.handle('skydive:stt-stream', async (e, seconds) => {
+  let panelSttHolder = null;
+  let panelSttPendingAbortAt = 0;
+  ipcMain.handle('skydive:stt-stream', async (e, payload) => {
     const sender = e.sender;
-    return await requestSttStream(seconds || 15, false, (partial) => {
-      try {
-        if (sender && !sender.isDestroyed()) sender.send('skydive:stt-partial', { text: String(partial || '') });
-      } catch (_) {}
-    });
+    const seconds = payload && typeof payload === 'object' ? Number(payload.seconds) : Number(payload);
+    const holder = { last: '', cancel: null };
+    panelSttHolder = holder;
+    // 极少数情况下松键事件比流式请求先到：等请求建立后立即用当前 partial 结束
+    if (panelSttPendingAbortAt && Date.now() - panelSttPendingAbortAt < 1500) {
+      panelSttPendingAbortAt = 0;
+      setTimeout(() => {
+        if (panelSttHolder === holder && typeof holder.cancel === 'function') {
+          try { holder.cancel(holder.last || ''); } catch (_) {}
+        }
+      }, 35);
+    } else {
+      panelSttPendingAbortAt = 0;
+    }
+    try {
+      return await requestSttStream(seconds || 15, false, (partial) => {
+        holder.last = String(partial || '');
+        try {
+          if (sender && !sender.isDestroyed()) sender.send('skydive:stt-partial', { text: holder.last });
+        } catch (_) {}
+      }, holder);
+    } finally {
+      if (panelSttHolder === holder) panelSttHolder = null;
+    }
+  });
+  // 按住说话松键：结束本轮识别，返回当前已识别的中间文本
+  ipcMain.handle('skydive:stt-abort', () => {
+    if (!panelSttHolder) {
+      panelSttPendingAbortAt = Date.now();
+      return { ok: true, text: '' };
+    }
+    const text = panelSttHolder.last || '';
+    if (typeof panelSttHolder.cancel === 'function') {
+      try { panelSttHolder.cancel(text); } catch (_) {}
+      return { ok: true, text };
+    }
+    return { ok: false, text };
   });
 
   ipcMain.on('skydive:relaunch', () => {
@@ -1640,6 +2219,7 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     buildMenu();
     setupSkydiveIpc();
+  setupTray();
     // 首次启动向导：模型目录 / 语音设置统一放在 userData 下
     try { process.env.ASTRA_USER_DATA = app.getPath('userData'); } catch (_) {}
     // 第一次打开：显示主窗口走设置向导（向导完成后由渲染进程通知进入待命模式）
@@ -1651,6 +2231,28 @@ if (!gotLock) {
       return;
     }
     createWindow();
+
+    // 多屏变化：更新对应屏幕的 Overlay 位置；屏幕被移除时清掉该屏幕标注并通知重观察
+    try {
+      screen.on('display-removed', (_e, d) => {
+        const key = d ? String(d.id) : '';
+        const entry = key ? overlayWins.get(key) : null;
+        if (entry && entry.win && !entry.win.isDestroyed()) {
+          try { entry.win.destroy(); } catch (_) {}
+        }
+        if (key) overlayWins.delete(key);
+        sendSkydiveCommand({ type: 'overlay-invalidated', reason: 'display-removed', display_id: d ? d.id : null });
+      });
+      screen.on('display-metrics-changed', (_e, d) => {
+        const key = d ? String(d.id) : '';
+        const entry = key ? overlayWins.get(key) : null;
+        if (!entry) return;
+        const fresh = screen.getAllDisplays().find((x) => String(x.id) === key);
+        if (fresh) fitOverlayEntry(entry, fresh);
+        clearOverlay();
+        sendSkydiveCommand({ type: 'overlay-invalidated', reason: 'display-changed', display_id: d ? d.id : null });
+      });
+    } catch (_) {}
 
     app.on('activate', () => {
       showMainPanel();
@@ -1687,8 +2289,10 @@ if (!gotLock) {
     } catch (_) {
       /* ignore */
     }
+    stopPttHoldHelper();
     destroyAuxWindows();
     destroySkyIconWindow();
+    try { if (appTray) { appTray.destroy(); appTray = null; } } catch (_) {}
   });
 
   app.on('before-quit', () => {

@@ -45,6 +45,17 @@
     .bar.done .dot { background: #34d399; box-shadow: 0 0 10px rgba(52, 211, 153, 0.85); animation: none; }
     .bar.error .dot { background: #f87171; box-shadow: 0 0 10px rgba(248, 113, 113, 0.85); animation: none; }
     @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    .mode-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(103, 232, 249, .55);
+      color: #a5f3fc;
+      background: rgba(34, 211, 238, .12);
+      flex-shrink: 0;
+      -webkit-app-region: no-drag;
+    }
     .brand {
       font-weight: 800;
       font-size: 12.5px;
@@ -112,17 +123,21 @@
   <div id="bar" class="bar">
     <span class="dot"></span>
     <span class="brand">SKYDIVE</span>
+    <span id="modeBadge" class="mode-badge" title="当前运行模式（点击打开 Skydive 设置）">Act</span>
     <span id="status">准备中…</span>
     <input id="sayInput" placeholder="插话纠偏…" autocomplete="off" />
     <button id="micBtn" title="语音插话（点击后说话，约 8 秒内说完自动停止）"><svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></svg></button>
     <button id="sayBtn" class="primary">发送</button>
     <button id="pauseBtn"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg> 暂停</button>
     <button id="takeoverBtn">接管</button>
+    <button id="settingsBtn" title="打开 Skydive 设置"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.2a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.2a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.2a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.2a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
     <button id="stopBtn" class="danger"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> 停止</button>
   </div>
   <script>
     const bar = document.getElementById('bar');
     const statusEl = document.getElementById('status');
+    const modeBadge = document.getElementById('modeBadge');
+    const settingsBtn = document.getElementById('settingsBtn');
     const sayInput = document.getElementById('sayInput');
     const sayBtn = document.getElementById('sayBtn');
     const micBtn = document.getElementById('micBtn');
@@ -142,6 +157,10 @@
       paused = Boolean(s.paused);
       running = s.status === 'running' || s.status === 'paused';
       statusEl.textContent = s.text || (s.status === 'paused' ? '已暂停' : '运行中…');
+      if (modeBadge) {
+        modeBadge.textContent = (s.modeLabel || 'Act') + (s.fullDuplex ? ' · 全双工' : '');
+        modeBadge.title = '当前模式：' + (s.modeLabel || 'Act') + (s.fullDuplex ? '（全双工）' : '') + '，点击打开 Skydive 设置';
+      }
       bar.className = 'bar' + (s.status === 'paused' || (s.status === 'running' && paused) ? ' paused' : '') + (s.status === 'done' ? ' done' : '') + (s.status === 'error' ? ' error' : '');
       pauseBtn.innerHTML = paused ? ICO.play + ' 继续' : ICO.pause + ' 暂停';
       pauseBtn.disabled = !running;
@@ -182,6 +201,8 @@
       }
     });
 
+    modeBadge.addEventListener('click', () => window.skydiveBar.send({ type: 'open-settings' }));
+    settingsBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'open-settings' }));
     pauseBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'toggle-pause' }));
     stopBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'stop', source: 'bar' }));
     takeoverBtn.addEventListener('click', () => window.skydiveBar.send({ type: 'takeover', source: 'bar' }));

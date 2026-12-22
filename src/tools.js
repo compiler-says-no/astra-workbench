@@ -429,6 +429,150 @@ const TOOLS = [
       required: ['agent', 'task'],
     },
   },
+  {
+    name: 'overlay_highlight',
+    description: '在屏幕上绘制高亮框（普通对话/Skydive 共用的透明叠加层，不执行鼠标键盘操作），可附带文字并在 duration_ms 后自动消失。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' },
+        label: { type: 'string' }, step: { type: 'integer' }, duration_ms: { type: 'integer', description: '默认 4000；0 表示保留到 overlay_clear' },
+      },
+      required: ['x', 'y', 'width', 'height'],
+    },
+  },
+  {
+    name: 'overlay_circle',
+    description: '在屏幕坐标 (x,y) 绘制脉冲圆圈标注，可带文字/步骤编号并在 duration_ms 后自动消失。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, radius: { type: 'number' },
+        label: { type: 'string' }, step: { type: 'integer' }, duration_ms: { type: 'integer' },
+      },
+      required: ['x', 'y'],
+    },
+  },
+  {
+    name: 'overlay_rectangle',
+    description: '在屏幕指定区域绘制矩形框标注，可带文字/步骤编号并在 duration_ms 后自动消失。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' },
+        label: { type: 'string' }, step: { type: 'integer' }, duration_ms: { type: 'integer' },
+      },
+      required: ['x', 'y', 'width', 'height'],
+    },
+  },
+  {
+    name: 'overlay_arrow',
+    description: '从 (x,y) 指向 (to_x,to_y) 绘制箭头标注，可带文字并在 duration_ms 后自动消失。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, to_x: { type: 'number' }, to_y: { type: 'number' },
+        label: { type: 'string' }, step: { type: 'integer' }, duration_ms: { type: 'integer' },
+      },
+      required: ['x', 'y', 'to_x', 'to_y'],
+    },
+  },
+  {
+    name: 'overlay_text',
+    description: '在屏幕坐标 (x,y) 附近显示文字说明/步骤提示，自动消失。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, text: { type: 'string' },
+        step: { type: 'integer' }, duration_ms: { type: 'integer' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'overlay_spotlight',
+    description: '聚光灯标注：压暗全屏并突出显示指定矩形区域，可带文字说明。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' },
+        label: { type: 'string' }, duration_ms: { type: 'integer' },
+      },
+      required: ['x', 'y', 'width', 'height'],
+    },
+  },
+  {
+    name: 'overlay_clear',
+    description: '立即清除屏幕上的全部叠加标注。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_apps',
+    description: '列出当前正在运行的图形应用（名称），用于识别用户工作上下文或确认应用是否已启动。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'window_active',
+    description: '读取当前前台活动窗口：应用、窗口标题、位置尺寸与鼠标位置。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'close_app',
+    description: '请求关闭本机应用（例如「备忘录」「Safari」），禁止关闭 Astra 自身。',
+    risky: true,
+    parameters: { type: 'object', properties: { app: { type: 'string', description: '应用名称' } }, required: ['app'] },
+  },
+  {
+    name: 'clipboard_read',
+    description: '读取系统剪贴板中的文本。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'clipboard_write',
+    description: '把文本写入系统剪贴板，便于跨应用粘贴。',
+    risky: false,
+    parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  },
+  {
+    name: 'browser_tabs',
+    description: '管理前台浏览器标签页：list / switch / close / new（url）。',
+    risky: false,
+    parameters: { type: 'object', properties: { action: { type: 'string', enum: ['list', 'switch', 'close', 'new'] }, index: { type: 'integer' }, url: { type: 'string' } }, required: ['action'] },
+  },
+  {
+    name: 'transfer_data',
+    description: '跨应用数据搬运：将 text（或 source_app 的选中内容）粘贴到 target_app，可 submit 回车提交。',
+    risky: true,
+    parameters: { type: 'object', properties: { text: { type: 'string' }, source_app: { type: 'string' }, target_app: { type: 'string' }, submit: { type: 'boolean' } } },
+  },
+  {
+    name: 'working_context',
+    description: '汇总用户当前工作上下文：前台窗口、鼠标位置、剪贴板摘要、浏览器页面、运行应用。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'window_state',
+    description: '最大化 / 最小化 / 还原窗口（state: maximize|minimize|restore），可指定 app，默认前台窗口。',
+    risky: false,
+    parameters: { type: 'object', properties: { state: { type: 'string', enum: ['maximize', 'minimize', 'restore'] }, app: { type: 'string' } }, required: ['state'] },
+  },
+  {
+    name: 'window_tile',
+    description: '把窗口并排摆放到屏幕位置：left / right / top / bottom / top-left / top-right / bottom-left / bottom-right / center / full。',
+    risky: false,
+    parameters: { type: 'object', properties: { position: { type: 'string' }, app: { type: 'string' } }, required: ['position'] },
+  },
 ];
 
 function listTools() {
@@ -699,6 +843,52 @@ async function webSearchTool(query, count) {
 
 /* ------------------------------ 执行入口 ------------------------------ */
 
+async function overlayTool(type, a) {
+  const handler = global.__astraOverlayHandler;
+  if (typeof handler !== 'function') return { error: '叠加层仅在 Astra 桌面应用中可用' };
+  if (type === 'clear') {
+    await handler('clear', {});
+    return { result: '已清除全部叠加标注' };
+  }
+  const item = { type };
+  const map = { width: 'w', height: 'h', to_x: 'x2', to_y: 'y2' };
+  for (const k of ['x', 'y', 'w', 'h', 'width', 'height', 'radius', 'label', 'text', 'step', 'duration_ms', 'to_x', 'to_y']) {
+    if (a[k] !== undefined) item[map[k] || k] = a[k];
+  }
+  if (item.duration_ms === undefined) item.duration_ms = 4000;
+  if (item.type === 'text' && item.x === undefined) { item.x = 48; item.y = 90; }
+  await handler('annotate', { action: 'annotate', items: [item] });
+  return { result: `已在屏幕叠加层绘制 ${type}${a.label || a.text ? '「' + String(a.label || a.text).slice(0, 60) + '」' : ''}` };
+}
+
+function runSimple(cmd, args, timeout = 8000) {
+  return new Promise((resolve) => {
+    let out = '', err = '';
+    let done = false;
+    let child;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    try { child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }); } catch (e) { resolve({ code: -1, stdout: '', stderr: e.message }); return; }
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} finish({ code: -1, stdout: out, stderr: err || 'timeout' }); }, timeout);
+    child.stdout.on('data', (d) => { out += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { err += d.toString('utf8'); });
+    child.on('error', (e) => { clearTimeout(timer); finish({ code: -1, stdout: out, stderr: e.message }); });
+    child.on('close', (code) => { clearTimeout(timer); finish({ code, stdout: out, stderr: err }); });
+  });
+}
+
+async function listRunningApps() {
+  if (process.platform === 'darwin') {
+    const r = await runSimple('osascript', ['-e', 'tell application "System Events" to get name of every application process whose background only is false']);
+    if (r.code === 0) return String(r.stdout || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
+    return [];
+  } else if (process.platform === 'win32') {
+    const r = await runSimple('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty ProcessName -Unique"]);
+    if (r.code === 0) return String(r.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    return [];
+  }
+  return [];
+}
+
 async function executeTool(name, args, workspace) {
   const a = args && typeof args === 'object' ? args : {};
   try {
@@ -754,8 +944,8 @@ async function executeTool(name, args, workspace) {
         const r = await screen.screenshot(region);
         if (r.error) return { error: r.error };
         let text = r.result;
-        if (a.ocr && r.file) {
-          const ocr = await screen.ocrImage(r.file);
+        if (a.ocr && r.images && r.images[0]) {
+          const ocr = await screen.ocrImageData(r.images[0].data, r.images[0].mime);
           text += ocr.error ? '\n\n[OCR] ' + ocr.error : '\n\n' + ocr.result;
         }
         const out = { result: text };
@@ -803,6 +993,17 @@ async function executeTool(name, args, workspace) {
       case 'scroll': {
         const r = await screen.scroll(a.direction, a.amount);
         return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'overlay_highlight':
+      case 'overlay_circle':
+      case 'overlay_rectangle':
+      case 'overlay_arrow':
+      case 'overlay_text':
+      case 'overlay_spotlight': {
+        return await overlayTool(name.replace('overlay_', ''), a);
+      }
+      case 'overlay_clear': {
+        return await overlayTool('clear', a);
       }
       case 'wait': {
         const ms = Math.min(Math.max(Number(a.ms) || 1000, 50), 10000);
@@ -930,6 +1131,100 @@ async function executeTool(name, args, workspace) {
             else finish({ error: `[${agent}] 退出码 ${code}：\n${clip(text || '没有输出', 12000)}` });
           });
         });
+      }
+      case 'window_state': {
+        const r = await screen.windowState(a.state, a.app);
+        if (r.error) return { error: r.error };
+        return { result: `窗口已${{ maximize: '最大化', minimize: '最小化', restore: '还原', normal: '还原' }[r.state] || r.state}：${r.app || ''}` };
+      }
+      case 'window_tile': {
+        const r = await screen.windowTile(a.position, a.app);
+        if (r.error) return { error: r.error };
+        return { result: `窗口已并排布局（${r.position}）：${r.window.w}x${r.window.h} @ (${r.window.x},${r.window.y})` };
+      }
+      case 'list_apps': {
+        const apps = await listRunningApps();
+        return { result: apps.length ? `运行中的应用（${apps.length}）：\n` + apps.map((n, i) => `${i + 1}. ${n}`).join('\n') : '没有读取到运行中的应用列表' };
+      }
+      case 'window_active': {
+        const parts = [];
+        if (process.platform === 'darwin') {
+          const r = await runSimple('osascript', ['-e', 'tell application "System Events" to get {name, title} of first window of (first application process whose frontmost is true)']);
+          if (r.code === 0) parts.push('当前前台窗口：' + String(r.stdout || '').trim());
+        }
+        const mp = await screen.mousePosition().catch(() => ({ ok: false }));
+        if (mp && mp.ok) parts.push(`鼠标位置：(${mp.x}, ${mp.y})`);
+        return { result: parts.join('\n') || '无法读取当前前台窗口' };
+      }
+      case 'close_app': {
+        const app = String(a.app || '').trim();
+        if (!app) return { error: '缺少 app 参数' };
+        if (/astra|electron|workbench/i.test(app)) return { error: '禁止关闭 Astra 工作台自身' };
+        if (process.platform === 'darwin') {
+          const r = await runSimple('osascript', ['-e', `tell application "${app.replace(/"/g, '\\"')}" to quit`]);
+          if (r.code !== 0) return { error: '关闭应用失败：' + String(r.stderr || '').slice(0, 200) };
+        } else if (process.platform === 'win32') {
+          const exe = /\.exe$/i.test(app) ? app : app + '.exe';
+          const r = await runSimple('taskkill', ['/IM', exe]);
+          if (r.code !== 0) return { error: '关闭应用失败：' + String(r.stderr || r.stdout || '').slice(0, 200) };
+        } else return { error: '当前系统暂不支持关闭应用' };
+        return { result: `已请求关闭应用：${app}` };
+      }
+      case 'clipboard_read': {
+        const r = await screen.readClipboard();
+        if (r.error) return { error: r.error };
+        return { result: `剪贴板内容（${String(r.text || '').length} 字符）：\n${String(r.text || '').slice(0, 6000)}` };
+      }
+      case 'clipboard_write': {
+        const r = await screen.writeClipboard(a.text === undefined ? '' : String(a.text));
+        if (r.error) return { error: r.error };
+        return { result: `已写入剪贴板（${String(a.text || '').length} 字符）` };
+      }
+      case 'browser_tabs': {
+        const r = await screen.browserTabs(a.action || 'list', a);
+        if (r.error) return { error: r.error };
+        if (r.tabs && r.tabs.length) {
+          return { result: `浏览器：${r.app || ''} · 当前第 ${r.active || '-'} 个标签页\n` + r.tabs.map((t) => `${t.index}. ${t.title || '(无标题)'} — ${t.url || ''}`).join('\n') };
+        }
+        return { result: `${r.app || '浏览器'}：${r.note || '已执行'}${r.activeTitle ? ' · 当前：' + r.activeTitle : ''}` };
+      }
+      case 'transfer_data': {
+        const source = String(a.source_app || '').trim();
+        const target = String(a.target_app || '').trim();
+        let text = a.text !== undefined && a.text !== null ? String(a.text) : null;
+        if (text === null) {
+          if (source) await runSimple('osascript', ['-e', `tell application "${source.replace(/"/g, '\\"')}" to activate`]);
+          await screen.keyPress(process.platform === 'darwin' ? 'cmd+c' : 'ctrl+c');
+          const cb = await screen.readClipboard();
+          if (cb.error) return { error: cb.error };
+          text = String(cb.text || '');
+        } else {
+          const w = await screen.writeClipboard(text);
+          if (w.error) return { error: w.error };
+        }
+        if (target) {
+          if (process.platform === 'darwin') await runSimple('osascript', ['-e', `tell application "${target.replace(/"/g, '\\"')}" to activate`]);
+          await screen.keyPress(process.platform === 'darwin' ? 'cmd+v' : 'ctrl+v');
+          if (a.submit === true) await screen.keyPress(process.platform === 'darwin' ? 'Return' : 'enter');
+        }
+        return { result: `已搬运 ${text.length} 个字符${source ? '（来自 ' + source + '）' : ''}${target ? ' → ' + target : '（已写入剪贴板）'}` };
+      }
+      case 'working_context': {
+        const apps = await listRunningApps();
+        const mp = await screen.mousePosition().catch(() => ({ ok: false }));
+        let front = '';
+        if (process.platform === 'darwin') {
+          const r = await runSimple('osascript', ['-e', 'tell application "System Events" to get {name, title} of first window of (first application process whose frontmost is true)']);
+          if (r.code === 0) front = String(r.stdout || '').trim();
+        }
+        const cb = await screen.readClipboard().catch(() => ({ text: '' }));
+        const lines = [
+          front ? `前台窗口：${front}` : '',
+          mp && mp.ok ? `鼠标位置：(${mp.x}, ${mp.y})` : '',
+          cb && cb.text ? `剪贴板：${String(cb.text).replace(/\s+/g, ' ').slice(0, 160)}` : '剪贴板：（空）',
+          apps.length ? `运行应用（${apps.length}）：${apps.slice(0, 18).join('、')}` : '',
+        ].filter(Boolean);
+        return { result: lines.join('\n') || '暂无上下文信息' };
       }
       case 'open_url': {
         if (!/^https?:\/\//i.test(a.url || '')) return { error: 'url 必须以 http:// 或 https:// 开头' };

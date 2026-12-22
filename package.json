@@ -1,11 +1,11 @@
 {
   "name": "astra-workbench",
-  "version": "0.11.1",
+  "version": "0.14.1",
   "description": "Astra 工作台 - 本地运行的全能 AI Agent 工作台（多模型：Claude / Gemini / DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）",
   "main": "electron/main.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js && node test/skydive-duplex.test.js && node test/copilot.test.js",
+    "test": "node test/smoke.js && node test/skydive-duplex.test.js && node test/copilot.test.js && node test/skydive-features.test.js && node test/perf-bench.test.js && node test/workflow-miner.test.js",
     "electron": "electron .",
     "build:mac": "node scripts/build-desktop.js mac",
     "build:win": "node scripts/build-desktop.js win",
@@ -13,7 +13,7 @@
     "bridge": "node bridge/bin/astra-bridge.js serve",
     "bridge:stdio": "node bridge/bin/astra-bridge.js stdio",
     "bridge:doctor": "node bridge/bin/astra-bridge.js doctor",
-    "bridge:test": "node bridge/test/smoke.js"
+    "bridge:test": "node bridge/test/smoke.js && node bridge/test/features.js"
   },
   "engines": {
     "node": ">=18"

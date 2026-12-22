@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "astra-bridge": {
+      "type": "local",
+      "command": ["node", "bridge/bin/astra-bridge.js", "stdio"],
+      "enabled": true
+    }
+  }
+}

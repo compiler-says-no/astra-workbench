@@ -61,10 +61,10 @@ async function main() {
   const base = `http://127.0.0.1:${srv.port}`;
   const app = process.platform === 'darwin' ? 'Finder' : '';
   try {
-    ok(VERSION === '0.2.0', 'Bridge 版本为 0.2.0', VERSION);
+    ok(VERSION === '0.5.0', 'Bridge 版本为 0.5.0', VERSION);
     const health = await fetch(base + '/health').then((r) => r.json());
-    ok(health.ok && Array.isArray(health.tools) && health.tools.join(',') === 'observe,act,control', 'HTTP /health 返回 tools=observe,act,control', JSON.stringify(health.tools));
-    ok(health.version === '0.2.0' && health.action && health.action.busy === false, '/health 返回 version 与 action 状态');
+    ok(health.ok && Array.isArray(health.tools) && health.tools.includes('observe') && health.tools.includes('computer_observe') && health.tools.includes('overlay_arrow') && health.tools.includes('session_start'), 'HTTP /health 返回完整语义化工具列表', JSON.stringify(health.tools));
+    ok(health.version === '0.5.0' && health.action && health.action.busy === false, '/health 返回 version 与 action 状态');
     ok(health.config && health.config.read_only === false && health.config.require_approval === false, '/health 返回 config 摘要');
 
     let r = await rpc(base, '', 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'smoke', version: '1.0' } });
@@ -76,7 +76,7 @@ async function main() {
     r = await rpc(base, sid, 'tools/list', {});
     const tools = (r.json && r.json.result && r.json.result.tools) || [];
     const names = tools.map((t) => t.name);
-    ok(names.includes('observe') && names.includes('act') && names.includes('control') && names.length === 3, 'tools/list 包含 observe / act / control', names.join(','));
+    ok(['observe','act','control','computer_observe','computer_act','computer_wait','computer_verify','computer_guide','window_list','window_focus','window_resize','window_move','session_start','session_status','session_stop','session_history','overlay_highlight','overlay_circle','overlay_rectangle','overlay_arrow','overlay_text','overlay_pointer','overlay_spotlight','overlay_clear'].every((n) => names.includes(n)), 'tools/list 包含旧工具与语义化/窗口/会话/标注工具', names.join(','));
     const obsSchema = tools.find((t) => t.name === 'observe');
     ok(obsSchema && obsSchema.inputSchema && obsSchema.inputSchema.properties && ['window', 'list_windows', 'offset', 'interactive_only', 'fields', 'ocr'].every((k) => k in obsSchema.inputSchema.properties), 'observe schema 新增 window/list_windows/offset/interactive_only/fields/ocr');
     const actSchema = tools.find((t) => t.name === 'act');
@@ -188,7 +188,7 @@ async function main() {
     });
     const msgs = stdio.out.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter(Boolean);
     ok(msgs.some((m) => m.id === 1 && m.result && m.result.serverInfo), 'stdio initialize', stdio.err.slice(0, 200));
-    ok(msgs.some((m) => m.id === 2 && m.result && m.result.tools && m.result.tools.length === 3), 'stdio tools/list 返回 3 个工具');
+    ok(msgs.some((m) => m.id === 2 && m.result && m.result.tools && m.result.tools.length >= 41), 'stdio tools/list 返回 >=41 个工具');
     ok(msgs.some((m) => m.id === 3 && m.result && !m.result.isError), 'stdio observe');
     ok(msgs.some((m) => m.id === 4 && m.result && !m.result.isError), 'stdio control');
 

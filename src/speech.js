@@ -248,7 +248,12 @@ async function transcribeWhisper(opts = {}) {
   const lang = locale.toLowerCase().startsWith('zh') ? 'zh' : locale.split('-')[0].toLowerCase();
   const threads = Math.max(2, Math.min(os.cpus().length || 4, 8));
   const args = ['-m', modelPath, '-f', wav, '-l', lang, '-nt', '-np', '-otxt', '-of', prefix, '-t', String(threads)];
-  if (lang === 'zh') args.push('--prompt', '以下是普通话的句子，请用简体中文和标点符号输出。');
+  if (lang === 'zh') {
+    const mixPrompt = opts.mixed
+      ? '以下是中英文混合的普通话语音（包含英文产品名、技术术语和快捷键，如 GitHub、Windows、AI、Cmd、Shift），请保留英文原文，用简体中文和标点符号输出。'
+      : '以下是普通话的句子，请用简体中文和标点符号输出。';
+    args.push('--prompt', mixPrompt);
+  }
   const result = await new Promise((resolve) => {
     let out = '';
     let err = '';

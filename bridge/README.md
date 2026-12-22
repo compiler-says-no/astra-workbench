@@ -1,8 +1,8 @@
-# Astra Bridge · OpenSkydive 风格的本地电脑操作 MCP 服务（v0.2.0）
+# Astra Bridge · OpenSkydive 风格的本地电脑操作 MCP 服务（v0.4.0）
 
 参考 [OpenSkydive.bot](https://openskydive.bot) 实现：把 Astra 工作台的屏幕读取、无障碍控件树和键鼠能力封装成一个**独立运行的本地 MCP 服务**，供任意支持 MCP 的 Agent 接入——Claude Code、WorkBuddy、豆包工作、DeepSeek Harness、TRAE、Cursor、VS Code 等。
 
-核心思路和 OpenSkydive 一致：**一次意图、一次调用**。Bridge 现在提供 3 个 MCP 工具：
+核心思路和 OpenSkydive 一致：**一次意图、一次调用**。Bridge 现在提供 41 个 MCP 工具（保留 `observe / act / control`，包含 `computer_* / window_* / session_* / overlay_*` 与细粒度 `screen_* / mouse_* / keyboard_* / element_* / session_*`、`computer_batch`）：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -26,6 +26,38 @@
 12. **Windows UIAutomation 对齐**：新增 `src/uia-win.js`（PowerShell + UIAutomationClient），`--status / --list-apps / --windows / --geometry / --activate / --press / --focus / --set-value / --key / --scroll / --bg-click / --bg-drag`，与 macOS AX helper 参数对齐；后台点击/拖拽走 PostMessage。
 13. **设置界面**：Astra 工作台「设置 → Astra Bridge」页签可直接查看状态/权限检查、开关启用/只读/审批、改端口与 Token、保存并自动重启、停止/恢复/取消、复制各 Agent HTTP/stdio 配置、查看审计日志。
 14. **Skydive 统一**：Skydive 的「后台静默」模式优先复用 Bridge 的 `act` 引擎（定位、AX/UIA、定向事件、校验），Bridge 不可用时自动回退原有工具。
+
+
+## v0.4.0 新增能力（细粒度工具集）
+
+| 分类 | 新增工具 |
+| --- | --- |
+| 屏幕感知 | `screen_capture_region`、`screen_ocr`、`screen_find`、`screen_wait_for_change` |
+| 鼠标控制 | `mouse_move`、`mouse_click`、`mouse_scroll`、`mouse_drag` |
+| 键盘控制 | `keyboard_type`、`keyboard_hotkey` |
+| 元素控制 | `element_click`、`element_set_value` |
+| 会话控制 | `session_set_mode`、`session_pause`、`session_resume`、`session_get_status`（`session_status` 别名） |
+| 组合批处理 | `computer_batch`（支持 `steps` 或 `actions` 数组） |
+
+- `session_pause` 暂停期间拒绝 `observe/act`（`session-paused`），`session_resume` 恢复且暂停时长不计入 `max_duration_ms`。
+- `mouse_move` 使用整屏坐标；macOS 通过 CoreGraphics 事件移动系统指针，Windows 通过 `Cursor.Position`。
+- 全部细粒度键鼠工具仍受 Watch/Guide 会话只读限制，并共享 Skydive 的全局停止/审计。
+
+## v0.3.0 新增能力（Computer Use 需求文档 v0.1）
+
+| 分类 | 新增工具 |
+| --- | --- |
+| 组合工具 | `computer_observe`（= observe）、`computer_act`（= act）、`computer_wait`、`computer_verify`、`computer_guide` |
+| 窗口管理 | `window_list`、`window_focus`、`window_resize`、`window_move` |
+| 会话与安全 | `session_start`、`session_status`、`session_stop`、`session_history` |
+| 通用标注层 | `overlay_highlight`、`overlay_circle`、`overlay_rectangle`、`overlay_arrow`、`overlay_text`、`overlay_pointer`、`overlay_spotlight`、`overlay_clear` |
+
+- `session_start` 支持 `mode: act | watch | guide`、`allowed_apps`、`allowed_windows`、`max_duration_ms`、`max_actions`、`approval_callback_url`；watch/guide 会话强制禁止键鼠输入，超出预算/时长自动停止，停止后拒绝后续操作直到新会话。
+- 危险步骤审批：配置 `approval_callback_url` 时 POST `{session_id, mode, dangerous_steps, steps}` 并等待 `{approved:true|false}`；未配置仍返回 `needs-approval`。
+- 隐私保护：`observe` 默认 `redact_passwords: true`，密码类控件值替换为 `••••••`，与其重叠的 OCR 框丢弃，含密码控件时截图隐藏；返回文本包含 `untrusted_content` 提示，明确屏幕内容只是数据。
+- 性能统计：`session_status` 返回 `timings.observe / act / overlay` 的 `p50_ms / p95_ms / avg_ms`。
+- `overlay_*` 通过 Astra 本地服务 `/api/overlay/annotate|clear` 与 Electron 透明叠加层联通；标注支持 `duration_ms` 自动消失，并在窗口聚焦/移动/切换目标时自动清除。独立运行 Bridge（没有 Astra 桌面应用）时返回 `overlay-unavailable`。
+- 测试：`node bridge/test/features.js`（语义化工具、会话安全）与 `node bridge/test/smoke.js`。
 
 ## 快速开始
 
@@ -249,3 +281,14 @@ bridge/
 ```
 
 配套 helper：`src/ax-mac.swift`（macOS AX：后台点击/双击/右键/拖拽、窗口列表、多屏、控件去重与字段、`--window` 过滤）与 `src/uia-win.js`（Windows UIAutomation + PostMessage 后台输入，参数与 macOS 对齐）。
+
+
+## v0.5.0 补充（需求文档 P0/P1/P2 对齐）
+
+- MCP 工具由 41 个扩展到 **61** 个：新增 `screen_capture / screen_observe / screen_get_info / screen_wait_for / mouse_double_click / mouse_get_position / keyboard_press / window_active / window_set_state / window_tile / app_launch / list_apps / app_close / clipboard_read / clipboard_write / browser_tabs / data_transfer / working_context / session_get_history / session_request_confirmation`，`mouse_move` 支持 `duration_ms` 自然轨迹；
+- `act` 新增强制焦点校验（`focus-changed`）、重要动作语义审批与 `confirmation_token`、跨进程共享运行时锁（`data/runtime-control.lock.json`，冲突返回 `runtime-busy`）；
+- 截图与 OCR 临时文件用完即删，不落盘；
+- 新增引擎方法：`windowActive / windowTile / windowState / appClose / clipboard / browserTabs / dataTransfer / workingContext / screenInfo / requestConfirmation`；
+- 提供 OpenCode Skill 集成包：`skill/computer-use/SKILL.md` 与 `opencode.example.json`（启动命令 `node bridge/bin/astra-bridge.js stdio`）。
+
+版本：Bridge **0.5.0**；`npm run bridge:test` 全部通过。

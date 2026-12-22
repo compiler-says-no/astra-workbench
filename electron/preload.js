@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('astraDesktop', {
   platform: process.platform,
   skydive: {
     overlayShow: (payload) => ipcRenderer.invoke('skydive:overlay-show', payload),
+    overlayAnnotate: (payload) => ipcRenderer.invoke('skydive:overlay-annotate', payload),
     overlayClear: () => ipcRenderer.invoke('skydive:overlay-clear'),
     overlayHide: () => ipcRenderer.invoke('skydive:overlay-hide'),
     barShow: (state) => ipcRenderer.invoke('skydive:bar-show', state),
@@ -22,7 +23,8 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     openPermission: (kind) => ipcRenderer.invoke('skydive:open-permission', kind),
     relaunch: () => ipcRenderer.send('skydive:relaunch'),
     stt: (seconds) => ipcRenderer.invoke('skydive:stt', seconds),
-    sttStream: (seconds) => ipcRenderer.invoke('skydive:stt-stream', seconds),
+    sttStream: (payload) => ipcRenderer.invoke('skydive:stt-stream', payload),
+    sttAbort: () => ipcRenderer.invoke('skydive:stt-abort'),
     onSttPartial: (listener) => {
       const wrapped = (_e, payload) => listener(payload || {});
       ipcRenderer.on('skydive:stt-partial', wrapped);
@@ -43,6 +45,13 @@ contextBridge.exposeInMainWorld('astraDesktop', {
       ipcRenderer.on('skydive:open-panel', listener);
       return () => ipcRenderer.removeListener('skydive:open-panel', listener);
     },
+    onLaunch: (cb) => {
+      const listener = (_event, payload) => cb(payload || {});
+      ipcRenderer.on('skydive:launch', listener);
+      return () => ipcRenderer.removeListener('skydive:launch', listener);
+    },
+    getShortcuts: () => ipcRenderer.invoke('skydive:get-shortcuts'),
+    setShortcuts: (cfg) => ipcRenderer.invoke('skydive:set-shortcuts', cfg || {}),
     panelVisible: (visible) => ipcRenderer.send('skydive:panel-visible', Boolean(visible)),
     voiceResult: (ok, reason) => ipcRenderer.send('skydive:voice-result', { ok: Boolean(ok), reason: String(reason || '') }),
     ttsState: (speaking, text) => ipcRenderer.send('skydive:tts-state', { speaking: Boolean(speaking), text: String(text || '') }),
@@ -50,6 +59,11 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     setActing: (on) => ipcRenderer.send('skydive:set-acting', Boolean(on)),
     iconState: (state, detail) => ipcRenderer.send('skydive:icon-state', { state: String(state || 'idle'), detail: detail || '' }),
     aiInput: () => ipcRenderer.send('skydive:ai-input'),
+    pointerContext: () => ipcRenderer.invoke('skydive:pointer-context'),
+    shareSources: (force) => ipcRenderer.invoke('skydive:share-sources', Boolean(force)),
+    windowBounds: (windowId) => ipcRenderer.invoke('skydive:window-bounds', windowId),
+    demoRecordStart: () => ipcRenderer.invoke('skydive:demo-record-start'),
+    demoRecordStop: () => ipcRenderer.invoke('skydive:demo-record-stop'),
     // 首次启动向导
     requestMicPermission: () => ipcRenderer.invoke('skydive:request-mic'),
     onboardingState: () => ipcRenderer.invoke('skydive:onboarding-state'),

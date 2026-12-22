@@ -8,18 +8,20 @@ const { spawn } = require('child_process');
 const providers = require('./src/providers');
 const { chat, chatStream } = providers;
 const { listTools, executeTool } = require('./src/tools');
+const runtimeLock = require('./src/runtime-lock');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
 const speech = require('./src/speech');
 const bridgeSettings = require('./bridge/lib/settings');
 const bridgeClientConfig = require('./bridge/lib/config');
+const bridgeProtocol = require('./bridge/lib/protocol');
 
 const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.11.1';
+const VERSION = '0.14.1';
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
@@ -433,10 +435,23 @@ const server = http.createServer(async (req, res) => {
         home: os.homedir(),
         cwd: process.cwd(),
         node: process.version,
-        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'copilot-oauth', 'doctor'],
+        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'copilot-oauth', 'doctor', 'skydive-watch', 'skydive-guide-act', 'overlay-annotations', 'voice-push-to-talk', 'voice-barge-in', 'voice-reference-context', 'session-safety', 'learn-by-demonstration', 'mcp-semantic-tools', 'perf-metrics', 'skydive-hold-to-talk', 'voice-semantic-stop', 'share-picker', 'multi-display-overlay', 'window-tracking-overlay', 'mcp-fine-grained-tools', 'perf-dashboard', 'runtime-shared-lock', 'screenshot-no-disk', 'focus-revalidation', 'action-confirmation', 'computer-slash-commands', 'mcp-aliases', 'voice-vad', 'voice-waveform', 'screen-adaptive-watch', 'mouse-natural-trajectory', 'clipboard-tools', 'browser-tabs', 'window-layout', 'mode-recommendation', 'system-tray', 'custom-shortcuts', 'full-duplex-default', 'voice-streaming-tts', 'animated-overlay', 'workflow-suggestion', 'workflow-miner', 'perf-full-metrics', 'cross-app-transfer', 'working-context', 'opencode-skill'],
       });
     }
 
+    if (req.method === 'GET' && pathname === '/api/runtime/status') {
+      return sendJson(res, 200, { ok: true, ...runtimeLock.status() });
+    }
+    if (req.method === 'POST' && pathname === '/api/runtime/lock') {
+      const body = await readJsonBody(req);
+      if (body.action === 'release') {
+        const lock = body.id ? { id: String(body.id) } : null;
+        const released = lock ? runtimeLock.release(lock) : false;
+        return sendJson(res, 200, { ok: true, released });
+      }
+      const lock = await runtimeLock.acquire(String(body.owner || 'skydive-runtime'), String(body.label || '桌面操作'), { timeoutMs: Number(body.timeout_ms) || 0 });
+      return sendJson(res, 200, { ok: true, id: lock.id, owner: lock.owner, label: lock.label });
+    }
     if (req.method === 'GET' && pathname === '/api/tools') {
       return sendJson(
         res,
@@ -513,6 +528,29 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && pathname === '/api/mcp/status') {
       return sendJson(res, 200, { status: mcp.status(), config: mcp.getConfig() });
+    }
+
+    // ── 通用 Overlay 标注层（Skydive / MCP / 普通对话共用）──
+    if (req.method === 'POST' && pathname === '/api/overlay/annotate') {
+      const body = await readJsonBody(req);
+      const handler = global.__astraOverlayHandler;
+      if (typeof handler !== 'function') return sendJson(res, 200, { ok: false, error: '叠加层仅在桌面应用中可用' });
+      try {
+        const r = await handler('annotate', body || {});
+        return sendJson(res, 200, { ok: true, ...(r || {}) });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/overlay/clear') {
+      const handler = global.__astraOverlayHandler;
+      if (typeof handler !== 'function') return sendJson(res, 200, { ok: false, error: '叠加层仅在桌面应用中可用' });
+      try {
+        await handler('clear', {});
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || String(err) });
+      }
     }
 
     // ── Astra Bridge 设置面板 API ──
@@ -602,7 +640,7 @@ const server = http.createServer(async (req, res) => {
       // 给 Skydive 复用 Bridge 引擎（同一套后台操作/定位/校验逻辑）
       const body = await readJsonBody(req);
       const name = String(body.name || '');
-      if (!['observe', 'act', 'control'].includes(name)) return sendJson(res, 400, { error: 'name 必须是 observe / act / control' });
+      if (!bridgeProtocol.TOOL_NAMES.includes(name)) return sendJson(res, 400, { error: '未知 Bridge 工具：' + name });
       const r = await bridgeRequest('POST', '/mcp', { jsonrpc: '2.0', id: Date.now(), method: 'tools/call', params: { name, arguments: body.args || {} } });
       if (!r.ok) return sendJson(res, 502, { error: r.error || 'Bridge 无响应', data: r.data });
       return sendJson(res, 200, r.data || {});
@@ -752,7 +790,7 @@ const server = http.createServer(async (req, res) => {
     // Skydive 二期：语音输入转文字（macOS 系统语音识别）
     if (req.method === 'POST' && pathname === '/api/stt') {
       const body = await readJsonBody(req);
-      const r = await speech.transcribe({ seconds: body.seconds, locale: body.locale, engine: body.engine, whisperModel: body.whisperModel });
+      const r = await speech.transcribe({ seconds: body.seconds, locale: body.locale, engine: body.engine, whisperModel: body.whisperModel, mixed: body.mixed !== false });
       return sendJson(res, 200, r.error ? { error: r.error } : { text: r.text || '' });
     }
 
@@ -783,6 +821,7 @@ const server = http.createServer(async (req, res) => {
           locale: body.locale,
           engine: body.engine,
           whisperModel: body.whisperModel,
+          mixed: body.mixed !== false,
           onPartial: (text) => send({ type: 'partial', text }),
         });
         if (r.error) send({ type: 'error', error: r.error });
@@ -802,7 +841,21 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const workspace = body.workspace || process.cwd();
       const t0 = Date.now();
-      const out = await executeTool(body.name, body.args, workspace);
+      const MUTATING_RUNTIME_TOOLS = new Set([
+        'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll', 'open_app',
+        'close_app', 'window_tile', 'window_state', 'clipboard_write', 'browser_tabs', 'transfer_data',
+      ]);
+      const runTool = () => executeTool(body.name, body.args, workspace);
+      let out;
+      if (MUTATING_RUNTIME_TOOLS.has(body.name)) {
+        try {
+          out = await runtimeLock.withRuntimeLock(String(body.owner || 'skydive'), String(body.name), runTool, { timeoutMs: Number(body.lock_timeout_ms) || 5000 });
+        } catch (err) {
+          out = { error: (err && err.message) || String(err), code: (err && err.code) || 'runtime-busy' };
+        }
+      } else {
+        out = await runTool();
+      }
       let auditArgs = body.args || {};
       try {
         const s = JSON.stringify(auditArgs);
@@ -926,7 +979,7 @@ async function startAstraBridge() {
     const hlth = await bridgeHealth();
     bridgeRuntime = { running: true, owned: true, endpoint: bridgeServer.endpoint, host, port, version: (hlth && hlth.version) || '0.2.0', error: '' };
     console.log(`  ✦ Astra Bridge 已自动启动：${bridgeServer.endpoint}`);
-    console.log('    工具：observe / act / control（Claude Code / WorkBuddy / 豆包工作 / DeepSeek / TRAE 等可直接接入）');
+    console.log('    工具：' + bridgeProtocol.TOOL_NAMES.join(' / '));
   } catch (err) {
     const code = err && err.code ? err.code : '';
     bridgeRuntime = { ...bridgeRuntime, running: false, owned: false, error: (err && err.message) || String(err) };

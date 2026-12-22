@@ -97,10 +97,25 @@ function setBtnIco(btn, name, label) {
     captureOffset: { x: 0, y: 0 },
     screenW: 0,
     screenH: 0,
+    shareSources: { displays: [], windows: [] },
+    shareTarget: { kind: 'auto', key: 'auto', name: '自动（当前活动窗口 / 主屏）', bounds: null },
+    shareWindowLost: false,
     shotMode: 'auto',
     needVisualNext: false,
     firstShotDone: false,
     stats: {},
+    speaking: false,
+    guideSwitch: false,
+    allowedApps: [],
+    deadlineAt: 0,
+    maxDurationTimer: null,
+    demo: { recording: false, events: [], workflow: null },
+    pttMode: 'hold',
+    pttHold: false,
+    pttReleaseTimer: null,
+    pendingSayResolve: null,
+    perf: null,
+    perfBusy: false,
     macroActions: [],
     macroInvalid: false,
     macroReplay: false,
@@ -113,10 +128,10 @@ function setBtnIco(btn, name, label) {
     pendingVerify: null,
     fastPathUsed: false,
     // v0.6.0：Freefall 借鉴项
-    runMode: 'act', // act | background | dry | guide
+    runMode: 'act', // act | background | watch | dry | guide
     lineMode: true, // 逐行流式执行
     frameWatch: true, // 变化帧感知
-    fullDuplex: false, // v0.9.0：实验性全双工（默认关闭，保持半双工兼容）
+    fullDuplex: true, // v0.14.0：全双工默认开启（可手动关闭退回半双工）
     duplex: null, // 全双工运行时（事件总线 / 协调器 / 三角色状态）
     privateMode: false, // 只截前台窗口 + 过滤密码框
     deciderEnabled: true, // 决策模型复核
@@ -145,8 +160,9 @@ function setBtnIco(btn, name, label) {
     const mac = clientIsMac();
     const stop = typeof globalShortcutLabel === 'function' ? globalShortcutLabel('Space') : mac ? '⌘ + Shift + Space' : 'Ctrl + Shift + Space';
     const pause = typeof globalShortcutLabel === 'function' ? globalShortcutLabel('P') : mac ? '⌘ + Shift + P' : 'Ctrl + Shift + P';
+    const ptt = typeof globalShortcutLabel === 'function' ? globalShortcutLabel('U') : mac ? '⌘ + Shift + U' : 'Ctrl + Shift + U';
     const hint = $('sdShortcutHint');
-    if (hint) hint.innerHTML = '<b>急停：' + stop + '</b> · <b>暂停/继续：' + pause + '</b>';
+    if (hint) hint.innerHTML = '<b>急停：' + stop + '</b> · <b>暂停/继续：' + pause + '</b> · <b>按住说话：按住 ' + ptt + ' 说话，松开结束</b>';
     const permTitle = $('sdPermTitle');
     const permTip = $('sdPermTip');
     if (mac) {
@@ -176,6 +192,78 @@ function setBtnIco(btn, name, label) {
         ' 或连按两次 Esc，暂停用 ' +
         pause;
     }
+  }
+
+  // P1：按任务目标推荐运行模式（Watch / Guide / Act / 后台 / 预演）
+  function recommendModeForGoal(goal) {
+    const g = String(goal || '').trim();
+    if (!g) return { mode: 'act', label: '直接执行（Act）', reason: '未填写目标，默认直接执行' };
+    if (/(预演|试运行|先别点|别真的|只看不点|演练一下|dry[ -]?run)/i.test(g)) {
+      return { mode: 'dry', label: '预演（只看不点）', reason: '目标里包含“预演/先别点”，建议先预览动作位置' };
+    }
+    if (/(教我|怎么|如何|步骤|指导|带我|一步步|讲解|演示给我看)/i.test(g)) {
+      return { mode: 'guide', label: '边教边做（Guide）', reason: '目标偏学习/讲解，建议逐步标注并等你操作' };
+    }
+    if (/(后台|不要动鼠标|别动鼠标|静默|批量整理|批量重命名|批量转换|整理文件|归档)/i.test(g)) {
+      return { mode: 'background', label: '后台静默（不动指针）', reason: '目标偏批量/后台处理，建议不动真实指针' };
+    }
+    if (/^(看看|看一下|帮我看看|告诉我|现在屏幕|屏幕上是什么|这是什么|识别一下|读一下|翻译|解释)/.test(g) || /(是什么|写的什么|什么内容|什么意思)/.test(g)) {
+      return { mode: 'watch', label: '只观察问答（Watch）', reason: '目标偏观察/问答，不需要操作键鼠' };
+    }
+    return { mode: 'act', label: '直接执行（Act）', reason: '目标需要实际操作，建议直接执行' };
+  }
+
+  function applyModeRecommendation(applyToSelect) {
+    const goalEl = els().goal;
+    const rec = recommendModeForGoal(goalEl ? goalEl.value : '');
+    const tip = $('sdModeRecommend');
+    if (tip) tip.textContent = `推荐 ${rec.label}：${rec.reason}`;
+    if (applyToSelect) {
+      const rm = $('sdRunMode');
+      if (rm && ['act', 'background', 'watch', 'dry', 'guide'].includes(rec.mode)) {
+        rm.value = rec.mode;
+        state.runMode = rec.mode;
+        toast(`已切换为 ${rec.label}`);
+        log('模式', `按任务目标推荐并切换到 ${rec.label}（${rec.reason}）`, 'info');
+      }
+    }
+    return rec;
+  }
+
+  function fillShortcutInputs(cfg) {
+    const map = { sdShortcutStop: 'stop', sdShortcutPause: 'pause', sdShortcutPtt: 'ptt' };
+    for (const [id, key] of Object.entries(map)) {
+      const el = $(id);
+      if (el && cfg && cfg[key]) el.value = cfg[key];
+    }
+  }
+
+  function refreshShortcutHintFromConfig(cfg) {
+    if (!cfg) return;
+    const mac = clientIsMac();
+    const pretty = (v, fallback) => {
+      if (!v) return fallback;
+      return String(v).replace(/CommandOrControl/gi, mac ? '⌘' : 'Ctrl').replace(/Shift/gi, 'Shift').replace(/Alt|Option/gi, mac ? '⌥' : 'Alt').replace(/Control/gi, 'Ctrl').replace(/\+/g, ' + ');
+    };
+    const hint = $('sdShortcutHint');
+    if (hint) {
+      const escHint = (v) => String(v || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      hint.innerHTML = '<b>急停：' + escHint(pretty(cfg.stop, mac ? '⌘ + Shift + Space' : 'Ctrl + Shift + Space')) + '</b> · <b>暂停/继续：' + escHint(pretty(cfg.pause, mac ? '⌘ + Shift + P' : 'Ctrl + Shift + P')) + '</b> · <b>语音/插话：' + escHint(pretty(cfg.ptt, mac ? '⌘ + Shift + U' : 'Ctrl + Shift + U')) + '</b>';
+    }
+  }
+
+  async function loadShortcutConfigUI() {
+    const d = desktop();
+    try {
+      if (d && d.skydive && typeof d.skydive.getShortcuts === 'function') {
+        const r = await d.skydive.getShortcuts();
+        if (r && r.config) {
+          fillShortcutInputs(r.config);
+          refreshShortcutHintFromConfig(r.config);
+          state.shortcutDefaults = r.defaults || null;
+        }
+      }
+    } catch (_) {}
   }
 
   function screenshotErrorHint() {
@@ -255,7 +343,7 @@ function setBtnIco(btn, name, label) {
   }
 
   function resetStats() {
-    state.stats = { screenshots: 0, textSteps: 0, ocr: 0, ax: 0, reused: 0, shotMs: 0, perceptionMs: 0, modelMs: 0, axVerify: 0, macro: 0, frames: 0, frameReuse: 0, decide: 0, silent: 0, preview: 0, guard: 0, duplexPlans: 0, duplexPreempts: 0, duplexStale: 0, duplexObserve: 0, duplexPerception: 0 };
+    state.stats = { screenshots: 0, textSteps: 0, ocr: 0, ax: 0, reused: 0, shotMs: 0, perceptionMs: 0, modelMs: 0, axVerify: 0, macro: 0, frames: 0, frameReuse: 0, decide: 0, silent: 0, preview: 0, guard: 0, duplexPlans: 0, duplexPreempts: 0, duplexStale: 0, duplexObserve: 0, duplexPerception: 0, guideWaits: 0, bargeIns: 0, ptt: 0, refs: 0 };
     renderStats();
   }
 
@@ -275,6 +363,10 @@ function setBtnIco(btn, name, label) {
       (st.preview ? ` · 预演 ${st.preview}` : '') +
       (st.guard ? ` · 前台守卫 ${st.guard}` : '') +
       (st.duplexPlans ? ` · 全双工 规划 ${st.duplexPlans} · 抢占 ${st.duplexPreempts || 0} · 废弃预判 ${st.duplexStale || 0}${st.duplexObserve ? ' · 视觉复核 ' + st.duplexObserve : ''}` : '') +
+      (st.guideWaits ? ` · Guide 等待 ${st.guideWaits}` : '') +
+      (st.bargeIns ? ` · 打断播报 ${st.bargeIns}` : '') +
+      (st.ptt ? ` · 语音 PTT ${st.ptt}` : '') +
+      (st.refs ? ` · 指代解析 ${st.refs}` : '') +
       (st.macro ? ` · 宏 ${st.macro} 步` : '');
   }
 
@@ -459,28 +551,167 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  // 流式句级 TTS：长回复按句子切分，第一句立即开始播报，后续句子边讲边排队（支持 barge-in 立即打断）
+  function splitSpeechChunks(text) {
+    const full = String(text || '').replace(/\s+/g, ' ').trim();
+    if (!full) return [];
+    const raw = full.match(/[^。！？!?;；\n]+[。！？!?;；\n]?/g) || [full];
+    const out = [];
+    for (const part of raw) {
+      const t = part.trim();
+      if (!t) continue;
+      if (t.length <= 64) { out.push(t); continue; }
+      for (let i = 0; i < t.length; i += 56) out.push(t.slice(i, i + 56));
+    }
+    return out.slice(0, 24);
+  }
+
+  // 模型流式 TTS：从流式 JSON 中实时提取 say 文本，按句推入播报队列，边生成边发声
+  let ttsStream = null;
+  function ttsStreamFinish() {
+    const st = ttsStream;
+    if (!st) return;
+    if (st.utterActive || st.queue.length) return;
+    if (!st.done) return;
+    ttsStream = null;
+    if (st.full && st.full.trim()) {
+      state.ttsLastStreamed = st.full.trim();
+      state.ttsLastStreamedAt = Date.now();
+    }
+    if (st.token === ttsToken) {
+      state.speaking = false;
+      if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
+      notifyTtsState(false, '');
+    }
+  }
+  function ttsStreamPump() {
+    const st = ttsStream;
+    if (!st || st.token !== ttsToken) { ttsStream = null; return; }
+    if (st.utterActive) return;
+    if (!st.queue.length) { ttsStreamFinish(); return; }
+    const chunk = st.queue.shift();
+    st.utterActive = true;
+    try {
+      const u = new SpeechSynthesisUtterance(chunk);
+      u.lang = 'zh-CN';
+      u.rate = 1.05;
+      const done = () => { st.utterActive = false; if (ttsStream === st) ttsStreamPump(); };
+      u.onend = done;
+      u.onerror = done;
+      window.speechSynthesis.speak(u);
+    } catch (_) {
+      st.utterActive = false;
+    }
+  }
+  function ttsStreamStart() {
+    if (!optChecked('sdSpeakChk', true)) return null;
+    if (!('speechSynthesis' in window)) return null;
+    if (ttsStream) return ttsStream;
+    stopSpeak();
+    const token = ++ttsToken;
+    if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
+    window.speechSynthesis.cancel();
+    ttsStream = { token, pending: '', queue: [], utterActive: false, done: false, full: '' };
+    state.speaking = true;
+    notifyTtsState(true, '');
+    ttsTimer = setTimeout(() => { if (ttsStream && ttsStream.token === token) { ttsStream.done = true; ttsStream.queue = []; ttsStreamFinish(); } }, 90000);
+    return ttsStream;
+  }
+  function ttsStreamFlushPending(st, force) {
+    if (!st) return;
+    let m;
+    while ((m = st.pending.match(/^[^。！？!?;；\n]+[。！？!?;；\n]/))) {
+      const piece = m[0].trim();
+      st.pending = st.pending.slice(m[0].length);
+      if (piece) { st.queue.push(piece); st.full += piece; }
+    }
+    if (force && st.pending.trim()) {
+      st.full += st.pending.trim();
+      st.queue.push(st.pending.trim());
+      st.pending = '';
+    } else if (st.pending.length > 90) {
+      const cut = st.pending.slice(0, 72);
+      st.pending = st.pending.slice(72);
+      st.full += cut;
+      st.queue.push(cut);
+    }
+  }
+  function ttsStreamPush(delta) {
+    if (!delta) return;
+    const st = ttsStreamStart();
+    if (!st) return;
+    st.pending += String(delta);
+    ttsStreamFlushPending(st, false);
+    ttsStreamPump();
+  }
+  function ttsStreamEnd() {
+    const st = ttsStream;
+    if (!st) return;
+    ttsStreamFlushPending(st, true);
+    st.done = true;
+    ttsStreamPump();
+  }
+  function extractPartialSay(raw) {
+    const m = String(raw || '').match(/"say"\s*:\s*"((?:[^"\\]|\\[\s\S])*)/);
+    if (!m) return '';
+    let body = m[1];
+    // 末尾可能是未完成的转义符，去掉后再解码
+    while (/(^|[^\\])(\\+)$/.test(body)) body = body.replace(/(\\+)$/, (x) => x.slice(0, -1));
+    try { return JSON.parse('"' + body + '"'); } catch (_) { return ''; }
+  }
+  function feedStreamSayTts(partialText) {
+    const say = extractPartialSay(partialText);
+    if (!say) return;
+    if (!state.ttsSayFed || !say.startsWith(state.ttsSayFed)) {
+      if (state.ttsSayFed) ttsStreamEnd();
+      state.ttsSayFed = '';
+      state.ttsSayActive = true;
+    }
+    const delta = say.slice(state.ttsSayFed.length);
+    state.ttsSayFed = say;
+    if (delta) ttsStreamPush(delta);
+  }
+  function endStreamSayTts() {
+    if (state.ttsSayActive) {
+      ttsStreamEnd();
+      state.ttsSayActive = false;
+    }
+  }
+
   function speak(text) {
     if (!optChecked('sdSpeakChk', true)) return;
     try {
       if (!('speechSynthesis' in window)) return;
-      const spoken = String(text || '').slice(0, 160).trim();
-      const u = new SpeechSynthesisUtterance(spoken);
-      u.lang = 'zh-CN';
-      u.rate = 1.05;
+      const spoken = String(text || '').slice(0, 1200).trim();
+      if (!spoken) return;
+      if (state.ttsLastStreamed && spoken === state.ttsLastStreamed && Date.now() - Number(state.ttsLastStreamedAt || 0) < 30000) return;
+      const chunks = splitSpeechChunks(spoken);
+      if (!chunks.length) return;
       const token = ++ttsToken;
       if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
       window.speechSynthesis.cancel();
-      // 播报开始：通知主进程暂停语音聆听，避免把助手自己的话识别进任务输入框
-      if (spoken) notifyTtsState(true, spoken);
+      state.speaking = true;
+      notifyTtsState(true, spoken);
       const finish = () => {
         if (token !== ttsToken) return;
+        state.speaking = false;
         if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
         notifyTtsState(false, '');
       };
-      u.onend = finish;
-      u.onerror = finish;
-      ttsTimer = setTimeout(finish, Math.max(2800, spoken.length * 260 + 1600));
-      window.speechSynthesis.speak(u);
+      let index = 0;
+      const speakNext = () => {
+        if (token !== ttsToken) return;
+        if (index >= chunks.length) { finish(); return; }
+        const chunk = chunks[index++];
+        const u = new SpeechSynthesisUtterance(chunk);
+        u.lang = 'zh-CN';
+        u.rate = 1.05;
+        u.onend = speakNext;
+        u.onerror = speakNext;
+        window.speechSynthesis.speak(u);
+      };
+      ttsTimer = setTimeout(finish, Math.max(3200, spoken.length * 240 + 1800));
+      speakNext();
     } catch (_) {
       /* ignore */
     }
@@ -488,6 +719,8 @@ function setBtnIco(btn, name, label) {
 
   function stopSpeak() {
     try {
+      ttsStream = null;
+      state.speaking = false;
       ttsToken += 1;
       if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
@@ -497,13 +730,89 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  // 解析“这个/那里/刚才那个”：结合鼠标位置、附近 OCR 文本、当前焦点控件、DOM 聚焦元素和最近选中内容
+  async function resolveDeicticReference(text) {
+    const raw = String(text || '');
+    if (!/(这个|那个|这里|那里|这儿|那儿|它|刚才|上一个|第二个)/.test(raw)) return raw;
+    const parts = [];
+    let pc = null;
+    try {
+      const d = desktop();
+      if (d && d.skydive && typeof d.skydive.pointerContext === 'function') pc = await d.skydive.pointerContext();
+    } catch (_) {}
+    if (pc && Number.isFinite(pc.x) && Number.isFinite(pc.y)) {
+      parts.push(`鼠标位于屏幕 (${Math.round(pc.x)}, ${Math.round(pc.y)})`);
+      const boxes = Array.isArray(state.lastOcr) ? state.lastOcr : [];
+      if (boxes.length) {
+        const off = state.captureOffset || { x: 0, y: 0 };
+        const px = pc.x - (Number(off.x) || 0);
+        const py = pc.y - (Number(off.y) || 0);
+        let best = null;
+        let bestD = 1e9;
+        for (const b of boxes) {
+          const bx = b.cx !== undefined ? b.cx : b.x;
+          const by = b.cy !== undefined ? b.cy : b.y;
+          const d2 = Math.hypot((Number(bx) || 0) - px, (Number(by) || 0) - py);
+          if (d2 < bestD) { bestD = d2; best = b; }
+        }
+        if (best && bestD < 260) parts.push(`鼠标附近文字「${String(best.text || best.t || '').slice(0, 60)}」`);
+      }
+    }
+    const ax = state.lastAx;
+    if (ax && Array.isArray(ax.elements)) {
+      const focused = ax.elements.find((e) => e && (e.focused || /focused/i.test(String(e.state || '')))) || ax.elements.find((e) => e && e.value);
+      if (focused) parts.push(`当前焦点控件「${String(focused.title || focused.role || '').slice(0, 40)}${focused.value ? '：' + String(focused.value).slice(0, 60) : ''}」`);
+    }
+    const dom = Array.isArray(state.lastDom) ? state.lastDom : [];
+    const active = dom.find((e) => e && e.focused);
+    if (active) parts.push(`网页焦点元素「${String(active.text || active.placeholder || active.tag || '').slice(0, 60)}」`);
+    if (pc && pc.clipboard) parts.push(`最近复制/选中内容「${String(pc.clipboard).slice(0, 120)}」`);
+    if (state.history && state.history.length) parts.push(`上一步操作：${String(state.history[state.history.length - 1]).slice(0, 120)}`);
+    if (!parts.length) return raw;
+    state.stats.refs = (state.stats.refs || 0) + 1;
+    const ctx = parts.join('；');
+    log('指代', '解析上下文：' + ctx, 'info');
+    return raw + '\n[指代上下文：' + ctx + ']';
+  }
+
+  // Guide 模式：标注后等待用户点击或界面变化，再重新观察继续；用户说“剩下的你来做”会切到 Act
+  async function guideWaitForUser(desc, explain) {
+    if (state.runMode !== 'guide') return;
+    state.stats.guideWaits = (state.stats.guideWaits || 0) + 1;
+    const base = await perceptionTextOnly().catch(() => null);
+    const sig0 = base ? perceptionSignature(base) : '';
+    setStatus('Guide · 请按屏幕标注操作，完成后会自动继续（说“剩下的你来做”可交给 AI）', 'paused');
+    pushBar('paused', 'Guide · 等待你操作或说“剩下的你来做”');
+    speak(explain || desc);
+    const deadline = Date.now() + 180000;
+    while (!state.stopped && state.running && state.runMode === 'guide') {
+      if (state.paused) { await sleep(400); continue; }
+      if (state.guideSwitch) { state.guideSwitch = false; return; }
+      if (state.interjections.some((t) => /剩下的|你来做|帮我做|交给你/.test(String(t || '')))) return;
+      const cur = await perceptionTextOnly().catch(() => null);
+      const sig = cur ? perceptionSignature(cur) : '';
+      if (sig0 && sig && sig !== sig0) {
+        log('Guide', '检测到界面已变化，重新观察并给出下一步', 'info');
+        state.needVisualNext = true;
+        state.interjections.push('[Guide] 用户已完成上一步操作，界面已变化，请重新观察当前界面并继续指导下一步。');
+        return;
+      }
+      if (Date.now() > deadline) {
+        log('Guide', '等待用户操作超时（3 分钟），重新观察当前界面', 'warn');
+        state.needVisualNext = true;
+        return;
+      }
+      await sleep(750);
+    }
+  }
+
   async function transcribe(seconds) {
     const d = desktop();
     try {
       if (d && typeof d.skydive.stt === 'function') {
         return await d.skydive.stt(seconds || 8);
       }
-      const r = await postJson('/api/stt', { seconds: seconds || 8, locale: 'zh-CN' });
+      const r = await postJson('/api/stt', { seconds: seconds || 8, locale: 'zh-CN', mixed: true });
       return r || { error: '语音服务无响应' };
     } catch (err) {
       return { error: err && err.message ? err.message : String(err) };
@@ -511,7 +820,7 @@ function setBtnIco(btn, name, label) {
   }
 
   // 流式语音识别：桌面端走主进程 SSE 转发，网页端直接读 /api/stt/stream
-  async function transcribeStream(seconds, onPartial) {
+  async function transcribeStream(seconds, onPartial, opts) {
     const d = desktop();
     if (d && d.skydive && typeof d.skydive.sttStream === 'function') {
       let off = null;
@@ -522,7 +831,8 @@ function setBtnIco(btn, name, label) {
         });
       }
       try {
-        return await d.skydive.sttStream(seconds || 15);
+        const payload = opts && opts.hold ? { seconds: seconds || 20, hold: true } : seconds || 15;
+        return await d.skydive.sttStream(payload);
       } finally {
         if (typeof off === 'function') { try { off(); } catch (_) {} }
       }
@@ -531,7 +841,7 @@ function setBtnIco(btn, name, label) {
       const res = await fetch('/api/stt/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seconds: seconds || 8, locale: 'zh-CN' }),
+        body: JSON.stringify({ seconds: seconds || 8, locale: 'zh-CN', mixed: true }),
       });
       if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
       const reader = res.body.getReader();
@@ -565,31 +875,153 @@ function setBtnIco(btn, name, label) {
     }
   }
 
-  async function voiceInput(mode) {
-    if (state.voiceBusy) return;
+  function releasePttVoice() {
+    if (!state.pttHold) return;
+    state.pttHold = false;
+    if (state.pttReleaseTimer) {
+      clearTimeout(state.pttReleaseTimer);
+      state.pttReleaseTimer = null;
+    }
+    const d = desktop();
+    if (d && d.skydive && typeof d.skydive.sttAbort === 'function') {
+      try { d.skydive.sttAbort().catch(() => {}); } catch (_) {}
+    }
+  }
+
+  // 语音实时波形 + VAD 静音自动断句（WebAudio，仅用于界面波形与端点检测，不落盘）
+  let voiceMeter = null;
+  async function startVoiceMeter(opts) {
+    stopVoiceMeter();
+    const wave = $('sdVoiceWave');
+    const options = opts || {};
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return null;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { try { stream.getTracks().forEach((t) => t.stop()); } catch (_) {} return null; }
+      const ctx = new AC();
+      const src = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.65;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+      const meter = { stream, ctx, src, analyser, raf: 0, active: true, spoken: false, quietSince: 0, stopped: false };
+      const bars = wave ? Array.from(wave.querySelectorAll('i')) : [];
+      const tick = () => {
+        if (!meter.active || meter.stopped) return;
+        analyser.getByteFrequencyData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length) / 255;
+        if (bars.length) {
+          const levels = [0.15, 0.3, 0.48, 0.68, 0.55, 0.38, 0.22, 0.12];
+          bars.forEach((b, i) => {
+            const v = Math.max(0.08, Math.min(1, rms * 3.2 * levels[i] + rms * 0.9));
+            b.style.transform = `scaleY(${v.toFixed(2)})`;
+          });
+        }
+        if (options.vad) {
+          const now = Date.now();
+          if (rms > 0.055) {
+            meter.spoken = true;
+            meter.quietSince = 0;
+          } else if (meter.spoken) {
+            if (!meter.quietSince) meter.quietSince = now;
+            if (now - meter.quietSince > (options.silenceMs || 1150)) {
+              meter.stopped = true;
+              if (typeof options.onSilence === 'function') { try { options.onSilence(); } catch (_) {} }
+            }
+          }
+        }
+        meter.raf = requestAnimationFrame(tick);
+      };
+      meter.raf = requestAnimationFrame(tick);
+      voiceMeter = meter;
+      return meter;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function stopVoiceMeter() {
+    const m = voiceMeter;
+    voiceMeter = null;
+    if (!m) return;
+    m.active = false;
+    m.stopped = true;
+    try { if (m.raf) cancelAnimationFrame(m.raf); } catch (_) {}
+    try { m.src && m.src.disconnect(); } catch (_) {}
+    try { m.ctx && m.ctx.close(); } catch (_) {}
+    try { m.stream && m.stream.getTracks().forEach((t) => t.stop()); } catch (_) {}
+    const wave = $('sdVoiceWave');
+    if (wave) wave.querySelectorAll('i').forEach((b) => { b.style.transform = 'scaleY(0.12)'; });
+  }
+
+  async function captureVoiceSnapshot(text) {
+    const d = desktop();
+    let pc = null;
+    try {
+      if (d && d.skydive && typeof d.skydive.pointerContext === 'function') pc = await d.skydive.pointerContext();
+    } catch (_) {}
+    const ring = Array.isArray(state.frameRing) ? state.frameRing.slice(-3) : [];
+    const lastFrame = ring.length ? ring[ring.length - 1] : null;
+    state.voiceSnapshot = {
+      at: Date.now(),
+      text: String(text || '').slice(0, 120),
+      step: state.step,
+      pointer: pc && Number.isFinite(pc.x) ? { x: Math.round(pc.x), y: Math.round(pc.y) } : null,
+      clipboard: pc && pc.clipboard ? String(pc.clipboard).slice(0, 120) : '',
+      frameCount: ring.length,
+      lastFrameAt: lastFrame ? lastFrame.at : null,
+      lastFrameStep: lastFrame ? lastFrame.step : null,
+    };
+    const where = state.voiceSnapshot.pointer ? `鼠标 (${state.voiceSnapshot.pointer.x}, ${state.voiceSnapshot.pointer.y})` : '鼠标位置未知';
+    log('语音', `已绑定语音时刻画面：步骤 #${state.step}，${where}，近期变化帧 ${ring.length} 张`, 'info');
+    return state.voiceSnapshot;
+  }
+
+  async function voiceInput(mode, autoStart, opts) {
+    const holdToTalk = Boolean(opts && opts.holdToTalk);
+    if (state.voiceBusy) { stopSpeak(); toast(holdToTalk ? '正在聆听中…' : '已打断播报'); return; }
+    if (state.speaking) { stopSpeak(); state.stats.bargeIns = (state.stats.bargeIns || 0) + 1; log('语音', '检测到用户说话，已打断播报（barge-in）', 'info'); }
     const btn = mode === 'goal' ? els().voiceGoal : els().voiceSay;
     const targetInput = mode === 'goal' ? els().goal : els().sayInput;
     state.voiceBusy = true;
+    const tVoice = Date.now();
+    let voiceFirstRecorded = false;
+    if (holdToTalk) state.pttHold = true;
     if (btn) {
       btn.classList.add('sd-listening');
-      btn.textContent = '● 聆听中…';
+      btn.textContent = holdToTalk ? '● 按住说话中…' : '● 聆听中…';
     }
     updateControls();
     // 开始新一轮语音聆听：先清空任务输入框里的旧内容
     if (targetInput) targetInput.value = '';
     let lastPartial = '';
-    setStatus('正在聆听，请说话（约 15 秒内说完会自动停止）…', 'paused');
+    setStatus(holdToTalk ? '正在聆听（按住说话，松开结束）…' : '正在聆听，请说话（约 15 秒内说完会自动停止）…', 'paused');
     try {
-      const r = await transcribeStream(15, (p) => {
+      // 实时波形 + 非按住说话时用 VAD 静音自动断句
+      startVoiceMeter({
+        vad: !holdToTalk,
+        silenceMs: 1150,
+        onSilence: () => {
+          if (holdToTalk) return;
+          log('语音', '检测到静音端点，自动结束本轮聆听', 'info');
+          releasePttVoice();
+        },
+      }).catch(() => {});
+      const r = await transcribeStream(holdToTalk ? 25 : 15, (p) => {
         const t = String(p || '');
         if (!t || t === lastPartial) return;
         lastPartial = t;
+        if (!voiceFirstRecorded) { voiceFirstRecorded = true; recordPerf('voicefirst', Date.now() - tVoice); }
         // 流式识别内容实时写入任务输入框：每次用最新识别结果整段替换
         if (targetInput) {
           targetInput.value = t;
           try { targetInput.scrollTop = targetInput.scrollHeight; } catch (_) {}
         }
-      });
+      }, { hold: holdToTalk });
       if (r && r.error) {
         const msg = String(r.error);
         setStatus('语音识别失败：' + msg, 'warn');
@@ -606,9 +1038,11 @@ function setBtnIco(btn, name, label) {
         }
         return;
       }
-      const text = r && r.text ? String(r.text).trim() : '';
+      let text = r && r.text ? String(r.text).trim() : '';
+      if (!text && lastPartial && !(r && r.error && !/abort|cancel|停止/i.test(String(r.error)))) text = String(lastPartial).trim();
+      if (!voiceFirstRecorded) { voiceFirstRecorded = true; recordPerf('voicefirst', Date.now() - tVoice); }
       if (!text) {
-        setStatus('没有听清，请靠近麦克风再试一次。', 'warn');
+        setStatus(holdToTalk ? '松开太快，没有识别到内容，请按住说完再松开。' : '没有听清，请靠近麦克风再试一次。', 'warn');
         return;
       }
       if (mode === 'goal') {
@@ -617,16 +1051,30 @@ function setBtnIco(btn, name, label) {
         g.value = text;
         setStatus('已填入语音目标：' + text);
         log('语音', '语音目标：' + text, 'info');
-        speak('目标已填入');
+        if (autoStart && String(text).trim() && !state.running) {
+          log('语音', 'Push-to-Talk 目标已收到，自动开始执行', 'info');
+          await sleep(120);
+          if (!state.running) startSkydive();
+        } else {
+          speak('目标已填入');
+        }
       } else {
         if (targetInput) targetInput.value = '';
-        addInterjection(text);
+        await captureVoiceSnapshot(text);
+        const resolved = await resolveDeicticReference(text);
+        addInterjection(resolved);
       }
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
       setStatus('语音识别出错：' + msg, 'error');
     } finally {
+      stopVoiceMeter();
       state.voiceBusy = false;
+      state.pttHold = false;
+      if (state.pttReleaseTimer) {
+        clearTimeout(state.pttReleaseTimer);
+        state.pttReleaseTimer = null;
+      }
       if (btn) {
         btn.classList.remove('sd-listening');
         setBtnIco(btn, 'mic', mode === 'goal' ? '语音输入目标' : '语音插话');
@@ -714,6 +1162,8 @@ function setBtnIco(btn, name, label) {
     if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(true);
     refreshModelInfo();
     refreshVoiceEngine();
+    refreshShareSources(false).catch(() => {});
+    renderPerf();
     updateControls();
     refreshPermissions().then((st) => {
       if (state.voiceNotice) {
@@ -751,7 +1201,8 @@ function setBtnIco(btn, name, label) {
   }
 
   function barState(status, text) {
-    return { status, text: String(text || '').slice(0, 80), paused: state.paused };
+    const modeNames = { act: 'Act', background: '后台', watch: 'Watch', dry: '预演', guide: 'Guide' };
+    return { status, text: String(text || '').slice(0, 80), paused: state.paused, mode: state.runMode || 'act', modeLabel: modeNames[state.runMode || 'act'] || 'Act', fullDuplex: Boolean(state.fullDuplex) };
   }
 
   function barEnabled() {
@@ -1015,7 +1466,91 @@ function setBtnIco(btn, name, label) {
   }
 
   async function callTool(name, args, signal) {
-    return postJson('/api/tool', { name, args, workspace: workspace() }, signal);
+    const t0 = Date.now();
+    const r = await postJson('/api/tool', { name, args, workspace: workspace() }, signal);
+    const ms = Date.now() - t0;
+    if (name === 'screenshot') recordPerf('screenshot', ms);
+    else if (['mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll', 'open_app'].includes(name)) recordPerf('act', ms);
+    if (['mouse_click', 'mouse_drag', 'mouse_move'].includes(name)) recordPerf('mouse', ms);
+    return r;
+  }
+
+  /* ============ v0.13.0 · 性能基准与需求目标看板 ============ */
+  function perfTracker() {
+    if (!state.perf && typeof AstraPerf !== 'undefined') state.perf = AstraPerf.createTracker();
+    return state.perf;
+  }
+
+  function recordPerf(kind, ms) {
+    if (typeof AstraPerf === 'undefined') return;
+    const t = perfTracker();
+    if (t) AstraPerf.record(t, kind, ms);
+  }
+
+  function recordPerfTask(ok) {
+    if (typeof AstraPerf === 'undefined') return;
+    const t = perfTracker();
+    if (t) AstraPerf.recordTask(t, ok);
+  }
+
+  function renderPerf() {
+    const table = $('sdPerfTable');
+    const sumEl = $('sdPerfSummary');
+    if (!table || typeof AstraPerf === 'undefined') return;
+    const t = perfTracker();
+    const rows = AstraPerf.evaluateTargets(t);
+    table.innerHTML = rows.map((r) => {
+      const target = r.metric === 'success_rate' ? `≥${r.limit}%` : (r.higher || r.metric === 'count' ? `≥${r.limit}${r.unit || ''}` : `<${r.limit}ms`);
+      const label = r.status === 'pass' ? '达标' : r.status === 'fail' ? '未达标' : '无数据';
+      return `<div class="sd-perf-row ${r.status}" title="${esc(r.note || '')}">
+        <span>${esc(r.label)}</span>
+        <b>${esc(AstraPerf.formatValue(r.value, r.unit))}</b>
+        <span class="sd-perf-target">${target}</span>
+        <span class="sd-perf-badge">${label}</span>
+      </div>`;
+    }).join('');
+    if (sumEl) {
+      const pass = rows.filter((r) => r.status === 'pass').length;
+      const fail = rows.filter((r) => r.status === 'fail').length;
+      const no = rows.filter((r) => r.status === 'no-data').length;
+      sumEl.textContent = `达标 ${pass} · 未达标 ${fail} · 无数据 ${no}` + (t && t.tasks ? ` · 任务成功率 ${t.tasks.total ? Math.round((t.tasks.ok / t.tasks.total) * 100) + '%' : '—'}` : '');
+    }
+  }
+
+  async function runPerfBenchmark() {
+    if (state.perfBusy) return;
+    state.perfBusy = true;
+    const btn = $('sdPerfRun');
+    if (btn) { btn.disabled = true; btn.textContent = '基准运行中…'; }
+    log('性能', '开始运行本地基准：3 轮感知 + 截图（仅测本机耗时，不调用模型）', 'info');
+    setStatus('正在运行性能基准（3 轮感知 + 截图）…', 'paused');
+    let shotOk = 0;
+    try {
+      for (let i = 1; i <= 3; i++) {
+        const t0 = Date.now();
+        let p = null;
+        try { p = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false }); } catch (_) {}
+        recordPerf('observe', Date.now() - t0);
+        try {
+          const region = currentShareRegion(p, p && p.screen ? p.screen : null);
+          const args = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
+          const shot = await callTool('screenshot', args);
+          if (shot && !shot.error && shot.images && shot.images[0]) shotOk += 1;
+        } catch (_) {}
+        await sleep(120);
+      }
+      renderPerf();
+      const rows = AstraPerf.evaluateTargets(perfTracker());
+      const pass = rows.filter((r) => r.status === 'pass').length;
+      const fail = rows.filter((r) => r.status === 'fail').length;
+      log('性能', `本地基准完成：截图成功 ${shotOk}/3，达标 ${pass} 项，未达标 ${fail} 项（详情见面板性能基准）`, shotOk ? 'ok' : 'warn');
+      setStatus(`性能基准完成：达标 ${pass} 项 · 未达标 ${fail} 项`);
+      toast('性能基准完成');
+    } finally {
+      state.perfBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = '运行基准'; }
+      renderPerf();
+    }
   }
 
   function pointInBounds(x, y, imgW, imgH, label) {
@@ -1040,6 +1575,203 @@ function setBtnIco(btn, name, label) {
     if (x < -4 || y < -4 || x + w > sw + 4 || y + h > sh + 4) return null;
     if (w * h > sw * sh * 0.92) return null;
     return { x: Math.max(0, x), y: Math.max(0, y), w: Math.min(w, sw - Math.max(0, x)), h: Math.min(h, sh - Math.max(0, y)) };
+  }
+
+  /* ============ v0.13.0 · 共享屏幕 / 应用窗口选择与窗口跟踪 ============ */
+
+  function shareRegionFromTarget(t) {
+    if (!t || !t.bounds) return null;
+    const b = t.bounds;
+    const x = Math.round(Number(b.x) || 0);
+    const y = Math.round(Number(b.y) || 0);
+    const w = Math.round(Number(b.w !== undefined ? b.w : b.width) || 0);
+    const h = Math.round(Number(b.h !== undefined ? b.h : b.height) || 0);
+    if (w < 80 || h < 60) return null;
+    return { x, y, w, h };
+  }
+
+  function shareStatusText() {
+    const t = state.shareTarget || { kind: 'auto' };
+    if (t.kind === 'display') return `共享屏幕：${t.name}`;
+    if (t.kind === 'window') return `共享窗口：${t.name}`;
+    return '共享：自动（当前活动窗口 / 主屏）';
+  }
+
+  function renderShareStatus() {
+    const el = $('sdShareStatus');
+    const sel = $('sdShareSelect');
+    const t = state.shareTarget || { kind: 'auto', key: 'auto' };
+    if (sel) {
+      const has = Array.from(sel.options).some((o) => o.value === t.key);
+      sel.value = has ? t.key : 'auto';
+    }
+    if (!el) return;
+    el.textContent = state.shareWindowLost ? '共享窗口已关闭' : shareStatusText();
+    el.className = 'sd-share-status' + (t.kind === 'auto' ? '' : ' active') + (state.shareWindowLost ? ' lost' : '');
+  }
+
+  function renderShareSelect() {
+    const sel = $('sdShareSelect');
+    if (!sel) return;
+    const data = state.shareSources || { displays: [], windows: [] };
+    const cur = (state.shareTarget && state.shareTarget.key) || 'auto';
+    let html = '<option value="auto">自动（当前活动窗口 / 主屏）</option>';
+    if (data.displays && data.displays.length) {
+      html += '<optgroup label="共享屏幕">';
+      for (const d of data.displays) {
+        html += `<option value="${esc(d.key)}">${esc(d.name)} · ${d.bounds.w}×${d.bounds.h}</option>`;
+      }
+      html += '</optgroup>';
+    }
+    if (data.windows && data.windows.length) {
+      html += '<optgroup label="共享应用窗口">';
+      for (const w of data.windows.slice(0, 24)) {
+        html += `<option value="${esc(w.key)}">${esc(String(w.name).slice(0, 46))} · ${w.bounds.w}×${w.bounds.h}</option>`;
+      }
+      html += '</optgroup>';
+    }
+    sel.innerHTML = html;
+    const exists = Array.from(sel.options).some((o) => o.value === cur);
+    if (!exists && cur !== 'auto') {
+      // 之前选的窗口已经关闭：保留提示但回退到自动
+      state.shareWindowLost = cur.startsWith('window:');
+      state.shareTarget = { kind: 'auto', key: 'auto', name: '自动（当前活动窗口 / 主屏）', bounds: null };
+    }
+    sel.value = state.shareTarget.key || 'auto';
+    renderShareStatus();
+  }
+
+  function setShareTargetByKey(key) {
+    const k = String(key || 'auto');
+    if (k === 'auto') {
+      state.shareTarget = { kind: 'auto', key: 'auto', name: '自动（当前活动窗口 / 主屏）', bounds: null };
+      state.shareWindowLost = false;
+      renderShareStatus();
+      return;
+    }
+    const data = state.shareSources || { displays: [], windows: [] };
+    const d = (data.displays || []).find((x) => x.key === k);
+    if (d) {
+      state.shareTarget = { kind: 'display', key: k, id: d.id, name: d.name, bounds: { x: d.bounds.x, y: d.bounds.y, w: d.bounds.w, h: d.bounds.h } };
+      state.shareWindowLost = false;
+      renderShareStatus();
+      log('共享', `已切换为共享屏幕：${d.name}（${d.bounds.w}×${d.bounds.h}，整屏坐标偏移 ${d.bounds.x},${d.bounds.y}）`, 'info');
+      return;
+    }
+    const w = (data.windows || []).find((x) => x.key === k);
+    if (w) {
+      state.shareTarget = { kind: 'window', key: k, id: w.id, app: w.app, title: w.title, name: w.name, bounds: { x: w.bounds.x, y: w.bounds.y, w: w.bounds.w, h: w.bounds.h } };
+      state.shareWindowLost = false;
+      renderShareStatus();
+      log('共享', `已切换为共享窗口：${w.name}（${w.bounds.x},${w.bounds.y} ${w.bounds.w}×${w.bounds.h}），后续标注会跟随窗口并在窗口移动/关闭时失效`, 'info');
+      return;
+    }
+    state.shareWindowLost = true;
+    renderShareStatus();
+  }
+
+  async function refreshShareSources(force) {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.shareSources !== 'function') {
+      const sel = $('sdShareSelect');
+      if (sel) sel.innerHTML = '<option value="auto">自动（当前活动窗口 / 主屏）</option>';
+      renderShareStatus();
+      return;
+    }
+    try {
+      const data = await d.skydive.shareSources(Boolean(force));
+      state.shareSources = data && data.ok ? { displays: data.displays || [], windows: data.windows || [] } : { displays: [], windows: [] };
+      renderShareSelect();
+    } catch (_) {}
+  }
+
+  // 同步取当前共享区域：用于变化帧 / 全双工高频采样（窗口位置由主流程定期刷新）
+  function currentShareRegion(perception, screenInfo) {
+    const t = state.shareTarget || {};
+    if (t.kind === 'display' || t.kind === 'window') {
+      const r = shareRegionFromTarget(t);
+      if (r) return r;
+      if (t.kind === 'window' && !state.shareWindowLost) state.shareWindowLost = true;
+      return null;
+    }
+    return pickWindowRegion(perception, screenInfo);
+  }
+
+  // 异步解析共享区域：每次感知前刷新所选窗口的实时位置；窗口关闭时抛出可读错误
+  async function resolveShareRegion(perception, screenInfo) {
+    const t = state.shareTarget || {};
+    if (t.kind === 'display') {
+      const r = shareRegionFromTarget(t);
+      if (!r) throw new Error('所选共享屏幕不可用，请重新选择共享屏幕或窗口');
+      return r;
+    }
+    if (t.kind === 'window') {
+      const d = desktop();
+      if (d && d.skydive && typeof d.skydive.windowBounds === 'function') {
+        const r = await d.skydive.windowBounds(t.id);
+        if (!r || !r.ok) {
+          state.shareWindowLost = true;
+          renderShareStatus();
+          throw new Error('共享窗口已关闭或不可见：' + (t.name || t.id) + '，请重新选择共享屏幕或窗口');
+        }
+        t.bounds = { x: r.bounds.x, y: r.bounds.y, w: r.bounds.w, h: r.bounds.h };
+        t.name = r.window && r.window.name ? r.window.name : t.name;
+      }
+      const reg = shareRegionFromTarget(t);
+      if (!reg) throw new Error('共享窗口已最小化或尺寸无效，无法截图');
+      return reg;
+    }
+    return pickWindowRegion(perception, screenInfo);
+  }
+
+  function renderSharePicker() {
+    const box = $('sdShareList');
+    if (!box) return;
+    const data = state.shareSources || { displays: [], windows: [] };
+    const cur = (state.shareTarget && state.shareTarget.key) || 'auto';
+    const card = (key, icon, title, sub, badge) =>
+      `<button type="button" class="sd-share-card${key === cur ? ' active' : ''}" data-share-key="${esc(key)}">
+        <span class="sd-share-ico">${icon}</span>
+        <span class="sd-share-body"><b>${esc(title)}</b><small>${esc(sub)}</small></span>
+        ${badge ? `<span class="sd-share-badge">${esc(badge)}</span>` : ''}
+      </button>`;
+    let html = '<div class="sd-share-section"><div class="sd-share-section-title">共享屏幕</div><div class="sd-share-grid">';
+    if (!data.displays.length) html += '<div class="sd-meta">没有检测到屏幕</div>';
+    for (const d of data.displays || []) {
+      html += card(d.key, sdIcon('monitor'), d.name, `${d.bounds.w}×${d.bounds.h} · 位于 (${d.bounds.x}, ${d.bounds.y})`, d.primary ? '主屏' : '');
+    }
+    html += '</div></div><div class="sd-share-section"><div class="sd-share-section-title">共享应用窗口（${(data.windows || []).length}）</div><div class="sd-share-grid">';
+    if (!data.windows || !data.windows.length) html += '<div class="sd-meta">没有检测到可共享的窗口；请先打开目标应用窗口后点「刷新」</div>';
+    for (const w of (data.windows || []).slice(0, 30)) {
+      html += card(w.key, sdIcon('image'), w.title || w.app || '未命名窗口', `${w.app} · ${w.bounds.w}×${w.bounds.h} · (${w.bounds.x}, ${w.bounds.y})`, '');
+    }
+    html += '</div></div>';
+    box.innerHTML = html;
+    if (!box.dataset.bound) {
+      box.dataset.bound = '1';
+      box.addEventListener('click', (e) => {
+        const btn = e.target && e.target.closest ? e.target.closest('[data-share-key]') : null;
+        if (!btn) return;
+        setShareTargetByKey(btn.getAttribute('data-share-key'));
+        closeShareModal();
+        toast('已切换共享范围：' + shareStatusText());
+      });
+    }
+  }
+
+  async function openShareModal() {
+    const modal = $('sdShareModal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    const box = $('sdShareList');
+    if (box) box.innerHTML = '<div class="sd-meta">正在枚举屏幕与窗口…</div>';
+    await refreshShareSources(true);
+    renderSharePicker();
+  }
+
+  function closeShareModal() {
+    const modal = $('sdShareModal');
+    if (modal) modal.classList.add('hidden');
   }
 
   // P2：输入后用控件树的值校验输入是否生效，不再靠截图确认
@@ -1098,11 +1830,24 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  function allowedAppBlocked() {
+    if (!state.allowedApps || !state.allowedApps.length) return '';
+    const app = state.lastAx && state.lastAx.app ? String(state.lastAx.app) : '';
+    if (!app || /astra|工作台/i.test(app)) return '';
+    const low = app.toLowerCase();
+    if (state.allowedApps.some((x) => low.includes(x) || x.includes(low))) return '';
+    return `目标应用「${app}」不在本次会话授权范围（允许：${state.allowedApps.join('、')}）`;
+  }
+
   async function executeAction(a, imgW, imgH, signal, ocrBoxes, offsetOverride) {
     // 截图若是活动窗口区域，模型给出的坐标是窗口内局部坐标，执行时统一加回整屏偏移
     const off = offsetOverride || state.captureOffset || { x: 0, y: 0 };
     const ox = Number(off.x) || 0;
     const oy = Number(off.y) || 0;
+    if (/^(click|double_click|right_click|click_text|drag|type|key|scroll|open_app|close_app|transfer_data|window_state|window_tile)$/.test(String(a.action || ''))) {
+      const blocked = allowedAppBlocked();
+      if (blocked) return { error: blocked };
+    }
     switch (a.action) {
       case 'click':
       case 'double_click':
@@ -1202,6 +1947,33 @@ function setBtnIco(btn, name, label) {
           if (br && br.result) return { result: '后台打开应用（Astra Bridge）：' + nm };
         }
         return callTool('open_app', { name: nm }, signal);
+      }
+      case 'close_app': {
+        const nm = String(a.name || a.app || '').trim();
+        if (!nm) return { error: 'close_app 动作缺少 app' };
+        bumpAiInput();
+        return callTool('close_app', { app: nm }, signal);
+      }
+      case 'window_state': {
+        return callTool('window_state', { state: a.state || a.mode || 'maximize', app: a.app || a.name || '' }, signal);
+      }
+      case 'window_tile': {
+        return callTool('window_tile', { position: a.position || a.layout || 'left', app: a.app || a.name || '' }, signal);
+      }
+      case 'clipboard_read': {
+        return callTool('clipboard_read', {}, signal);
+      }
+      case 'clipboard_write': {
+        return callTool('clipboard_write', { text: String(a.text == null ? '' : a.text) }, signal);
+      }
+      case 'browser_tabs': {
+        return callTool('browser_tabs', { action: a.mode || a.op || a.subaction || 'list', index: a.index || a.tab, url: a.url || '' }, signal);
+      }
+      case 'transfer_data': {
+        return callTool('transfer_data', { text: a.text, source_app: a.source_app || a.from_app, target_app: a.target_app || a.to_app, submit: Boolean(a.submit) }, signal);
+      }
+      case 'working_context': {
+        return callTool('working_context', {}, signal);
       }
       default:
         return { error: `不支持的 action：${a.action}` };
@@ -1323,6 +2095,18 @@ function setBtnIco(btn, name, label) {
     }
     if (interjections.length) {
       parts.push('\n【用户刚刚插话，必须优先遵守】\n' + interjections.map((t, i) => `${i + 1}. ${t}`).join('\n'));
+    }
+    if (state.voiceSnapshot && Date.now() - Number(state.voiceSnapshot.at || 0) < 90000) {
+      const vs = state.voiceSnapshot;
+      const ptr = vs.pointer ? `鼠标位于 (${vs.pointer.x}, ${vs.pointer.y})` : '鼠标位置未知';
+      parts.push(`\n【语音发生时刻的画面上下文】用户说「${vs.text || ''}」时处于第 #${vs.step || 1} 步，${ptr}，近期变化帧 ${vs.frameCount || 0} 张（最后一张在步骤 #${vs.lastFrameStep || '-'}）。指代词「这个/那个/刚才」优先结合该时刻画面与鼠标位置理解。`);
+    }
+    if (state.pendingPopup) {
+      parts.push(`\n【检测到弹窗/系统通知】${state.pendingPopup.labels.join('；')}。若它阻塞当前任务请先关闭/处理；若与任务无关可忽略并在结果中说明。`);
+    }
+    if (Array.isArray(state.frameRing) && state.frameRing.length >= 2) {
+      const ring = state.frameRing.slice(-4).map((f) => `#${f.step || '?'}@${new Date(f.at).toLocaleTimeString('zh-CN', { hour12: false })}`).join(' → ');
+      parts.push(`\n【近期画面环形缓冲】最近 ${Math.min(4, state.frameRing.length)} 个变化帧：${ring}（可用于理解“刚才那个”）。`);
     }
     if (history.length) {
       parts.push('\n最近操作记录（按时间顺序，供避免重复失败）：\n' + history.slice(-8).join('\n'));
@@ -1944,7 +2728,29 @@ function setBtnIco(btn, name, label) {
   async function runMacro(goal) {
     const list = loadMacros();
     const m = list.find((x) => normalizeGoalText(x.goal) === normalizeGoalText(goal));
-    if (!m || !m.actions.length) return { done: false };
+    if (!m || !actions.length) return { done: false };
+    let actions = JSON.parse(JSON.stringify(m.actions));
+    // 参数化 Workflow：回放前让用户填写演示时抽取的参数
+    if (Array.isArray(m.params) && m.params.length) {
+      const values = {};
+      for (const p of m.params) {
+        const label = p.label || p.name;
+        const val = window.prompt('请输入「' + label + '」（演示时的值：' + String(p.default == null ? '' : p.default).slice(0, 80) + '）', p.default == null ? '' : String(p.default));
+        if (val === null) { toast('已取消运行流程'); return { done: false }; }
+        values[p.name] = val;
+      }
+      const subst = (obj) => {
+        if (typeof obj === 'string') return obj.replace(/\{\{(\w+)\}\}/g, (mm, k) => (k in values ? values[k] : mm));
+        if (Array.isArray(obj)) return obj.map(subst);
+        if (obj && typeof obj === 'object') {
+          const out = {};
+          for (const k of Object.keys(obj)) out[k] = subst(obj[k]);
+          return out;
+        }
+        return obj;
+      };
+      actions = subst(actions);
+    }
     state.macroReplay = true;
     state.fastPathUsed = true;
     state.captureOffset = { x: 0, y: 0 };
@@ -1960,13 +2766,13 @@ function setBtnIco(btn, name, label) {
     state.lastOcr = [];
     state.lastDom = [];
     state.lastAx = null;
-    log('宏', `命中已保存的宏「${goal.slice(0, 40)}」，共 ${m.actions.length} 步：不调用大模型、不截图`, 'info');
-    pushBar('running', `宏模式 · ${m.actions.length} 步`);
-    for (let i = 0; i < m.actions.length; i++) {
+    log('宏', `命中已保存的宏「${goal.slice(0, 40)}」，共 ${actions.length} 步：不调用大模型、不截图`, 'info');
+    pushBar('running', `宏模式 · ${actions.length} 步`);
+    for (let i = 0; i < actions.length; i++) {
       if (state.stopped || !state.running) return { done: true };
       await waitWhilePaused();
       if (state.stopped || !state.running) return { done: true };
-      const action = m.actions[i];
+      const action = actions[i];
       state.step = i + 1;
       state.stats.macro = (state.stats.macro || 0) + 1;
       const desc = describeAction(action, fullW, fullH, []);
@@ -1983,8 +2789,8 @@ function setBtnIco(btn, name, label) {
         }
       }
       pushOverlayForAction(action, fullW, fullH, desc, '', []);
-      setStatus(`宏 ${i + 1}/${m.actions.length}：${desc}`);
-      pushBar('running', `宏 ${i + 1}/${m.actions.length} · ${desc}`);
+      setStatus(`宏 ${i + 1}/${actions.length}：${desc}`);
+      pushBar('running', `宏 ${i + 1}/${actions.length} · ${desc}`);
       let res;
       try {
         if (action.action === 'wait') {
@@ -2010,7 +2816,7 @@ function setBtnIco(btn, name, label) {
       renderStats();
       await sleep(100);
     }
-    return { done: true, summary: `已按宏完成「${goal}」（${m.actions.length} 步，未调用模型/未截图）` };
+    return { done: true, summary: `已按宏完成「${goal}」（${actions.length} 步，未调用模型/未截图）` };
   }
 
   /* ------------------------------ 回放 UI（P2） ------------------------------ */
@@ -2154,21 +2960,74 @@ function setBtnIco(btn, name, label) {
     });
   }
 
+  // 当前共享目标对应的 Overlay 坐标系（显示在目标屏幕；窗口目标会绑定 window_id 做实时跟踪）
+  function overlaySpace() {
+    const t = state.shareTarget || { kind: 'auto' };
+    const displays = (state.shareSources && state.shareSources.displays) || [];
+    let disp = null;
+    if (t.kind === 'display' && t.bounds) {
+      return { originX: t.bounds.x, originY: t.bounds.y, width: t.bounds.w, height: t.bounds.h, display_id: t.id, window_id: 0 };
+    }
+    if (t.kind === 'window' && t.bounds) {
+      const cx = t.bounds.x + t.bounds.w / 2;
+      const cy = t.bounds.y + t.bounds.h / 2;
+      disp = displays.find((d) => cx >= d.bounds.x && cx < d.bounds.x + d.bounds.w && cy >= d.bounds.y && cy < d.bounds.y + d.bounds.h) || displays.find((d) => d.primary) || displays[0];
+      if (disp) return { originX: disp.bounds.x, originY: disp.bounds.y, width: disp.bounds.w, height: disp.bounds.h, display_id: disp.id, window_id: t.id };
+      return { originX: t.bounds.x, originY: t.bounds.y, width: t.bounds.w, height: t.bounds.h, display_id: null, window_id: t.id };
+    }
+    disp = displays.find((d) => d.primary) || displays[0];
+    if (disp) return { originX: disp.bounds.x, originY: disp.bounds.y, width: disp.bounds.w, height: disp.bounds.h, display_id: disp.id, window_id: 0 };
+    return { originX: 0, originY: 0, width: Number(state.screenW) || 0, height: Number(state.screenH) || 0, display_id: null, window_id: 0 };
+  }
+
   function pushOverlayForAction(a, imgW, imgH, desc, say, ocrBoxes) {
     const d = desktop();
     if (!d) return;
     // 默认不在屏幕上画动作标记，只保留顶部监听小图标；勾选「显示动作标记」后才画
-    if (!optChecked('sdOverlayChk', false) && state.runMode !== 'dry' && state.runMode !== 'guide') return;
+    if (!optChecked('sdOverlayChk', false) && state.runMode !== 'dry' && state.runMode !== 'guide' && state.runMode !== 'watch') return;
     const label = (say ? say + ' · ' : '') + desc;
     const off = state.captureOffset || { x: 0, y: 0 };
     const ox = Number(off.x) || 0;
     const oy = Number(off.y) || 0;
-    const fullW = Number(state.screenW) || imgW + ox || 1;
-    const fullH = Number(state.screenH) || imgH + oy || 1;
+    const space = overlaySpace();
+    const fullW = space.width || Number(state.screenW) || imgW + ox || 1;
+    const fullH = space.height || Number(state.screenH) || imgH + oy || 1;
+    const targetMeta = {};
+    if (space.display_id) targetMeta.display_id = space.display_id;
+    if (space.window_id) targetMeta.window_id = space.window_id;
+    const normX = (xGlobal) => clamp((xGlobal - space.originX) / fullW, 0, 1);
+    const normY = (yGlobal) => clamp((yGlobal - space.originY) / fullH, 0, 1);
+    // Guide / Dry / Watch：使用新的通用标注层（矩形 + 步号 + 文字 + 指针，支持多标注自动消失）
+    if ((state.runMode === 'guide' || state.runMode === 'dry') && d.skydive && typeof d.skydive.overlayAnnotate === 'function') {
+      let hit = null;
+      if (a.action === 'click_text') hit = resolveClickText(a, imgW, imgH, ocrBoxes, state.lastDom);
+      else if ((a.action === 'click' || a.action === 'double_click' || a.action === 'right_click') && Number.isFinite(num(a.x)) && Number.isFinite(num(a.y))) {
+        hit = { x: num(a.x) + ox, y: num(a.y) + oy };
+      }
+      const items = [];
+      if (hit) {
+        const hx = Number.isFinite(hit.x) ? hit.x + (a.action === 'click_text' ? ox : 0) : 0;
+        const hy = Number.isFinite(hit.y) ? hit.y + (a.action === 'click_text' ? oy : 0) : 0;
+        items.push({ type: 'rectangle', x: Math.round(hx - 52), y: Math.round(hy - 28), w: 104, h: 56, step: state.step, duration_ms: 15000 });
+        items.push({ type: 'pointer', x: Math.round(hx - 6), y: Math.round(hy - 6), duration_ms: 15000 });
+      } else if (a.action === 'drag') {
+        const fx = num(a.from_x) + ox, fy = num(a.from_y) + oy;
+        const tx = num(a.to_x) + ox, ty = num(a.to_y) + oy;
+        if ([fx, fy, tx, ty].every(Number.isFinite)) items.push({ type: 'arrow', x: Math.round(fx), y: Math.round(fy), x2: Math.round(tx), y2: Math.round(ty), step: state.step, duration_ms: 15000 });
+      } else if (a.action === 'type') {
+        items.push({ type: 'highlight', x: Math.round(space.originX + 40), y: Math.round(space.originY + 40), w: Math.round(Math.min(fullW - 80, 520)), h: 80, step: state.step, duration_ms: 15000 });
+      }
+      items.push({ type: 'text', x: Math.round(space.originX + 48), y: Math.round(space.originY + Math.max(80, Math.min(fullH - 120, 110))), step: state.step, text: label, duration_ms: 15000, waiting: state.runMode === 'guide' });
+      const tOv = Date.now();
+      d.skydive.overlayAnnotate({ action: 'annotate', items, replace: true, ...targetMeta }).then(() => recordPerf('overlay', Date.now() - tOv)).catch(() => {});
+      return;
+    }
     if (a.action === 'click_text') {
       const hit = resolveClickText(a, imgW, imgH, ocrBoxes, state.lastDom);
       if (hit) {
-        d.skydive.overlayShow({ kind: 'click', nx: clamp((hit.x + ox) / fullW, 0, 1), ny: clamp((hit.y + oy) / fullH, 0, 1), label }).catch(() => {});
+        const gx = hit.x + ox;
+        const gy = hit.y + oy;
+        d.skydive.overlayShow({ kind: 'click', nx: normX(gx), ny: normY(gy), label, ...targetMeta }).catch(() => {});
         return;
       }
     }
@@ -2176,28 +3035,31 @@ function setBtnIco(btn, name, label) {
       const x = num(a.x);
       const y = num(a.y);
       if (Number.isFinite(x) && Number.isFinite(y)) {
-        d.skydive.overlayShow({ kind: 'click', nx: clamp((x + ox) / fullW, 0, 1), ny: clamp((y + oy) / fullH, 0, 1), label }).catch(() => {});
+        const gx = x + ox;
+        const gy = y + oy;
+        d.skydive.overlayShow({ kind: 'click', nx: normX(gx), ny: normY(gy), label, ...targetMeta }).catch(() => {});
         return;
       }
     }
     if (a.action === 'drag') {
-      const fx = num(a.from_x);
-      const fy = num(a.from_y);
-      const tx = num(a.to_x);
-      const ty = num(a.to_y);
+      const fx = num(a.from_x) + ox;
+      const fy = num(a.from_y) + oy;
+      const tx = num(a.to_x) + ox;
+      const ty = num(a.to_y) + oy;
       if ([fx, fy, tx, ty].every(Number.isFinite)) {
         d.skydive.overlayShow({
           kind: 'drag',
-          nx: clamp((fx + ox) / fullW, 0, 1),
-          ny: clamp((fy + oy) / fullH, 0, 1),
-          tnx: clamp((tx + ox) / fullW, 0, 1),
-          tny: clamp((ty + oy) / fullH, 0, 1),
+          nx: normX(fx),
+          ny: normY(fy),
+          tnx: normX(tx),
+          tny: normY(ty),
           label,
+          ...targetMeta,
         }).catch(() => {});
         return;
       }
     }
-    d.skydive.overlayShow({ kind: 'label', label }).catch(() => {});
+    d.skydive.overlayShow({ kind: 'label', label, ...targetMeta }).catch(() => {});
   }
 
   /* ------------------------------ 主循环 ------------------------------ */
@@ -2209,7 +3071,23 @@ function setBtnIco(btn, name, label) {
   }
 
   function skydiveSystem() {
-    return SKYDIVE_SYSTEM_PROMPT + (state.lineMode ? LINE_MODE_PROMPT : '');
+    let modePrompt = '';
+    if (state.runMode === 'watch') {
+      modePrompt = `
+
+【当前：Watch 只观察模式（最高优先级）】
+你只能看屏幕并回答用户的问题，禁止输出任何 click / type / key / scroll / drag / open_app 等操作动作。请根据当前截图、OCR 与控件树直接输出 {"action":"done","summary":"你的简短回答"}；信息看不清时最多输出 {"action":"see"} 请求一张新截图。`;
+    } else if (state.runMode === 'guide') {
+      modePrompt = `
+
+【当前：Guide 边教边做模式（最高优先级）】
+你不能自己执行操作。每轮只输出“用户下一步应该做的那一个动作”（系统只会把它在屏幕上标注出来，不会真的点击/输入），并在 say 里用一句中文告诉用户该点什么、输入什么。用户完成或界面变化后系统会重新观察再让你给下一步。若用户说“剩下的你来做”“交给你”，系统会切到 Act 模式，你届时再正常输出可执行动作。`;
+    } else if (state.runMode === 'dry') {
+      modePrompt = `
+
+【当前：Dry-run 预演模式】只输出动作计划供标注，不执行真实输入。`;
+    }
+    return SKYDIVE_SYSTEM_PROMPT + modePrompt + (state.lineMode ? LINE_MODE_PROMPT : '');
   }
 
   /* ============ v0.6.0 · P0：流式动作队列（写出一行就执行一行） ============ */
@@ -2363,6 +3241,51 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  function pushFrameRing(entry) {
+    if (!Array.isArray(state.frameRing)) state.frameRing = [];
+    state.frameRing.push(entry);
+    while (state.frameRing.length > 8) state.frameRing.shift();
+  }
+
+  // 弹窗/系统通知专门检测：无障碍树、网页 DOM 与 OCR 文本里找对话框/通知特征
+  function detectPopupFromPerception(p) {
+    if (!p) return null;
+    const hits = [];
+    const axEls = p.ax && Array.isArray(p.ax.elements) ? p.ax.elements : [];
+    for (const el of axEls) {
+      const role = String((el && el.role) || '');
+      const title = String((el && (el.title || el.value || el.desc)) || '').replace(/\s+/g, ' ').trim();
+      if (/(dialog|alert|sheet|notification|popup|banner)/i.test(role) || /(通知|弹窗|新消息|确认|警告|是否保存|是否删除|更新提示|notification)/i.test(title)) {
+        hits.push((role || 'popup') + ':' + title.slice(0, 50));
+      }
+    }
+    const brEls = p.browser && Array.isArray(p.browser.elements) ? p.browser.elements : [];
+    for (const el of brEls) {
+      const t = String((el && (el.text || el.placeholder || '')) || '').replace(/\s+/g, ' ').trim();
+      if (/(通知|弹窗|对话框|是否保存|是否删除|Cookie|允许通知|Allow notifications|Sign in|登录已过期)/i.test(t)) hits.push('dom:' + t.slice(0, 50));
+    }
+    const ocr = Array.isArray(state.lastOcr) ? state.lastOcr : [];
+    for (const b of ocr) {
+      const t = String((b && (b.text || b.t)) || '').replace(/\s+/g, ' ').trim();
+      if (/(通知|弹窗|对话框|是否保存|是否删除|更新提示|允许|拒绝|Allow|Deny)/i.test(t) && t.length < 40) hits.push('ocr:' + t);
+    }
+    if (!hits.length) return null;
+    const dedup = Array.from(new Set(hits)).slice(0, 5);
+    return { sig: dedup.join('|'), labels: dedup, at: Date.now() };
+  }
+
+  function notePerceptionSignals(p) {
+    const pop = detectPopupFromPerception(p);
+    if (!pop) return null;
+    if (pop.sig !== state.lastPopupSig) {
+      state.lastPopupSig = pop.sig;
+      state.pendingPopup = pop;
+      state.stats.popups = (state.stats.popups || 0) + 1;
+      log('感知', '检测到弹窗/通知：' + pop.labels.join('；'), 'warn');
+    }
+    return pop;
+  }
+
   function startFrameWatch(step, perception, screenInfo) {
     stopFrameWatch();
     if (!state.frameWatch) return;
@@ -2370,37 +3293,59 @@ function setBtnIco(btn, name, label) {
     const mode = state.shotMode || 'auto';
     if (mode === 'text') return;
     const myToken = state.token;
+    const myRun = state.runId;
+    const recentChange = state.watch && state.watch.lastChangeAt && Date.now() - state.watch.lastChangeAt < 1500;
+    // 自适应采集：画面刚变化时 30 FPS 满速，静止 2 秒后降到低频轮询
+    const delay = recentChange ? 33 : 500;
     state.watch.timer = setTimeout(async () => {
-      if (state.stopped || myToken !== state.token || !state.running) return;
+      if (state.stopped || myToken !== state.token || !state.running || state.runId !== myRun) return;
+      const t0 = Date.now();
       try {
-        const region = pickWindowRegion(perception, screenInfo);
+        const region = currentShareRegion(perception, screenInfo);
         const args = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
         const shot = await callTool('screenshot', args);
         if (!shot || shot.error || !shot.images || !shot.images[0] || !shot.images[0].data) return;
         const img = shot.images[0];
         const fp = String(img.data.length) + ':' + img.data.slice(0, 160) + ':' + img.data.slice(-160);
         const prev = state.watch.last;
+        const now = Date.now();
         if (prev && prev.fp === fp) {
-          prev.at = Date.now();
-          return;
+          prev.at = now;
+        } else {
+          const dims = String(shot.result || '').match(/(\d+)\s*x\s*(\d+)\s*像素/);
+          const entry = {
+            img,
+            fp,
+            w: dims ? Number(dims[1]) : 0,
+            h: dims ? Number(dims[2]) : 0,
+            region,
+            at: now,
+            step,
+            desc: String(shot.result || '').slice(0, 120),
+          };
+          state.watch.last = entry;
+          state.watch.seq = (state.watch.seq || 0) + 1;
+          state.watch.lastChangeAt = now;
+          state.stats.frames = (state.stats.frames || 0) + 1;
+          if (state.lastShotFp && state.lastShotFp !== fp) state.watchChanged = true;
+          pushFrameRing({ at: now, img, w: entry.w, h: entry.h, region, step, trigger: 'frame-watch' });
+          if (prev) recordPerf('changedetect', now - t0);
         }
-        const dims = String(shot.result || '').match(/(\d+)\s*x\s*(\d+)\s*像素/);
-        state.watch.last = {
-          img,
-          fp,
-          w: dims ? Number(dims[1]) : 0,
-          h: dims ? Number(dims[2]) : 0,
-          region,
-          at: Date.now(),
-          step,
-        };
-        state.watch.seq = (state.watch.seq || 0) + 1;
-        state.stats.frames = (state.stats.frames || 0) + 1;
-        if (state.lastShotFp && state.lastShotFp !== fp) {
-          state.watchChanged = true;
+        // 采集 FPS 统计（按样本窗口）
+        const fpsWin = state.watch.fpsWin || (state.watch.fpsWin = { t0: now, n: 0 });
+        fpsWin.n += 1;
+        if (now - fpsWin.t0 >= 1000) {
+          const fps = Math.round((fpsWin.n * 1000) / (now - fpsWin.t0));
+          recordPerf('capturefps', fps);
+          fpsWin.t0 = now;
+          fpsWin.n = 0;
         }
       } catch (_) {}
-    }, 900);
+      // 递归调度实现持续自适应采集；同一任务/步骤期间持续运行
+      if (!state.stopped && myToken === state.token && state.running && state.runId === myRun) {
+        startFrameWatch(step, perception, screenInfo);
+      }
+    }, delay);
   }
 
   function takeFreshFrame(maxAgeMs) {
@@ -2510,11 +3455,13 @@ function setBtnIco(btn, name, label) {
         continue;
       }
       let p = null;
+      const tP0 = Date.now();
       try {
         p = await postJson('/api/perception', { withAx: true, withBrowser: true, withScreen: true, withOcr: false });
       } catch (_) {
         p = null;
       }
+      recordPerf('observe', Date.now() - tP0);
       if (duplexStopped(rt, myToken)) return;
       if (p && (p.ax || p.browser)) {
         state.stats.duplexPerception = (state.stats.duplexPerception || 0) + 1;
@@ -2546,7 +3493,7 @@ function setBtnIco(btn, name, label) {
               : rt.lastPerceptionPrev && rt.lastPerceptionPrev.ax && rt.lastPerceptionPrev.ax.screen && rt.lastPerceptionPrev.ax.screen.w
               ? rt.lastPerceptionPrev.ax.screen
               : null;
-          const region = pickWindowRegion(rt.lastPerceptionPrev, screenInfo);
+          const region = await resolveShareRegion(rt.lastPerceptionPrev, screenInfo);
           if (region || !state.privateMode) {
             const args = region ? { x: region.x, y: region.y, width: region.w, height: region.h } : {};
             const shot = await callTool('screenshot', args);
@@ -2601,6 +3548,8 @@ function setBtnIco(btn, name, label) {
     }
     state.stats.ax = (state.stats.ax || 0) + 1;
     state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tPer0);
+    recordPerf('observe', Date.now() - tPer0);
+    notePerceptionSignals(perception);
     if (duplexStopped(rt, myToken)) return null;
 
     const screenInfo =
@@ -2646,7 +3595,7 @@ function setBtnIco(btn, name, label) {
         state.stats.frameReuse = (state.stats.frameReuse || 0) + 1;
         log(`#${step}`, '复用全双工感知捕获的变化帧（本次未重新截屏）', 'info');
       } else {
-        region = pickWindowRegion(perception, screenInfo);
+        region = await resolveShareRegion(perception, screenInfo);
         if (state.privateMode && !region) {
           throw new Error('私有模式只截取前台应用窗口，但读不到前台窗口边框（前台可能没有应用窗口），已拒绝整屏截图');
         }
@@ -2681,7 +3630,7 @@ function setBtnIco(btn, name, label) {
         if (e.previewEmpty) e.previewEmpty.classList.add('hidden');
         if (e.previewBadge) {
           e.previewBadge.classList.remove('hidden');
-          e.previewBadge.textContent = region ? 'LIVE · 窗口' : 'LIVE';
+          e.previewBadge.textContent = (state.shareTarget && state.shareTarget.kind === 'window') ? 'LIVE · 共享窗口' : (state.shareTarget && state.shareTarget.kind === 'display') ? 'LIVE · 共享屏幕' : region ? 'LIVE · 窗口' : 'LIVE';
         }
       }
 
@@ -2920,6 +3869,7 @@ function setBtnIco(btn, name, label) {
         live.p = callModelStream(makeBody(!state.textOnly && withImage), controller.signal, (partialText) => {
           if (duplexStopped(rt, myToken) || controller.signal.aborted) return '';
           live.feed(partialText);
+          feedStreamSayTts(partialText);
           setStatus(`全双工 · 规划 #${round}：思考中…（已收到 ${live.actions.length} 个动作）`);
           return '';
         })
@@ -2931,6 +3881,7 @@ function setBtnIco(btn, name, label) {
           })
           .finally(() => {
             live.ended = true;
+            endStreamSayTts();
             live.wake();
           });
         return live;
@@ -2969,7 +3920,8 @@ function setBtnIco(btn, name, label) {
         await waitForAction(live, 0);
         if (duplexStopped(rt, myToken)) return;
       }
-      state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel);
+      state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel); recordPerf('plan', Date.now() - tModel);
+      if (!state.firstAiRecorded && state.taskStartAt) { state.firstAiRecorded = true; recordPerf('firstai', Date.now() - state.taskStartAt); }
       renderStats();
 
       if (!coord.isEpochCurrent(plan.epoch)) {
@@ -3365,8 +4317,14 @@ function setBtnIco(btn, name, label) {
       pushBar('running', `全双工 · ${desc}`);
     }
 
-    // 运行模式门控：预演/讲解只标注，不产生真实输入
+    // 运行模式门控：Watch 只观察、Dry/Guide 只标注，不产生真实输入
     const runMode = state.runMode || 'act';
+    if (runMode === 'watch' && /^(click|double_click|right_click|click_text|drag|type|key|scroll|open_app)$/.test(String(action.action))) {
+      log(`#${step}`, 'Watch 只观察模式禁止执行鼠标/键盘操作，已拦截', 'warn');
+      state.history.push(`${step}. [Watch] 已拦截操作：${desc}`);
+      finish('done', 'Watch 模式只观察，未执行该操作。');
+      return;
+    }
     if (runMode === 'dry' || runMode === 'guide') {
       state.captureOffset = snap.offset || { x: 0, y: 0 };
       state.lastOcr = ocr;
@@ -3377,11 +4335,15 @@ function setBtnIco(btn, name, label) {
       pushOverlayForAction(action, imgW, imgH, label, '', ocr);
       state.stats.preview = (state.stats.preview || 0) + 1;
       state.macroInvalid = true;
-      log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式' : '预演模式'}，未执行真实操作）`, 'info');
-      if (runMode === 'guide' && explain) speak(explain);
+      log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式，等待用户操作' : '预演模式'}，未执行真实操作）`, 'info');
       state.history.push(`${step}. [${runMode === 'guide' ? '讲解' : '预演'}] ${desc}${explain ? '：' + explain : ''}（未执行）`);
       frame.desc = frame.desc + (runMode === 'guide' ? '（讲解）' : '（预演）');
-      await sleep(600);
+      if (runMode === 'guide') {
+        await guideWaitForUser(desc, explain);
+      } else {
+        if (explain) speak(explain);
+        await sleep(600);
+      }
       return;
     }
 
@@ -3651,6 +4613,8 @@ function setBtnIco(btn, name, label) {
         }
         state.stats.ax = (state.stats.ax || 0) + 1;
         state.stats.perceptionMs = (state.stats.perceptionMs || 0) + (Date.now() - tPer0);
+        recordPerf('observe', Date.now() - tPer0);
+        notePerceptionSignals(perception);
         if (state.stopped || myToken !== state.token) return;
 
         const screenInfo =
@@ -3699,7 +4663,7 @@ function setBtnIco(btn, name, label) {
             state.stats.frameReuse = (state.stats.frameReuse || 0) + 1;
             log(`#${step}`, '复用思考期间捕获的变化帧（本次未重新截屏）', 'info');
           } else {
-            region = pickWindowRegion(perception, screenInfo);
+            region = await resolveShareRegion(perception, screenInfo);
             if (state.privateMode && !region) {
               throw new Error('私有模式只截取前台应用窗口，但读不到前台窗口边框（前台可能没有应用窗口），已拒绝整屏截图');
             }
@@ -3734,7 +4698,7 @@ function setBtnIco(btn, name, label) {
             if (e.previewEmpty) e.previewEmpty.classList.add('hidden');
             if (e.previewBadge) {
               e.previewBadge.classList.remove('hidden');
-              e.previewBadge.textContent = region ? 'LIVE · 窗口' : 'LIVE';
+              e.previewBadge.textContent = (state.shareTarget && state.shareTarget.kind === 'window') ? 'LIVE · 共享窗口' : (state.shareTarget && state.shareTarget.kind === 'display') ? 'LIVE · 共享屏幕' : region ? 'LIVE · 窗口' : 'LIVE';
             }
           }
 
@@ -3857,6 +4821,7 @@ function setBtnIco(btn, name, label) {
           live.p = callModelStream(makeBody(!state.textOnly && withImage), signal, (partialText) => {
             if (state.stopped || myToken !== state.token) return '';
             live.feed(partialText);
+            feedStreamSayTts(partialText);
             // 与 Freefall 一致：首个动作一到就返回，不再等整段；其余动作边收边执行
             setStatus(`第 ${step} 步：思考中…（已收到 ${live.actions.length} 个动作，动作到齐即执行）`);
             return '';
@@ -3869,6 +4834,7 @@ function setBtnIco(btn, name, label) {
             })
             .finally(() => {
               live.ended = true;
+              endStreamSayTts();
               live.wake();
             });
           return live;
@@ -3911,7 +4877,8 @@ function setBtnIco(btn, name, label) {
           }
         }
 
-        state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel);
+      state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel); recordPerf('plan', Date.now() - tModel);
+      if (!state.firstAiRecorded && state.taskStartAt) { state.firstAiRecorded = true; recordPerf('firstai', Date.now() - state.taskStartAt); }
         renderStats();
 
         const rawTrim = String(cur.raw || '').trim();
@@ -4102,18 +5069,29 @@ function setBtnIco(btn, name, label) {
             pushBar('running', `第 ${step} 步 · ${desc}`);
           }
 
-          // v0.6.0 · P1：运行模式门控 —— 预演/讲解只标注，不产生任何真实输入
+          // v0.6.0 · P1：运行模式门控 —— Watch 只观察、预演/讲解只标注，不产生任何真实输入
           const runMode = state.runMode || 'act';
+          if (runMode === 'watch' && /^(click|double_click|right_click|click_text|drag|type|key|scroll|open_app)$/.test(String(action.action))) {
+            log(`#${step}`, 'Watch 只观察模式禁止执行鼠标/键盘操作，已拦截', 'warn');
+            state.history.push(`${step}. [Watch] 已拦截操作：${desc}`);
+            finish('done', 'Watch 模式只观察，未执行该操作。');
+            return;
+          }
           if (runMode === 'dry' || runMode === 'guide') {
             const explain = String(subSay || say || action.say || '').trim();
             const label = runMode === 'guide' ? `讲解：${explain || desc}` : `预演：${desc}`;
             pushOverlayForAction(action, imgW, imgH, batchTag + label, '', state.lastOcr);
             state.stats.preview = (state.stats.preview || 0) + 1;
             state.macroInvalid = true;
-            log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式' : '预演模式'}，未执行真实操作）`, 'info');
-            if (runMode === 'guide' && explain) speak(explain);
+            log(`#${step}`, `${label}（${runMode === 'guide' ? '讲解模式，等待用户操作' : '预演模式'}，未执行真实操作）`, 'info');
             state.history.push(`${step}${batchTotal > 1 ? '.' + (i + 1) : ''}. [${runMode === 'guide' ? '讲解' : '预演'}] ${desc}${explain ? '：' + explain : ''}（未执行）`);
             frame.desc = frame.desc + (runMode === 'guide' ? '（讲解）' : '（预演）');
+            if (runMode === 'guide') {
+              await guideWaitForUser(desc, explain);
+              if (state.stopped || myToken !== state.token) return;
+              break;
+            }
+            if (explain) speak(explain);
             await sleep(600);
             continue;
           }
@@ -4312,7 +5290,18 @@ function setBtnIco(btn, name, label) {
     state.lastDom = [];
     state.runId = 'run-' + Date.now();
     state.runStart = Date.now();
+    state.taskStartAt = Date.now();
+    state.firstAiRecorded = false;
     state.runFrames = [];
+    state.frameRing = [];
+    state.voiceSnapshot = null;
+    state.ttsSayFed = '';
+    state.ttsSayActive = false;
+    state.ttsLastStreamed = '';
+    state.ttsLastStreamedAt = 0;
+    state.pendingPopup = null;
+    state.lastPopupSig = '';
+    state.workflowHintShown = false;
     state.askResolver = null;
     state.pendingVerify = null;
     state.fastPathUsed = false;
@@ -4320,13 +5309,23 @@ function setBtnIco(btn, name, label) {
     state.autoTextOnly = false;
     // v0.6.0：Freefall 借鉴的四组能力开关
     const rmEl = $('sdRunMode');
-    state.runMode = rmEl && ['act', 'background', 'dry', 'guide'].includes(rmEl.value) ? rmEl.value : 'act';
+    state.runMode = rmEl && ['act', 'background', 'watch', 'dry', 'guide'].includes(rmEl.value) ? rmEl.value : 'act';
+    state.guideSwitch = false;
+    const allowedRaw = $('sdAllowedApps') ? String($('sdAllowedApps').value || '') : '';
+    state.allowedApps = allowedRaw.split(/[,，、;；]/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const maxMin = $('sdMaxMinutes') ? Math.max(1, Math.min(120, Number($('sdMaxMinutes').value) || 10)) : 10;
+    state.deadlineAt = Date.now() + maxMin * 60000;
+    if (state.maxDurationTimer) clearTimeout(state.maxDurationTimer);
+    state.maxDurationTimer = setTimeout(() => {
+      if (state.running) stopSkydive(`超过最长运行时间（${maxMin} 分钟），已自动停止`);
+    }, maxMin * 60000);
     state.lineMode = optChecked('sdLineChk', true);
-    state.fullDuplex = optChecked('sdFullDuplexChk', false);
+    state.fullDuplex = optChecked('sdFullDuplexChk', true);
     state.frameWatch = optChecked('sdFrameChk', true);
     state.privateMode = optChecked('sdPrivateChk', false);
     state.deciderEnabled = optChecked('sdDecideChk', true);
     state.deciderProfile = state.deciderEnabled ? resolveDeciderProfile() : null;
+    state.shareWindowLost = false;
     state.decideCount = 0;
     state.watch = { timer: null, last: null, seq: 0 };
     stopFrameWatch();
@@ -4363,10 +5362,14 @@ function setBtnIco(btn, name, label) {
     if (optChecked('sdSpeakChk', true)) feat.push('语音播报');
     if (optChecked('sdDryChk', false)) feat.push('先预览再执行');
     if (state.runMode === 'background') feat.push('后台静默操作（不动指针）');
+    if (state.runMode === 'watch') feat.push('Watch 只观察问答（禁止键鼠输入）');
     if (state.runMode === 'dry') feat.push('预演模式（不真实执行）');
-    if (state.runMode === 'guide') feat.push('讲解模式（只标注讲解）');
+    if (state.runMode === 'guide') feat.push('Guide 边教边做（标注→等用户操作→继续，可一句“剩下的你来做”切 Act）');
+    if (state.allowedApps.length) feat.push('授权应用：' + state.allowedApps.join('/'));
+    feat.push(`会话最长 ${maxMin} 分钟`);
     if (state.frameWatch) feat.push('变化帧感知');
     if (state.privateMode) feat.push('私有模式（只截前台窗口）');
+    if (state.shareTarget && state.shareTarget.kind !== 'auto') feat.push(shareStatusText());
     if (state.deciderProfile && state.deciderEnabled) feat.push('决策模型复核：' + (state.deciderProfile.name || state.deciderProfile.model || '同主模型'));
     if (textOnlyMode || shotMode === 'text') feat.push('纯文本模型模式（不发送截图）');
     log('模式', '已启用：' + feat.join(' + '), 'info');
@@ -4376,9 +5379,11 @@ function setBtnIco(btn, name, label) {
 
     try {
       const keys = await d.skydive.setActive(true);
+      if (keys && keys.pttMode) state.pttMode = keys.pttMode === 'toggle' ? 'toggle' : 'hold';
       if (!keys || !keys.stop) {
         log('提示', '全局急停快捷键注册失败（可能被其他软件占用），请用悬浮控制条上的停止按钮', 'warn');
       }
+      if (keys && keys.pttMode === 'toggle') log('语音', '原生按住说话监听不可用，已回退为点按式 PTT', 'warn');
       if (barEnabled()) await d.skydive.barShow({ status: 'running', text: '准备开始…', paused: false });
       await sleep(250);
       if (typeof d.skydive.setActing === 'function') d.skydive.setActing(true);
@@ -4449,6 +5454,7 @@ function setBtnIco(btn, name, label) {
 
   function stopSkydive(reason) {
     if (!state.running) return;
+    const tEstop = Date.now();
     state.stopped = true;
     try {
       if (state.controller) state.controller.abort();
@@ -4456,6 +5462,7 @@ function setBtnIco(btn, name, label) {
       /* ignore */
     }
     finish('stopped', reason || '已停止');
+    recordPerf('estop', Date.now() - tEstop);
   }
 
   // 前台守卫：动作执行前确认工作台自己没有挡在目标应用前面（系统激活/审批对话框/面板被拉起都可能造成）
@@ -4483,11 +5490,121 @@ function setBtnIco(btn, name, label) {
     } catch (_) {}
   }
 
+  function workflowMinerLib() {
+    return typeof AstraWorkflowMiner !== 'undefined' ? AstraWorkflowMiner : null;
+  }
+
+  function loadWorkflowMinerStore() {
+    const lib = workflowMinerLib();
+    if (!lib) return null;
+    return lib.load(localStorage);
+  }
+
+  function saveWorkflowMinerStore(store) {
+    const lib = workflowMinerLib();
+    if (!lib || !store) return false;
+    return lib.save(localStorage, store);
+  }
+
+  function renderWorkflowSuggestions() {
+    const box = $('sdWorkflowSuggestions');
+    if (!box) return;
+    const lib = workflowMinerLib();
+    if (!lib) { box.innerHTML = ''; return; }
+    const store = loadWorkflowMinerStore();
+    const list = lib.suggestions(store);
+    if (!list.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="sd-wf-title">流程挖掘建议 <span class="sd-meta">同一流程重复出现时自动提示</span></div>` + list.map((it) => `
+      <div class="sd-wf-item" data-id="${it.id}">
+        <div class="sd-wf-main"><b>${String(it.goal || '未命名流程').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))}</b>
+          <span class="sd-meta">已出现 ${it.count} 次 · ${it.actionCount || 0} 步 · 可回放 ${it.canSaveMacro ? '是' : '否'}</span></div>
+        <div class="sd-wf-actions">
+          <button class="btn sd-btn-mini primary" data-wf-save="${it.id}" ${it.canSaveMacro ? '' : 'disabled'} title="保存为固定流程宏，下次相同目标直接回放">保存为自动化</button>
+          <button class="btn sd-btn-mini" data-wf-dismiss="${it.id}">忽略</button>
+        </div>
+      </div>`).join('');
+  }
+
+  function saveWorkflowSuggestion(id) {
+    const lib = workflowMinerLib();
+    if (!lib) return;
+    const store = loadWorkflowMinerStore();
+    const cluster = store && store.clusters ? store.clusters.find((c) => c.id === id) : null;
+    if (!cluster) return;
+    const actions = Array.isArray(cluster.macroActions) ? cluster.macroActions : [];
+    if (!actions.length) { toast('该流程缺少可回放动作记录，无法保存为宏'); return; }
+    const list = loadMacros().filter((m) => normalizeGoalText(m.goal) !== normalizeGoalText(cluster.goal));
+    list.unshift({ goal: String(cluster.goal).trim(), actions: actions.slice(0, 40), savedAt: Date.now(), source: 'workflow-miner' });
+    persistMacros(list.slice(0, 30));
+    saveWorkflowMinerStore(lib.markSaved(store, id));
+    renderWorkflowSuggestions();
+    toast('已保存为自动化流程：' + String(cluster.goal).slice(0, 30));
+    log('流程挖掘', `已把重复流程保存为固定宏：${String(cluster.goal).slice(0, 60)}（${actions.length} 步）`, 'ok');
+  }
+
+  function dismissWorkflowSuggestion(id) {
+    const lib = workflowMinerLib();
+    if (!lib) return;
+    const store = loadWorkflowMinerStore();
+    saveWorkflowMinerStore(lib.dismiss(store, id));
+    renderWorkflowSuggestions();
+  }
+
+  function recordWorkflowMinerRun(goal, ok) {
+    const lib = workflowMinerLib();
+    if (!lib) return null;
+    const actions = Array.isArray(state.history) ? state.history.slice(-24) : [];
+    const macroActions = !state.macroInvalid && Array.isArray(state.macroActions) ? state.macroActions.slice(0, 40) : [];
+    let store = loadWorkflowMinerStore();
+    const res = lib.recordRun(store, { goal, actions, macroActions, ok, at: Date.now() });
+    store = res.store;
+    saveWorkflowMinerStore(store);
+    renderWorkflowSuggestions();
+    if (res.matched && res.cluster && res.cluster.count >= 2) {
+      state.workflowSuggestion = { goal: res.cluster.goal, count: res.cluster.count, at: Date.now(), id: res.cluster.id };
+      if (res.cluster.count === 2) {
+        log('流程挖掘', `发现重复流程（第 2 次，相似度 ${Math.round((res.similarity || 0) * 100)}%）：${String(res.cluster.goal).slice(0, 60)}，已生成自动化建议`, 'info');
+        try { toast('发现重复流程，可在「流程挖掘建议」里一键保存为自动化'); } catch (_) {}
+        speak(`这个流程已经重复做了 ${res.cluster.count} 次，要不要保存成自动化流程？`);
+      }
+    }
+    return res;
+  }
+
+  function workflowGoalKey(goal) {
+    return String(goal || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[。.!！?？]+$/g, '').slice(0, 80);
+  }
+
+  function noteWorkflowFrequency(goal, ok) {
+    const key = workflowGoalKey(goal);
+    if (!key) return;
+    let data = {};
+    try { data = JSON.parse(localStorage.getItem('astra_workflow_counts') || '{}') || {}; } catch (_) { data = {}; }
+    const rec = data[key] || { count: 0, ok: 0, lastAt: 0 };
+    rec.count += 1;
+    if (ok) rec.ok += 1;
+    rec.lastAt = Date.now();
+    data[key] = rec;
+    const keys = Object.keys(data);
+    if (keys.length > 40) delete data[keys.sort((a, b) => data[a].lastAt - data[b].lastAt)[0]];
+    try { localStorage.setItem('astra_workflow_counts', JSON.stringify(data)); } catch (_) {}
+    if (rec.ok >= 2) {
+      state.workflowSuggestion = { goal: String(goal || '').slice(0, 80), count: rec.ok, at: Date.now() };
+      log('自动化建议', `同一流程已成功执行 ${rec.ok} 次（「${String(goal || '').slice(0, 40)}」），已建议保存为固定 Workflow / 宏，下次可一键回放`, 'info');
+      try { toast(`该流程已重复 ${rec.ok} 次，可在「我的流程」保存为自动化`); } catch (_) {}
+      speak(`这个流程已经重复做了 ${rec.ok} 次，要不要保存成自动化流程？`);
+    }
+  }
+
   function finish(status, message) {
     stopFrameWatch();
     stopDuplexRuntime();
+    if (state.maxDurationTimer) { clearTimeout(state.maxDurationTimer); state.maxDurationTimer = null; }
     if (!state.running && state.lastDone) return;
     state.lastDone = true;
+    recordPerfTask(status === 'done');
+    recordPerf('realtask', 1);
+    state.firstAiRecorded = false;
     if (status === 'done' && !/已达到最大步数/.test(String(message || ''))) {
       try {
         if (saveMacroFromRun()) {
@@ -4495,9 +5612,19 @@ function setBtnIco(btn, name, label) {
           state.macroSavedThisRun = true;
         }
       } catch (_) {}
+      try {
+        if (workflowMinerLib()) recordWorkflowMinerRun(state.goal, true);
+        else noteWorkflowFrequency(state.goal, true);
+      } catch (_) {}
+    } else {
+      try {
+        if (workflowMinerLib()) recordWorkflowMinerRun(state.goal, false);
+        else noteWorkflowFrequency(state.goal, false);
+      } catch (_) {}
     }
     stopSpeak();
     renderStats();
+    renderPerf();
     if (state.askResolver) {
       const r = state.askResolver;
       state.askResolver = null;
@@ -4566,8 +5693,57 @@ function setBtnIco(btn, name, label) {
       resolveAsk(t);
       return;
     }
+    // 语义急停：支持“停一下 / 先停一下 / 别做了 / 停一停”等自然说法
+    const stopRe = /^(先|快|赶紧|马上)?\s*(停|停下|停止|停一下|停一停|暂停|暂停一下|急停|别动|别做了|不要做了|取消|stop|cancel)(一下|一停|吧|啊|呀|！|!|。|\.|\s)*$/i;
+    // 语义交还控制权：最后一步/这一步由用户自己完成，AI 停止且不再恢复操作
+    const handoverRe = /((最后一步|最后这步|最后那步|剩余(的)?(一步|几步)?|剩下(的)?(一步|几步)?)[^。！？\n]{0,12}(我(自己)?来|交给我|我来(做|点|弄|完成|操作)?|让我来)|这(一)?步(我)?(自己)?来|我自己来|交还(给)?我|把控制权(还给|交给)我)/;
+    if (handoverRe.test(t)) {
+      stopSpeak();
+      if (state.running) {
+        log('语义', '识别到“交还控制权”语义：' + t, 'warn');
+        stopSkydive('已停止并交还控制权：' + t);
+      } else {
+        setStatus('已收到：' + t + '（当前没有运行中的任务，控制权在你手里）');
+        toast('好，控制权交给你');
+      }
+      return;
+    }
+    // 语音急停：任何状态下只停止，不做别的
+    if (stopRe.test(t)) {
+      stopSpeak();
+      if (state.running) stopSkydive('语义急停：' + t);
+      return;
+    }
+    if (state.speaking) {
+      stopSpeak();
+      state.stats.bargeIns = (state.stats.bargeIns || 0) + 1;
+      log('语音', '插话打断播报（barge-in）', 'info');
+    }
     if (!state.running) {
-      toast('当前没有运行中的 Skydive 任务');
+      // 未运行时允许直接作为目标填入，方便语音连续指令
+      if (els().goal && (state.runMode === 'watch' || /^(看看|看一下|告诉我|现在屏幕|这是什么)/.test(t))) {
+        els().goal.value = t;
+        setStatus('已填入目标：' + t);
+        log('语音', '收到目标：' + t, 'info');
+        if (state.runMode === 'watch') speak('好的，我看一下');
+      } else {
+        toast('当前没有运行中的 Skydive 任务');
+      }
+      return;
+    }
+    // Guide → Act 无缝切换：“剩下的你来做 / 交给你”
+    if (state.runMode === 'guide' && /(剩下的.*(你|你帮我|你来)|你来做|帮我做|交给你|自动执行|继续执行)/.test(t)) {
+      state.runMode = 'act';
+      const rm = $('sdRunMode');
+      if (rm) rm.value = 'act';
+      state.guideSwitch = true;
+      state.stats.modeSwitches = (state.stats.modeSwitches || 0) + 1;
+      const msg = '用户说：' + t + '。已从 Guide 切换为 Act，请接手完成剩余步骤，保留前面指导过的目标与窗口上下文。';
+      state.interjections.push(msg);
+      log('模式', 'Guide → Act：' + t, 'ok');
+      setStatus('已从 Guide 切换为 Act，剩下的交给 AI 执行…', 'paused');
+      pushBar('running', 'Guide → Act · 交给 AI 继续');
+      speak('好的，剩下的我来做');
       return;
     }
     state.interjections.push(t);
@@ -4633,6 +5809,256 @@ function setBtnIco(btn, name, label) {
     startSkydive({ voiceText: text });
   }
 
+  /* ------------------------------ Learn by Demonstration（演示学习） ------------------------------ */
+  const WORKFLOW_KEY = 'astra.sd.workflows';
+  function loadWorkflows() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(WORKFLOW_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch (_) { return []; }
+  }
+  function saveWorkflows(list) {
+    try { localStorage.setItem(WORKFLOW_KEY, JSON.stringify((list || []).slice(0, 30))); } catch (_) {}
+  }
+
+  function demoKeyInfo(ev) {
+    const mods = Array.isArray(ev.mods) ? ev.mods.map((x) => String(x).toLowerCase()) : [];
+    // macOS 虚拟键码 / Windows VK 码映射为可读按键
+    const code = Number(ev.keyCode !== undefined ? ev.keyCode : ev.vk);
+    const chars = String(ev.chars || '');
+    let key = '';
+    if (Number.isFinite(code)) {
+      const macMap = { 36: 'Enter', 48: 'Tab', 49: 'Space', 51: 'Backspace', 53: 'Escape', 123: 'Left', 124: 'Right', 125: 'Down', 126: 'Up', 117: 'Delete', 115: 'Home', 119: 'End' };
+      if (macMap[code]) key = macMap[code];
+    }
+    if (!key && ev.vk !== undefined) {
+      const vk = Number(ev.vk);
+      const winMap = { 8: 'Backspace', 13: 'Enter', 27: 'Escape', 32: 'Space', 37: 'Left', 38: 'Up', 39: 'Right', 40: 'Down' };
+      if (winMap[vk]) key = winMap[vk];
+      else if (vk >= 0x30 && vk <= 0x39) key = String.fromCharCode(vk);
+      else if (vk >= 0x41 && vk <= 0x5A) key = String.fromCharCode(vk).toLowerCase();
+    }
+    if ((mods.includes('cmd') || mods.includes('ctrl')) && (chars || key)) {
+      return { shortcut: true, key: mods.concat([(chars || key).toLowerCase()]).join('+') };
+    }
+    if (key) return { shortcut: false, key };
+    if (chars) return { shortcut: false, key: chars };
+    return { shortcut: false, key: '' };
+  }
+
+  function demoEventsToWorkflow(events, name) {
+    const steps = [];
+    const params = [];
+    const keyframes = [];
+    const windows = [];
+    let typed = '';
+    let paramSeq = 0;
+    const flushTyped = () => {
+      if (!typed) return;
+      let text = typed;
+      typed = '';
+      if (text.length >= 3) {
+        paramSeq += 1;
+        const pname = 'input_' + paramSeq;
+        params.push({ name: pname, label: '第 ' + paramSeq + ' 处输入', default: text });
+        text = '{{' + pname + '}}';
+      }
+      steps.push({ action: 'type', text });
+    };
+    for (const ev of events || []) {
+      const t = String(ev.type || '');
+      if (t === 'record_start') continue;
+      if (t === 'keyframe') { keyframes.push({ ts: ev.ts, file: ev.file || '' }); continue; }
+      if (t === 'window_switch') { windows.push({ ts: ev.ts, app: ev.app || '' }); continue; }
+      if (t === 'click' || t === 'right_click') {
+        flushTyped();
+        steps.push({
+          action: t === 'right_click' ? 'right_click' : (Number(ev.clicks) >= 2 ? 'double_click' : 'click'),
+          x: Math.round(Number(ev.x) || 0),
+          y: Math.round(Number(ev.y) || 0),
+          button: t === 'right_click' ? 'right' : 'left',
+          count: Number(ev.clicks) >= 2 ? 2 : 1,
+        });
+      } else if (t === 'scroll') {
+        flushTyped();
+        const dy = Number(ev.dy || 0), dx = Number(ev.dx || 0);
+        const dir = Math.abs(dy) >= Math.abs(dx) ? (dy >= 0 ? 'down' : 'up') : (dx >= 0 ? 'right' : 'left');
+        const amount = clamp(Math.round(Math.abs(dy || dx) / 40) || 1, 1, 20);
+        steps.push({ action: 'scroll', direction: dir, amount });
+      } else if (t === 'key') {
+        const info = demoKeyInfo(ev);
+        if (!info.key) continue;
+        if (info.shortcut) {
+          flushTyped();
+          steps.push({ action: 'key', keys: info.key });
+        } else if (info.key === 'Enter' || info.key === 'Tab' || info.key === 'Escape' || /^(Left|Right|Up|Down)$/.test(info.key)) {
+          flushTyped();
+          steps.push({ action: 'key', keys: info.key });
+        } else if (info.key === 'Backspace') {
+          if (typed) typed = typed.slice(0, -1);
+          else steps.push({ action: 'key', keys: 'Backspace' });
+        } else if (info.key === 'Space') {
+          typed += ' ';
+        } else if (info.key.length === 1) {
+          // 忽略纯修饰键字符
+          typed += info.key;
+        }
+      }
+    }
+    flushTyped();
+    // 限制在 40 步内（与宏上限一致），超出时截断并标记
+    const limited = steps.slice(0, 40);
+    return {
+      name: String(name || '演示流程').trim().slice(0, 60) || '演示流程',
+      description: '由用户演示录制生成的可复用 Workflow（' + limited.length + ' 步）',
+      actions: limited,
+      params,
+      keyframes: keyframes.slice(0, 12),
+      windows: windows.slice(0, 12),
+      truncated: steps.length > limited.length,
+      recordedAt: Date.now(),
+    };
+  }
+
+  function workflowToSkillMarkdown(w) {
+    const lines = [];
+    lines.push('---');
+    lines.push('name: ' + w.name);
+    lines.push('description: ' + (w.description || '由演示录制生成的电脑操作流程'));
+    lines.push('---', '');
+    lines.push('# ' + w.name, '');
+    if (w.params && w.params.length) {
+      lines.push('## 参数', '');
+      w.params.forEach((p) => lines.push('- `' + p.name + '`：' + (p.label || p.name) + '（演示默认值：`' + String(p.default || '').replace(/`/g, '') + '`）'));
+      lines.push('');
+    }
+    lines.push('## 操作步骤', '');
+    (w.actions || []).forEach((a, i) => {
+      const act = String(a.action || '');
+      if (act === 'click' || act === 'double_click' || act === 'right_click') lines.push((i + 1) + '. ' + act + ' 屏幕坐标 (' + Math.round(a.x) + ', ' + Math.round(a.y) + ')');
+      else if (act === 'type') lines.push((i + 1) + '. 输入文字：`' + String(a.text || '') + '`');
+      else if (act === 'key') lines.push((i + 1) + '. 按快捷键：`' + String(a.keys || '') + '`');
+      else if (act === 'scroll') lines.push((i + 1) + '. 向' + (a.direction || 'down') + '滚动 ' + (a.amount || 1) + ' 格');
+      else lines.push((i + 1) + '. `' + JSON.stringify(a) + '`');
+    });
+    lines.push('', '## 在 Astra 工作台执行', '', '在 Skydive 面板打开「演示学习 → 我的流程」选择 `' + w.name + '`，或在目标输入框填写 `' + w.name + '` 后开始。');
+    return lines.join('\n');
+  }
+
+  async function demoRecordStart() {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.demoRecordStart !== 'function') { toast('演示录制仅桌面端可用'); return; }
+    if (state.running) { toast('请先停止正在运行的 Skydive 任务'); return; }
+    const r = await d.skydive.demoRecordStart();
+    if (!r || !r.ok) {
+      toast(r && r.error ? r.error : '演示录制启动失败');
+      log('演示', '演示录制启动失败：' + (r && r.error ? r.error : '未知原因'), 'error');
+      return;
+    }
+    state.demo.recording = true;
+    const bs = $('sdDemoStart'), bp = $('sdDemoStop'), hint = $('sdDemoHint');
+    if (bs) bs.classList.add('hidden');
+    if (bp) bp.classList.remove('hidden');
+    if (hint) hint.textContent = '● 正在录制：切到目标应用照常操作一遍（点击/输入/快捷键/滚动/切换窗口），完成后回到这里点「停止并生成」。';
+    log('演示', '开始演示录制（全局点击/输入/窗口切换 + 关键帧）', 'info');
+    setStatus('演示录制中：请正常操作屏幕，完成后点「停止并生成」');
+    speak('开始录制演示');
+  }
+
+  async function demoRecordStop() {
+    const d = desktop();
+    if (!d || !d.skydive || typeof d.skydive.demoRecordStop !== 'function') return;
+    const r = await d.skydive.demoRecordStop();
+    state.demo.recording = false;
+    const bs = $('sdDemoStart'), bp = $('sdDemoStop'), hint = $('sdDemoHint');
+    if (bs) bs.classList.remove('hidden');
+    if (bp) bp.classList.add('hidden');
+    const events = (r && Array.isArray(r.events)) ? r.events : [];
+    if (events.length <= 1) {
+      if (hint) hint.textContent = '没有录到有效操作：请确认已授予「辅助功能」权限（系统设置 → 隐私与安全性 → 辅助功能），然后再录一次。';
+      toast('没有录到操作');
+      log('演示', '录制结束但未捕获到点击/键盘事件（请检查辅助功能权限）', 'warn');
+      return;
+    }
+    const defaultName = '演示流程 ' + new Date().toLocaleString();
+    const name = window.prompt('给这个流程起个名字', defaultName) || defaultName;
+    const wf = demoEventsToWorkflow(events, name);
+    state.demo.workflow = wf;
+    const ta = $('sdDemoJson'), rev = $('sdDemoReview');
+    if (ta) ta.value = JSON.stringify(wf, null, 2);
+    if (rev) rev.classList.remove('hidden');
+    if (hint) hint.textContent = `已生成 ${wf.actions.length} 步流程${wf.params.length ? '，自动抽取 ' + wf.params.length + ' 个参数' : ''}：请审核/修改下面的 JSON，再点「保存 Workflow」或「导出 Skill」。`;
+    log('演示', `录制完成：${wf.actions.length} 步，${wf.params.length} 个参数，${wf.keyframes.length} 张关键帧`, 'ok');
+    setStatus('演示已生成，请审核流程后保存');
+  }
+
+  function saveDemoWorkflow() {
+    const ta = $('sdDemoJson');
+    let w = null;
+    try { w = JSON.parse(String(ta && ta.value || '')); } catch (err) {
+      toast('流程 JSON 格式有误：' + (err && err.message ? err.message : '无法解析'));
+      return;
+    }
+    if (!w || !Array.isArray(w.actions) || !w.actions.length) { toast('流程至少需要 1 个动作'); return; }
+    w.name = String(w.name || '演示流程').trim() || '演示流程';
+    w.actions = w.actions.slice(0, 40);
+    w.savedAt = Date.now();
+    const list = loadWorkflows().filter((x) => normalizeGoalText(x.name) !== normalizeGoalText(w.name));
+    list.unshift(w);
+    saveWorkflows(list);
+    // 同步注册为 Skydive 固定流程宏：在目标里输入流程名即可直接回放（支持参数提示）
+    const macros = loadMacros().filter((m) => normalizeGoalText(m.goal) !== normalizeGoalText(w.name));
+    macros.unshift({ goal: w.name, actions: w.actions, params: w.params || [], savedAt: Date.now(), source: 'demonstration' });
+    persistMacros(macros.slice(0, 30));
+    state.demo.workflow = null;
+    const rev = $('sdDemoReview');
+    if (rev) rev.classList.add('hidden');
+    const hint = $('sdDemoHint');
+    if (hint) hint.textContent = `已保存流程「${w.name}」：在目标框输入「${w.name}」开始 Skydive 即可回放（有参数会先询问）。`;
+    toast('已保存 Workflow：' + w.name);
+    log('演示', `已保存 Workflow「${w.name}」（${w.actions.length} 步），并注册为可回放宏`, 'ok');
+  }
+
+  function exportDemoSkill() {
+    let w = null;
+    try { w = JSON.parse(String(($('sdDemoJson') && $('sdDemoJson').value) || '')); } catch (_) {}
+    if (!w || !Array.isArray(w.actions)) { toast('没有可导出的流程'); return; }
+    w.name = String(w.name || '演示流程').trim() || '演示流程';
+    const md = workflowToSkillMarkdown(w);
+    try {
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = w.name.replace(/[\\/:*?"<>|]/g, '_') + '.SKILL.md';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { try { a.remove(); URL.revokeObjectURL(url); } catch (_) {} }, 500);
+      toast('已导出 Skill 文件');
+      log('演示', '已导出 Skill：' + a.download, 'ok');
+    } catch (err) {
+      toast('导出失败：' + (err && err.message ? err.message : '未知错误'));
+    }
+  }
+
+  function listDemoWorkflows() {
+    const list = loadWorkflows();
+    if (!list.length) { toast('还没有保存的演示流程'); return; }
+    log('演示', '已保存的流程：' + list.map((w, i) => (i + 1) + '. ' + w.name + '（' + (w.actions || []).length + ' 步）').join('；'), 'info');
+    const names = list.map((w, i) => (i + 1) + '. ' + w.name).join('\n');
+    const pick = window.prompt('输入要运行的流程名称（可直接输入序号）：\n' + names, '1');
+    if (!pick) return;
+    let target = null;
+    const idx = Number(pick);
+    if (Number.isInteger(idx) && idx >= 1 && idx <= list.length) target = list[idx - 1];
+    else target = list.find((w) => normalizeGoalText(w.name) === normalizeGoalText(pick));
+    if (!target) { toast('没有找到该流程'); return; }
+    if (state.running) { toast('当前有任务在运行，请先停止'); return; }
+    if (els().goal) els().goal.value = target.name;
+    log('演示', '准备运行流程：「' + target.name + '」', 'info');
+    startSkydive();
+  }
+
   function handleCommand(cmd) {
     if (!cmd || !cmd.type) return;
     switch (cmd.type) {
@@ -4642,6 +6068,45 @@ function setBtnIco(btn, name, label) {
       case 'takeover':
         stopSkydive('已检测到你的操作（鼠标/按键接管），AI 已停止，控制权交还给你');
         break;
+      case 'overlay-invalidated': {
+        const st = state.shareTarget || {};
+        const sameWin = st.kind === 'window' && Number(st.id) === Number(cmd.window_id);
+        if (cmd.reason === 'window-closed' && sameWin) {
+          state.shareWindowLost = true;
+          renderShareStatus();
+          log('共享', '共享窗口已关闭，标注已清除' + (state.running ? '；任务停止，请重新选择窗口后再开始' : ''), 'warn');
+          if (state.running) stopSkydive('共享窗口已关闭，已停止并清除标注；请重新选择共享窗口');
+        } else if (cmd.reason === 'window-moved') {
+          if (sameWin && cmd.bounds) {
+            st.bounds = { x: cmd.bounds.x, y: cmd.bounds.y, w: cmd.bounds.w, h: cmd.bounds.h };
+            if (cmd.window && cmd.window.name) st.name = cmd.window.name;
+            renderShareStatus();
+          }
+          if (state.running) {
+            state.needVisualNext = true;
+            if (state.watch) state.watch.last = null;
+            const msg = '[窗口变化] 标注绑定的目标窗口已移动，旧标注已清除，请重新观察窗口当前位置后再操作。';
+            log('窗口', msg, 'warn');
+            addInterjection(msg);
+          } else {
+            log('窗口', '目标窗口已移动，旧标注已清除', 'info');
+          }
+        } else if (cmd.reason === 'display-removed' || cmd.reason === 'display-changed') {
+          const sameDisp = st.kind === 'display' && String(st.id) === String(cmd.display_id);
+          refreshShareSources(true).catch(() => {});
+          if (sameDisp) {
+            state.needVisualNext = true;
+            if (state.running) {
+              const msg = '[屏幕变化] 正在共享的屏幕已移除或分辨率变化，请重新观察当前共享屏幕后再操作。';
+              log('共享', msg, 'warn');
+              addInterjection(msg);
+            } else {
+              log('共享', '共享屏幕发生变化，请重新选择共享屏幕', 'warn');
+            }
+          }
+        }
+        break;
+      }
       case 'toggle-pause':
       case 'pause':
       case 'resume':
@@ -4650,7 +6115,47 @@ function setBtnIco(btn, name, label) {
         else if (cmd.type === 'resume' && state.paused) togglePause();
         break;
       case 'say':
-        addInterjection(cmd.text);
+        resolveDeicticReference(cmd.text).then((t) => addInterjection(t)).catch(() => addInterjection(cmd.text));
+        break;
+      case 'open-settings': {
+        openModal();
+        setTimeout(() => {
+          const adv = document.querySelector('.sd-adv');
+          if (adv) { adv.open = true; try { adv.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {} }
+        }, 120);
+        break;
+      }
+      case 'ptt':
+        state.stats.ptt = (state.stats.ptt || 0) + 1;
+        if (state.voiceBusy) { stopSpeak(); break; }
+        stopSpeak();
+        if (state.speaking) { state.stats.bargeIns = (state.stats.bargeIns || 0) + 1; }
+        setStatus('Push-to-Talk：正在聆听…', 'paused');
+        log('语音', state.running ? '语音 PTT：开始插话（barge-in）' : '语音 PTT：输入目标', 'info');
+        voiceInput(state.running ? 'say' : 'goal', !state.running, { holdToTalk: false });
+        break;
+      case 'ptt-down':
+        if (state.pttMode === 'toggle') break;
+        if (state.voiceBusy) break;
+        state.stats.ptt = (state.stats.ptt || 0) + 1;
+        stopSpeak();
+        if (state.speaking) { state.stats.bargeIns = (state.stats.bargeIns || 0) + 1; }
+        log('语音', state.running ? '按住说话：开始插话（barge-in）' : '按住说话：输入目标', 'info');
+        voiceInput(state.running ? 'say' : 'goal', !state.running, { holdToTalk: true });
+        break;
+      case 'ptt-up':
+        if (state.pttMode === 'toggle' || !state.pttHold) break;
+        if (state.pttReleaseTimer) clearTimeout(state.pttReleaseTimer);
+        state.pttReleaseTimer = setTimeout(() => {
+          state.pttReleaseTimer = null;
+          releasePttVoice();
+        }, 90);
+        break;
+      case 'ptt-mode':
+        if (cmd.mode === 'toggle' || cmd.mode === 'off') {
+          state.pttMode = cmd.mode === 'toggle' ? 'toggle' : 'hold';
+          log('语音', cmd.mode === 'toggle' ? '按住说话监听器不可用，已回退为“按一下开始/再按一下结束”' : '语音快捷键不可用', 'warn');
+        }
         break;
       default:
         break;
@@ -4666,12 +6171,13 @@ function setBtnIco(btn, name, label) {
     els().start.addEventListener('click', () => startSkydive());
     els().pause.addEventListener('click', togglePause);
     els().stop.addEventListener('click', () => stopSkydive('已停止（手动）'));
-    els().sayBtn.addEventListener('click', () => {
+    els().sayBtn.addEventListener('click', async () => {
       const input = els().sayInput;
       const t = input.value.trim();
       if (!t) return;
-      addInterjection(t);
       input.value = '';
+      const resolved = await resolveDeicticReference(t);
+      addInterjection(resolved);
     });
     els().sayInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
@@ -4679,6 +6185,16 @@ function setBtnIco(btn, name, label) {
         els().sayBtn.click();
       }
     });
+    const wfBox = $('sdWorkflowSuggestions');
+    if (wfBox) {
+      wfBox.addEventListener('click', (e) => {
+        const saveBtn = e.target && e.target.closest ? e.target.closest('[data-wf-save]') : null;
+        if (saveBtn) { saveWorkflowSuggestion(saveBtn.getAttribute('data-wf-save')); return; }
+        const dis = e.target && e.target.closest ? e.target.closest('[data-wf-dismiss]') : null;
+        if (dis) dismissWorkflowSuggestion(dis.getAttribute('data-wf-dismiss'));
+      });
+    }
+    renderWorkflowSuggestions();
     if (els().clearMacros) {
       els().clearMacros.addEventListener('click', () => {
         try { localStorage.removeItem(MACRO_KEY); } catch (_) {}
@@ -4686,6 +6202,87 @@ function setBtnIco(btn, name, label) {
         log('宏', '已清空保存的固定流程宏', 'info');
       });
     }
+    const dStart = $('sdDemoStart'), dStop = $('sdDemoStop'), dMine = $('sdDemoMine'), dSave = $('sdDemoSave'), dExp = $('sdDemoExport'), dDiscard = $('sdDemoDiscard');
+    const perfRun = $('sdPerfRun');
+    if (perfRun) perfRun.addEventListener('click', () => runPerfBenchmark());
+    const recModeBtn = $('sdRecommendMode');
+    if (recModeBtn) recModeBtn.addEventListener('click', () => applyModeRecommendation(true));
+    if (els().goal) {
+      let recTimer = null;
+      els().goal.addEventListener('input', () => {
+        if (recTimer) clearTimeout(recTimer);
+        recTimer = setTimeout(() => applyModeRecommendation(false), 320);
+      });
+    }
+    const scSave = $('sdShortcutsSave'), scReset = $('sdShortcutsReset');
+    if (scSave) scSave.addEventListener('click', async () => {
+      const d = desktop();
+      const cfg = {
+        stop: ($('sdShortcutStop') && $('sdShortcutStop').value.trim()) || 'CommandOrControl+Shift+Space',
+        pause: ($('sdShortcutPause') && $('sdShortcutPause').value.trim()) || 'CommandOrControl+Shift+P',
+        ptt: ($('sdShortcutPtt') && $('sdShortcutPtt').value.trim()) || 'CommandOrControl+Shift+U',
+      };
+      if (!d || !d.skydive || typeof d.skydive.setShortcuts !== 'function') { toast('当前版本不支持自定义快捷键'); return; }
+      try {
+        const r = await d.skydive.setShortcuts(cfg);
+        const saved = (r && r.config) || cfg;
+        fillShortcutInputs(saved);
+        refreshShortcutHintFromConfig(saved);
+        const reg = r && r.registration;
+        if (reg && reg.active) {
+          const bad = [];
+          if (!reg.stop) bad.push('急停');
+          if (!reg.pause) bad.push('暂停');
+          if (!reg.ptt) bad.push('语音');
+          toast(bad.length ? '已保存，但以下快捷键被占用：' + bad.join('、') : '快捷键已保存并生效');
+        } else {
+          toast('快捷键已保存，下次开始 Skydive 时生效');
+        }
+        log('快捷键', '已更新全局快捷键配置：' + JSON.stringify(saved), 'info');
+      } catch (err) {
+        toast('保存快捷键失败：' + (err && err.message ? err.message : err));
+      }
+    });
+    if (scReset) scReset.addEventListener('click', async () => {
+      const d = desktop();
+      const defaults = state.shortcutDefaults || { stop: 'CommandOrControl+Shift+Space', pause: 'CommandOrControl+Shift+P', ptt: 'CommandOrControl+Shift+U' };
+      fillShortcutInputs(defaults);
+      if (d && d.skydive && typeof d.skydive.setShortcuts === 'function') {
+        try {
+          const r = await d.skydive.setShortcuts(defaults);
+          const saved = (r && r.config) || defaults;
+          refreshShortcutHintFromConfig(saved);
+          toast('已恢复默认快捷键');
+          log('快捷键', '已恢复默认快捷键', 'info');
+        } catch (_) {}
+      }
+    });
+    loadShortcutConfigUI();
+    const shareSel = $('sdShareSelect'), sharePick = $('sdSharePick'), shareRefresh = $('sdShareRefresh');
+    if (shareSel) shareSel.addEventListener('change', () => setShareTargetByKey(shareSel.value));
+    if (sharePick) sharePick.addEventListener('click', () => openShareModal());
+    if (shareRefresh) shareRefresh.addEventListener('click', () => refreshShareSources(true).then(() => toast('已刷新屏幕和窗口列表')));
+    const shareModal = $('sdShareModal');
+    if (shareModal) shareModal.addEventListener('click', (e) => { if (e.target === shareModal) closeShareModal(); });
+    const shareClose = $('sdShareModalClose');
+    if (shareClose) shareClose.addEventListener('click', () => closeShareModal());
+    const shareReload = $('sdShareReload');
+    if (shareReload) shareReload.addEventListener('click', async () => {
+      await refreshShareSources(true);
+      renderSharePicker();
+    });
+    if (dStart) dStart.addEventListener('click', () => demoRecordStart());
+    if (dStop) dStop.addEventListener('click', () => demoRecordStop());
+    if (dMine) dMine.addEventListener('click', () => listDemoWorkflows());
+    if (dSave) dSave.addEventListener('click', () => saveDemoWorkflow());
+    if (dExp) dExp.addEventListener('click', () => exportDemoSkill());
+    if (dDiscard) dDiscard.addEventListener('click', () => {
+      state.demo.workflow = null;
+      const rev = $('sdDemoReview');
+      if (rev) rev.classList.add('hidden');
+      const hint = $('sdDemoHint');
+      if (hint) hint.textContent = '已丢弃本次演示。';
+    });
     if (els().voiceEngine) els().voiceEngine.addEventListener('change', onVoiceEngineChange);
     if (els().voiceGoal) els().voiceGoal.addEventListener('click', () => voiceInput('goal'));
     if (els().voiceSay) els().voiceSay.addEventListener('click', () => voiceInput('say'));
@@ -4752,6 +6349,11 @@ function setBtnIco(btn, name, label) {
           openModal(payload && payload.warning ? payload.warning : '');
         });
       }
+      if (typeof desktop().skydive.onLaunch === 'function') {
+        desktop().skydive.onLaunch((payload) => {
+          if (typeof window.AstraSkydive !== 'undefined' && window.AstraSkydive.launch) window.AstraSkydive.launch(payload && payload.mode, payload && payload.goal);
+        });
+      }
       void cmdUnsubscribe;
       void voiceCmdUnsubscribe;
       void openPanelUnsubscribe;
@@ -4759,6 +6361,26 @@ function setBtnIco(btn, name, label) {
     const modelSelect = $('modelSelect');
     if (modelSelect) modelSelect.addEventListener('change', refreshModelInfo);
   }
+
+  // 供主对话 /computer watch|guide|act 入口调用
+  window.AstraSkydive = {
+    launch(mode, goal) {
+      const m = ['watch', 'guide', 'act'].includes(String(mode || '').toLowerCase()) ? String(mode).toLowerCase() : 'act';
+      const rm = $('sdRunMode');
+      if (rm) rm.value = m === 'watch' ? 'watch' : m === 'guide' ? 'guide' : 'act';
+      const g = $('sdGoal');
+      if (g && goal) g.value = String(goal);
+      openModal();
+      if (g && String(goal || '').trim()) {
+        setTimeout(() => { startSkydive({}); }, 180);
+      } else if (g) {
+        g.focus();
+      }
+    },
+    open: openModal,
+    start: startSkydive,
+    setMode(mode) { const rm = $('sdRunMode'); if (rm && ['act', 'watch', 'guide', 'dry', 'background'].includes(mode)) rm.value = mode; },
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', bind);

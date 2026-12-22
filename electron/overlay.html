@@ -5,116 +5,74 @@
   <title>Skydive Overlay</title>
   <style>
     html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: transparent;
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      user-select: none;
-      pointer-events: none;
+      user-select: none; pointer-events: none;
     }
     #stage { position: fixed; inset: 0; }
     #dragSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    #annSvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+    #annHtml { position: absolute; inset: 0; }
     #dragLine {
-      stroke: rgba(34, 211, 238, 0.9);
-      stroke-width: 3;
-      stroke-linecap: round;
-      stroke-dasharray: 10 8;
-      filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.9));
-      display: none;
+      stroke: rgba(34, 211, 238, 0.9); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 10 8;
+      filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.9)); display: none;
     }
     #ring {
-      position: absolute;
-      left: 0;
-      top: 0;
-      width: 64px;
-      height: 64px;
-      margin: -32px 0 0 -32px;
-      border-radius: 50%;
+      position: absolute; left: 0; top: 0; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%;
       border: 2.5px solid rgba(34, 211, 238, 0.95);
       box-shadow: 0 0 0 4px rgba(34, 211, 238, 0.16), 0 0 26px rgba(34, 211, 238, 0.85), inset 0 0 18px rgba(124, 108, 255, 0.45);
-      display: none;
-      transition: left 0.12s ease-out, top 0.12s ease-out;
+      display: none; transition: left 0.12s ease-out, top 0.12s ease-out;
     }
-    #ring::before, #ring::after {
-      content: "";
-      position: absolute;
-      background: rgba(34, 211, 238, 0.95);
-      box-shadow: 0 0 8px rgba(34, 211, 238, 0.9);
-    }
+    #ring::before, #ring::after { content: ""; position: absolute; background: rgba(34, 211, 238, 0.95); box-shadow: 0 0 8px rgba(34, 211, 238, 0.9); }
     #ring::before { left: 50%; top: 50%; width: 18px; height: 2px; margin: -1px 0 0 -9px; }
     #ring::after { left: 50%; top: 50%; width: 2px; height: 18px; margin: -9px 0 0 -1px; }
-    #ring .core {
-      position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 10px;
-      height: 10px;
-      margin: -5px 0 0 -5px;
-      border-radius: 50%;
-      background: radial-gradient(circle, #ffffff 0%, #67e8f9 45%, rgba(34, 211, 238, 0) 75%);
-    }
-    #ring.pulse {
-      animation: ringPulse 0.55s ease-out;
-    }
-    @keyframes ringPulse {
-      0% { transform: scale(0.55); opacity: 0.35; }
-      45% { transform: scale(1.08); opacity: 1; }
-      100% { transform: scale(1); opacity: 1; }
-    }
-    #ripple {
-      position: absolute;
-      left: 0;
-      top: 0;
-      width: 64px;
-      height: 64px;
-      margin: -32px 0 0 -32px;
-      border-radius: 50%;
-      border: 2px solid rgba(124, 108, 255, 0.85);
-      display: none;
-      animation: ripple 0.75s ease-out forwards;
-    }
-    @keyframes ripple {
-      0% { transform: scale(0.4); opacity: 0.95; }
-      100% { transform: scale(2.3); opacity: 0; }
-    }
+    #ring .core { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: radial-gradient(circle, #fff 0%, #67e8f9 45%, rgba(34,211,238,0) 75%); }
+    #ring.pulse { animation: ringPulse 0.55s ease-out; }
+    @keyframes ringPulse { 0% { transform: scale(0.55); opacity: 0.35; } 45% { transform: scale(1.08); opacity: 1; } 100% { transform: scale(1); opacity: 1; } }
+    #ripple { position: absolute; left: 0; top: 0; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; border: 2px solid rgba(124, 108, 255, 0.85); display: none; animation: ripple 0.75s ease-out forwards; }
+    @keyframes ripple { 0% { transform: scale(0.4); opacity: 0.95; } 100% { transform: scale(2.3); opacity: 0; } }
     #label {
-      position: absolute;
-      left: 0;
-      top: 0;
-      max-width: 70vw;
-      padding: 6px 12px;
-      border-radius: 10px;
-      background: rgba(10, 13, 22, 0.88);
-      border: 1px solid rgba(34, 211, 238, 0.55);
-      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 16px rgba(34, 211, 238, 0.22);
-      color: #e6f9ff;
-      font-size: 13px;
-      font-weight: 600;
-      letter-spacing: 0.2px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      display: none;
+      position: absolute; left: 0; top: 0; max-width: 70vw; padding: 6px 12px; border-radius: 10px;
+      background: rgba(10, 13, 22, 0.88); border: 1px solid rgba(34, 211, 238, 0.55);
+      box-shadow: 0 6px 24px rgba(0,0,0,0.45), 0 0 16px rgba(34,211,238,0.22);
+      color: #e6f9ff; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: none;
     }
-    #label .tag {
-      display: inline-block;
-      margin-right: 6px;
-      padding: 1px 6px;
-      border-radius: 5px;
-      background: linear-gradient(135deg, #7c6cff, #22d3ee);
-      color: #061019;
-      font-size: 10.5px;
-      font-weight: 800;
-      vertical-align: 1px;
+    #label .tag, .ann-label .tag {
+      display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 5px;
+      background: linear-gradient(135deg, #7c6cff, #22d3ee); color: #061019; font-size: 10.5px; font-weight: 800; vertical-align: 1px;
     }
+    .ann-label {
+      position: absolute; max-width: 46vw; padding: 7px 12px; border-radius: 10px;
+      background: rgba(8, 12, 22, 0.92); border: 1px solid rgba(34, 211, 238, 0.6);
+      box-shadow: 0 8px 28px rgba(0,0,0,0.5), 0 0 18px rgba(34,211,238,0.22);
+      color: #ecfeff; font-size: 13px; font-weight: 650; line-height: 1.45; white-space: pre-wrap;
+      animation: annIn .18s ease-out;
+    }
+    .ann-pointer {
+      position: absolute; width: 26px; height: 26px; margin: -3px 0 0 -3px;
+      filter: drop-shadow(0 0 8px rgba(34,211,238,.9)); animation: pointerPulse .9s ease-in-out infinite;
+    }
+    .ann-step {
+      position: absolute; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 12px;
+      display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #7c6cff, #22d3ee); color: #041018;
+      font-size: 12px; font-weight: 900; box-shadow: 0 0 0 3px rgba(34,211,238,.25), 0 4px 16px rgba(0,0,0,.45);
+    }
+    .ann-shape { animation: annIn .18s ease-out; }
+    .ann-pulse { animation: shapePulse 1.3s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+    @keyframes annIn { from { opacity: 0; transform: translateY(3px) scale(.97); } to { opacity: 1; transform: none; } }
+    @keyframes shapePulse { 0%,100% { opacity: 1; } 50% { opacity: .62; } }
+    @keyframes pointerPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.12); } }
+    .ann-arrow-flow { stroke-dasharray: 12 9; animation: arrowFlow .8s linear infinite; }
+    @keyframes arrowFlow { from { stroke-dashoffset: 21; } to { stroke-dashoffset: 0; } }
+    .ann-wait { position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%); padding: 8px 16px; border-radius: 12px; background: rgba(8,12,22,.9); border: 1px solid rgba(250,204,21,.6); color: #fef3c7; font-size: 13px; font-weight: 700; }
   </style>
 </head>
 <body>
   <div id="stage">
     <svg id="dragSvg"><line id="dragLine" x1="0" y1="0" x2="0" y2="0" /></svg>
+    <svg id="annSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="annHtml"></div>
     <div id="ripple"></div>
     <div id="ring"><div class="core"></div></div>
     <div id="label"></div>
@@ -124,12 +82,34 @@
     const ripple = document.getElementById('ripple');
     const label = document.getElementById('label');
     const dragLine = document.getElementById('dragLine');
+    const annSvg = document.getElementById('annSvg');
+    const annHtml = document.getElementById('annHtml');
 
-    function hideAll() {
+    const anns = [];
+    let annSeq = 0;
+
+    function numVal(v, d) { return (v === undefined || v === null || v === '' || !Number.isFinite(Number(v)) ? d : Number(v)); }
+
+    function escapeHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function hideLegacy() {
       ring.style.display = 'none';
       ripple.style.display = 'none';
       label.style.display = 'none';
       dragLine.style.display = 'none';
+    }
+
+    function clearAnnotations() {
+      for (const a of anns.splice(0)) { if (a.timer) clearTimeout(a.timer); }
+      annSvg.innerHTML = '';
+      annHtml.innerHTML = '';
+    }
+
+    function hideAll() {
+      hideLegacy();
+      clearAnnotations();
     }
 
     function showLabel(text, x, y) {
@@ -145,12 +125,9 @@
       label.style.top = ly + 'px';
     }
 
-    function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-
+    // 旧版单动作标注（Skydive 动作光圈/拖拽线）保持兼容
     window.skydiveOverlay.onDraw((p) => {
-      hideAll();
+      hideLegacy();
       const text = String(p.label || '');
       if (p.kind === 'label' || p.nx == null || p.ny == null) {
         showLabel(text, window.innerWidth / 2, 64);
@@ -158,28 +135,15 @@
       }
       const x = Math.max(0, Math.min(window.innerWidth, Number(p.nx) * window.innerWidth));
       const y = Math.max(0, Math.min(window.innerHeight, Number(p.ny) * window.innerHeight));
-
-      ring.style.left = x + 'px';
-      ring.style.top = y + 'px';
-      ring.style.display = 'block';
-      ring.classList.remove('pulse');
-      void ring.offsetWidth;
-      ring.classList.add('pulse');
-
-      ripple.style.left = x + 'px';
-      ripple.style.top = y + 'px';
-      ripple.style.display = 'block';
-      ripple.style.animation = 'none';
-      void ripple.offsetWidth;
-      ripple.style.animation = '';
-
+      ring.style.left = x + 'px'; ring.style.top = y + 'px'; ring.style.display = 'block';
+      ring.classList.remove('pulse'); void ring.offsetWidth; ring.classList.add('pulse');
+      ripple.style.left = x + 'px'; ripple.style.top = y + 'px'; ripple.style.display = 'block';
+      ripple.style.animation = 'none'; void ripple.offsetWidth; ripple.style.animation = '';
       if (p.tnx != null && p.tny != null) {
         const tx = Math.max(0, Math.min(window.innerWidth, Number(p.tnx) * window.innerWidth));
         const ty = Math.max(0, Math.min(window.innerHeight, Number(p.tny) * window.innerHeight));
-        dragLine.setAttribute('x1', x);
-        dragLine.setAttribute('y1', y);
-        dragLine.setAttribute('x2', tx);
-        dragLine.setAttribute('y2', ty);
+        dragLine.setAttribute('x1', x); dragLine.setAttribute('y1', y);
+        dragLine.setAttribute('x2', tx); dragLine.setAttribute('y2', ty);
         dragLine.style.display = 'block';
         showLabel(text, (x + tx) / 2, Math.min(y, ty) - 44);
       } else {
@@ -187,7 +151,113 @@
       }
     });
 
+    function toBox(item, origin) {
+      const W = window.innerWidth, H = window.innerHeight;
+      const ox = origin && Number.isFinite(origin.x) ? origin.x : 0;
+      const oy = origin && Number.isFinite(origin.y) ? origin.y : 0;
+      let x, y, w, h;
+      if (item.nx !== undefined || item.ny !== undefined) {
+        x = numVal(item.nx, 0) * W; y = numVal(item.ny, 0) * H;
+        w = numVal(item.nw, 0.06) * W; h = numVal(item.nh, 0.06) * H;
+      } else {
+        x = numVal(item.x, 0) - ox; y = numVal(item.y, 0) - oy;
+        w = numVal(item.w !== undefined ? item.w : item.width, 120);
+        h = numVal(item.h !== undefined ? item.h : item.height, 60);
+      }
+      return { x, y, w: Math.max(2, w), h: Math.max(2, h), W, H };
+    }
+
+    function renderAnnotations(origin) {
+      annSvg.innerHTML = '';
+      annHtml.innerHTML = '';
+      let defs = '<defs><marker id="annArrowHead" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L0,6 L9,3 z" fill="#22d3ee"/></marker></defs>';
+      let shapes = '';
+      let html = '';
+      for (const a of anns) {
+        const it = a.item;
+        const type = String(it.type || 'text').toLowerCase();
+        const b = toBox(it, origin);
+        const color = it.color || '#22d3ee';
+        let shown = false;
+        if (type === 'spotlight') {
+          const id = 'spot' + a.id;
+          defs += `<mask id="${id}"><rect x="0" y="0" width="${b.W}" height="${b.H}" fill="white"/><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${numVal(it.radius, 12)}" fill="black"/></mask>`;
+          shapes += `<rect class="ann-shape" x="0" y="0" width="${b.W}" height="${b.H}" fill="rgba(2,6,18,0.58)" mask="url(#${id})"/>`;
+          shapes += `<rect class="ann-shape ann-pulse" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="${numVal(it.radius, 12)}" fill="none" stroke="${color}" stroke-width="2.5"/>`;
+          shown = true;
+        } else if (type === 'highlight') {
+          shapes += `<rect class="ann-shape ann-pulse" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8" fill="rgba(250,204,21,0.24)" stroke="rgba(250,204,21,0.95)" stroke-width="2.5"/>`;
+          shown = true;
+        } else if (type === 'rectangle' || type === 'rect') {
+          shapes += `<rect class="ann-shape" x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="6" fill="rgba(34,211,238,0.08)" stroke="${color}" stroke-width="2.5" filter="drop-shadow(0 0 6px rgba(34,211,238,.7))"/>`;
+          shown = true;
+        } else if (type === 'circle') {
+          const r = numVal(it.radius, Math.max(18, Math.min(b.w, b.h) / 2));
+          const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+          shapes += `<circle class="ann-shape ann-pulse" cx="${cx}" cy="${cy}" r="${r}" fill="rgba(34,211,238,0.08)" stroke="${color}" stroke-width="3" filter="drop-shadow(0 0 7px rgba(34,211,238,.85))"/>`;
+          shapes += `<circle cx="${cx}" cy="${cy}" r="${Math.max(4, r * 0.18)}" fill="${color}"/>`;
+          shown = true;
+        } else if (type === 'arrow') {
+          const tx = it.x2 !== undefined ? numVal(it.x2, 0) - (origin ? origin.x : 0) : (it.tx !== undefined ? numVal(it.tx, b.x + b.w) - (origin ? origin.x : 0) : b.x + Math.max(60, b.w));
+          const ty = it.y2 !== undefined ? numVal(it.y2, 0) - (origin ? origin.y : 0) : (it.ty !== undefined ? numVal(it.ty, b.y + b.h) - (origin ? origin.y : 0) : b.y);
+          const sx = b.x, sy = b.y;
+          shapes += `<line class="ann-shape ann-arrow-flow" x1="${sx}" y1="${sy}" x2="${tx}" y2="${ty}" stroke="${color}" stroke-width="3.5" stroke-linecap="round" marker-end="url(#annArrowHead)" filter="drop-shadow(0 0 5px rgba(34,211,238,.8))"/>`;
+          shown = true;
+        } else if (type === 'pointer') {
+          html += `<div class="ann-pointer" style="left:${b.x}px;top:${b.y}px"><svg viewBox="0 0 24 24" width="26" height="26"><path d="M4 2l4.8 17.2 3.1-6.4 6.9-2.2z" fill="${color}" stroke="#031018" stroke-width="1.5"/></svg></div>`;
+          shown = true;
+        }
+        const text = it.text !== undefined ? it.text : (it.label !== undefined ? it.label : '');
+        if (text || it.step !== undefined || type === 'text') {
+          const labelText = text || (it.step !== undefined ? '第 ' + it.step + ' 步' : '');
+          const lx = Math.max(8, Math.min(window.innerWidth - 260, type === 'text' ? b.x : b.x));
+          const ly = Math.max(8, Math.min(window.innerHeight - 60, type === 'text' && it.y === undefined && it.ny === undefined ? b.y : b.y - 42));
+          html += `<div class="ann-label" style="left:${lx}px;top:${Math.max(8, ly)}px">${it.step !== undefined ? `<span class="tag">步骤 ${escapeHtml(it.step)}</span>` : '<span class="tag">Skydive</span>'}${escapeHtml(labelText)}</div>`;
+          shown = true;
+        }
+        if (it.step !== undefined && type !== 'text') {
+          html += `<div class="ann-step" style="left:${Math.max(2, b.x + 6)}px;top:${Math.max(2, b.y - 10)}px">${escapeHtml(it.step)}</div>`;
+        }
+        if (!shown) {
+          html += `<div class="ann-label" style="left:${b.x}px;top:${b.y}px"><span class="tag">Skydive</span>${escapeHtml(text || type)}</div>`;
+        }
+      }
+      if (anns.some((a) => a.item.waiting)) {
+        html += '<div class="ann-wait">等待你的下一步操作，或说“剩下的你来做”…</div>';
+      }
+      annSvg.innerHTML = defs + shapes;
+      annHtml.innerHTML = html;
+    }
+
+    function addAnnotations(items, opts) {
+      const origin = (opts && opts.bounds) || null;
+      if (opts && opts.replace) clearAnnotations();
+      for (const raw of (items || []).slice(0, 40)) {
+        const item = raw && typeof raw === 'object' ? { ...raw } : { type: 'text', text: String(raw || '') };
+        const id = ++annSeq;
+        const entry = { id, item, timer: null };
+        const dur = item.duration_ms === undefined ? 4000 : Number(item.duration_ms);
+        if (Number.isFinite(dur) && dur > 0) {
+          entry.timer = setTimeout(() => {
+            const i = anns.findIndex((x) => x.id === id);
+            if (i >= 0) anns.splice(i, 1);
+            renderAnnotations(origin);
+          }, Math.min(dur, 60000));
+        }
+        anns.push(entry);
+      }
+      renderAnnotations(origin);
+    }
+
+    window.skydiveOverlay.onAnnotate((payload) => {
+      const p = payload || {};
+      const origin = p.bounds || null;
+      if (p.action === 'clear') { clearAnnotations(); return; }
+      addAnnotations(Array.isArray(p.items) ? p.items : [p], { replace: Boolean(p.replace), bounds: origin });
+    });
+
     window.skydiveOverlay.onClear(() => hideAll());
+    window.addEventListener('resize', () => renderAnnotations(null));
   </script>
 </body>
 </html>
