@@ -5,3 +5,7 @@ data/
 *.log
 *.tmp
 *.part
+.workbuddy/
+.Astra借鉴DeskDive优先级表.ref/
+Astra借鉴DeskDive优先级表.xlsx
+Astra借鉴DeskDive优先级表.pdf

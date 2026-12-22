@@ -1761,6 +1761,15 @@ end tell`;
       const preElements = (preObsForDanger && Array.isArray(preObsForDanger.elements)) ? preObsForDanger.elements : (state.current && state.current.elements) || [];
       const danger = steps.map((s, i) => ({ i, why: isDangerousStep(enrichStepForDanger(s || {}, preElements)) })).filter((x) => x.why);
       if (danger.length) {
+        // Confirm 硬隔离（opt-in）：开启后，危险操作只能由本机物理确认（Skydive UI）批准。
+        // MCP / HTTP / 外部回调持有的 approve:true / confirmation_token 一律不能代批。
+        const fromPhysicalUI = String(a._source || '') === 'skydive';
+        const physicalOnly = Boolean(cfg.require_physical_confirmation);
+        if (physicalOnly && !fromPhysicalUI) {
+          const dangerDesc = danger.map((d) => `第 ${d.i + 1} 步（${d.why}）`).join('；');
+          audit({ tool: 'act', ok: false, code: 'physical-confirmation-required', source: a._source || '', client: a._client || '' });
+          return { error: `该计划包含危险操作（${dangerDesc}）。已开启「本地物理确认」，外部 Agent 不能代批；请在本机 Astra 界面确认后重试`, code: 'physical-confirmation-required', needs_approval: true, dangerous_steps: danger };
+        }
         const tokenOk = Boolean(a.confirmation_token && sessionState.pendingConfirmation && String(a.confirmation_token) === String(sessionState.pendingConfirmation.token));
         if (tokenOk) sessionState.pendingConfirmation = null;
         if (a.approve || a.approved || tokenOk) {

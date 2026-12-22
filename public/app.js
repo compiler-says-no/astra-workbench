@@ -1172,7 +1172,22 @@ function addUsage(conv, usage, apiMessages, outText, prof) {
   if (estimated) conv.usage.estimated = true;
   const pin = Number(prof && prof.priceIn) || 0;
   const pout = Number(prof && prof.priceOut) || 0;
-  if (pin || pout) conv.usage.cost = (Number(conv.usage.cost) || 0) + (u.input / 1e6) * pin + (u.output / 1e6) * pout;
+  const deltaCost = (u.input / 1e6) * pin + (u.output / 1e6) * pout;
+  if (pin || pout) conv.usage.cost = (Number(conv.usage.cost) || 0) + deltaCost;
+  reportUsage({ model: (prof && prof.name) || '', input: u.input, output: u.output, calls: 1, cost: deltaCost });
+}
+
+// 成本账本：每次模型调用落一条增量到本机 data/usage.jsonl（只记数字，不记对话内容）。
+// 失败静默，绝不影响主对话流程。
+function reportUsage(entry) {
+  try {
+    fetch('/api/usage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+      keepalive: true,
+    }).catch(() => {});
+  } catch (_) { /* ignore */ }
 }
 
 function formatTokens(n) {
@@ -2102,10 +2117,12 @@ function renderBridgeStatus(d) {
     chk('brEnabled', cfg.enabled !== false);
     chk('brReadOnly', cfg.read_only);
     chk('brApproval', cfg.require_approval);
+    chk('brPhysicalConfirm', cfg.require_physical_confirmation);
     set('brHost', cfg.host || '127.0.0.1');
     set('brPort', cfg.port || 18791);
     set('brToken', cfg.token || '');
     set('brAuditMb', cfg.audit_max_mb || 5);
+    set('brToolProfile', cfg.tool_profile || 'full');
   }
   const ep = bridgeEl('brEndpoint');
   if (ep && d && d.endpoint) ep.textContent = d.endpoint;
@@ -2177,6 +2194,8 @@ async function saveBridgeConfig() {
     port: Number((bridgeEl('brPort') && bridgeEl('brPort').value) || 18791),
     token: (bridgeEl('brToken') && bridgeEl('brToken').value.trim()) || '',
     audit_max_mb: Number((bridgeEl('brAuditMb') && bridgeEl('brAuditMb').value) || 5),
+    tool_profile: (bridgeEl('brToolProfile') && bridgeEl('brToolProfile').value) || 'full',
+    require_physical_confirmation: Boolean(bridgeEl('brPhysicalConfirm') && bridgeEl('brPhysicalConfirm').checked),
   };
   setMsg('保存中…', true);
   try {
@@ -2229,7 +2248,7 @@ async function loadBridgeAudit() {
 
 function bindBridgeSettings() {
   const on = (id, ev, fn) => { const x = bridgeEl(id); if (x) x.addEventListener(ev, fn); };
-  ['brEnabled', 'brReadOnly', 'brApproval', 'brHost', 'brPort', 'brToken', 'brAuditMb'].forEach((id) => on(id, 'input', () => { BRIDGE_STATE.formDirty = true; }));
+  ['brEnabled', 'brReadOnly', 'brApproval', 'brPhysicalConfirm', 'brHost', 'brPort', 'brToken', 'brAuditMb', 'brToolProfile'].forEach((id) => on(id, 'input', () => { BRIDGE_STATE.formDirty = true; }));
   on('brSave', 'click', saveBridgeConfig);
   on('brRefresh', 'click', async () => { await loadBridgeStatus(); await loadBridgeClients(); });
   on('brRestart', 'click', async () => {
@@ -2269,7 +2288,7 @@ function bindBridgeSettings() {
 let CURRENT_SETTINGS_TAB = 'model';
 
 function setSettingsTab(tab) {
-  const valid = ['model', 'workspace', 'mcp', 'bridge', 'logs'];
+  const valid = ['model', 'workspace', 'mcp', 'bridge', 'privacy', 'logs'];
   const next = valid.includes(tab) ? tab : 'model';
   CURRENT_SETTINGS_TAB = next;
   document.querySelectorAll('.settings-tab').forEach((btn) => {
@@ -2305,6 +2324,18 @@ function openSettings() {
     '<option value="">不启用（始终用当前模型）</option>' +
     state.profiles.map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.model || '')}</option>`).join('');
   el.setLightProfile.value = state.settings.lightProfileId || '';
+  const localeSel = document.getElementById('setLocale');
+  if (localeSel && window.AstraI18n) {
+    localeSel.value = window.AstraI18n.getLocale();
+    localeSel.onchange = () => {
+      if (window.AstraI18n.setLocale(localeSel.value)) {
+        document.querySelectorAll('[data-i18n]').forEach((x) => {
+          x.textContent = window.AstraI18n.t(x.getAttribute('data-i18n'));
+        });
+        toast('界面语言已切换（未收录文案仍显示中文）');
+      }
+    };
+  }
   if (el.browserStatus) {
     const hasBrowser = TOOLS.some((t) => t.name === 'browser_open');
     el.browserStatus.className = 'test-result ' + (hasBrowser ? 'ok' : '');
@@ -2712,6 +2743,24 @@ function bindEvents() {
       toast('读取操作日志失败：' + (err.message || err));
     }
   });
+
+  const loadUsageBtn = document.getElementById('loadUsage');
+  const usageLog = document.getElementById('usageLog');
+  if (loadUsageBtn && usageLog) {
+    loadUsageBtn.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/usage?days=0');
+        const d = await res.json();
+        const lines = (d.days || []).map((r) => `${r.date}  入 ${formatTokens(r.input)} / 出 ${formatTokens(r.output)} tokens  ${r.calls} 次  约 ¥${Number(r.cost || 0).toFixed(4)}`);
+        const t = d.totals || { input: 0, output: 0, calls: 0, cost: 0 };
+        const total = `合计：入 ${formatTokens(t.input)} / 出 ${formatTokens(t.output)} tokens  ${t.calls} 次  约 ¥${Number(t.cost || 0).toFixed(4)}`;
+        usageLog.textContent = lines.length ? lines.join('\n') + '\n\n' + total : '还没有用量记录。';
+        usageLog.classList.remove('hidden');
+      } catch (err) {
+        toast('读取用量账本失败：' + (err.message || err));
+      }
+    });
+  }
 
   el.exportMd.addEventListener('click', () => exportConversation('md'));
   el.exportJson.addEventListener('click', () => exportConversation('json'));

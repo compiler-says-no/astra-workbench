@@ -33,6 +33,8 @@ const DEFAULT_CONFIG = {
   port: 18791,
   token: '',
   audit_max_mb: 5,
+  tool_profile: 'full',
+  require_physical_confirmation: false,
 };
 
 function readConfig() {
@@ -47,6 +49,8 @@ function readConfig() {
   cfg.enabled = cfg.enabled !== false;
   cfg.port = Number(cfg.port) || 18791;
   cfg.host = String(cfg.host || '127.0.0.1');
+  cfg.tool_profile = cfg.tool_profile === 'core' ? 'core' : 'full';
+  cfg.require_physical_confirmation = Boolean(cfg.require_physical_confirmation);
   return cfg;
 }
 
@@ -56,9 +60,11 @@ function writeConfig(patch = {}) {
     if (fs.existsSync(configPath())) cur = JSON.parse(fs.readFileSync(configPath(), 'utf8')) || {};
   } catch (_) { cur = {}; }
   const next = { ...DEFAULT_CONFIG, ...cur };
-  for (const k of ['enabled', 'read_only', 'require_approval', 'host', 'port', 'token', 'audit_max_mb']) {
+  for (const k of ['enabled', 'read_only', 'require_approval', 'host', 'port', 'token', 'audit_max_mb', 'tool_profile', 'require_physical_confirmation']) {
     if (patch[k] !== undefined) next[k] = patch[k];
   }
+  next.tool_profile = next.tool_profile === 'core' ? 'core' : 'full';
+  next.require_physical_confirmation = Boolean(next.require_physical_confirmation);
   next.enabled = next.enabled !== false;
   next.read_only = Boolean(next.read_only);
   next.require_approval = Boolean(next.require_approval);

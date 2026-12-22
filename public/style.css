@@ -431,6 +431,11 @@ textarea { resize: vertical; }
   max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
 .mcp-status-line { font-size: 11.5px; color: var(--muted); }
+.usage-pre {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 9px;
+  background: #0d1019; color: #cfd6ea; font-family: var(--mono); font-size: 11.5px;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+}
 
 /* ========================= Skydive 模式 ========================= */
 .skydive-icon-btn {
@@ -1164,3 +1169,23 @@ summary:focus-visible, [tabindex]:focus-visible {
 
 /* Skydive 模式顶部 Switch 开关 */
 .skydive-mode-switch .switch-label { color: #7dd3fc; }
+
+/* 数据边界披露表 */
+.privacy-lead { font-size: 12.5px; color: var(--muted-2); line-height: 1.6; margin: 10px 0 14px; }
+.privacy-lead code, .privacy-table code, .privacy-note code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; background: rgba(125, 211, 252, .12); padding: 1px 5px; border-radius: 4px; }
+.privacy-table-wrap { overflow-x: auto; border: 1px solid rgba(125, 211, 252, .2); border-radius: 10px; }
+.privacy-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.privacy-table th, .privacy-table td { text-align: left; padding: 9px 11px; border-bottom: 1px solid rgba(125, 211, 252, .14); vertical-align: top; line-height: 1.5; }
+.privacy-table th { font-weight: 600; color: #bae6fd; background: rgba(125, 211, 252, .08); white-space: nowrap; }
+.privacy-table td:first-child { color: #e0f2fe; white-space: nowrap; font-weight: 500; }
+.privacy-table tr:last-child td { border-bottom: none; }
+.privacy-note { font-size: 11.5px; color: var(--muted-2); line-height: 1.65; margin-top: 14px; }
+
+/* 角色路由映射 */
+.role-route-box { margin-top: 14px; padding: 12px 14px; border: 1px solid rgba(125, 211, 252, .2); border-radius: 10px; background: rgba(125, 211, 252, .04); }
+.role-route-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin-top: 8px; }
+.role-item { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.role-item b { font-size: 12px; color: #bae6fd; }
+.role-item span { font-size: 11.5px; color: var(--muted-2); line-height: 1.45; }
+.role-item em { font-size: 11px; color: #86efac; font-style: normal; }
+.role-route-note { font-size: 11.5px; color: var(--muted-2); line-height: 1.6; margin-top: 10px; }

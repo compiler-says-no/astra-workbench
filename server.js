@@ -19,6 +19,7 @@ const bridgeProtocol = require('./bridge/lib/protocol');
 const toolContract = require('./src/tool-contract');
 const toolPolicy = require('./src/tool-policy');
 const diagnosticsService = require('./src/diagnostics');
+const helperDaemon = require('./src/helper-daemon');
 global.__astraRuntimeMetrics = global.__astraRuntimeMetrics || { active: 0, queued: 0, timeouts: 0, total: 0 };
 function noteModelError(err) { if (/timeout|timed out|超时/i.test(String(err && err.message || err))) global.__astraRuntimeMetrics.timeouts += 1; }
 
@@ -27,6 +28,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
+const USAGE_LOG = path.join(DATA_DIR, 'usage.jsonl');
 const VERSION = require('./package.json').version;
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
@@ -122,6 +124,56 @@ function readAudit(limit) {
   } catch (_) {
     return [];
   }
+}
+
+/** 追加一条用量记账（JSONL，仅本机）。失败不影响主流程。 */
+function appendUsageEntry(entry) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const safe = {
+      ts: Date.now(),
+      date: new Date().toISOString().slice(0, 10),
+      model: String(entry.model || '').slice(0, 120),
+      input: Math.max(0, Number(entry.input) || 0),
+      output: Math.max(0, Number(entry.output) || 0),
+      calls: Math.max(0, Math.min(100000, Number(entry.calls) || 0)),
+      cost: Math.max(0, Number(entry.cost) || 0),
+    };
+    fs.appendFileSync(USAGE_LOG, JSON.stringify(safe) + '\n', 'utf8');
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/** 读取用量账本，按 date 聚合。days=0 表示全部。 */
+function readUsageLedger(days) {
+  const byDate = new Map();
+  try {
+    if (!fs.existsSync(USAGE_LOG)) return { days: [], totals: { input: 0, output: 0, calls: 0, cost: 0 } };
+    const lines = fs.readFileSync(USAGE_LOG, 'utf8').split(/\r?\n/).filter(Boolean);
+    const cutoff = days > 0 ? Date.now() - days * 86400000 : 0;
+    for (const line of lines) {
+      let e;
+      try { e = JSON.parse(line); } catch (_) { continue; }
+      if (!e || !e.date) continue;
+      if (cutoff && Number(e.ts) < cutoff) continue;
+      let row = byDate.get(e.date);
+      if (!row) { row = { date: e.date, input: 0, output: 0, calls: 0, cost: 0 }; byDate.set(e.date, row); }
+      row.input += Number(e.input) || 0;
+      row.output += Number(e.output) || 0;
+      row.calls += Number(e.calls) || 0;
+      row.cost += Number(e.cost) || 0;
+    }
+  } catch (_) { /* ignore */ }
+  const list = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+  const totals = list.reduce((acc, r) => {
+    acc.input += r.input; acc.output += r.output; acc.calls += r.calls; acc.cost += r.cost;
+    return acc;
+  }, { input: 0, output: 0, calls: 0, cost: 0 });
+  for (const r of list) r.cost = Math.round(r.cost * 1e6) / 1e6;
+  totals.cost = Math.round(totals.cost * 1e6) / 1e6;
+  return { days: list, totals };
 }
 
 /** 只允许本机页面访问 API：校验 Host 与 Origin，防止其他网站/DNS 重绑定调用本地工具 */
@@ -471,9 +523,24 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { schemaVersion: 1, tools: listTools() });
     }
 
+    if (req.method === 'GET' && pathname === '/api/helper/status') {
+      return sendJson(res, 200, helperDaemon.status());
+    }
+
     if (req.method === 'GET' && pathname === '/api/audit') {
       const limit = Number(url.searchParams.get('limit') || 50);
       return sendJson(res, 200, { entries: readAudit(limit) });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/usage') {
+      const days = Number(url.searchParams.get('days') || 0);
+      return sendJson(res, 200, readUsageLedger(days));
+    }
+
+    if (req.method === 'POST' && pathname === '/api/usage') {
+      const body = await readJsonBody(req);
+      const ok = appendUsageEntry(body);
+      return sendJson(res, 200, { ok });
     }
 
     if (req.method === 'GET' && pathname === '/api/memory') {
@@ -589,7 +656,9 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/bridge/config') {
       const body = await readJsonBody(req);
       const patch = {};
-      for (const k of ['enabled', 'read_only', 'require_approval', 'host', 'port', 'token', 'audit_max_mb']) if (body[k] !== undefined) patch[k] = body[k];
+      for (const k of ['enabled', 'read_only', 'require_approval', 'host', 'port', 'token', 'audit_max_mb', 'tool_profile', 'require_physical_confirmation']) if (body[k] !== undefined) patch[k] = body[k];
+      if (patch.tool_profile !== undefined) patch.tool_profile = patch.tool_profile === 'core' ? 'core' : 'full';
+      if (patch.require_physical_confirmation !== undefined) patch.require_physical_confirmation = Boolean(patch.require_physical_confirmation);
       if (patch.port !== undefined) patch.port = Number(patch.port) || 18791;
       if (patch.token !== undefined) patch.token = String(patch.token || '').trim();
       const old = bridgeSettings.readConfig();
@@ -1062,6 +1131,11 @@ process.on('exit', () => {
   }
   try {
     if (bridgeServer) bridgeServer.server.close();
+  } catch (_) {
+    /* ignore */
+  }
+  try {
+    helperDaemon.daemon.stop();
   } catch (_) {
     /* ignore */
   }

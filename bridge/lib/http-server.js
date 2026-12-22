@@ -4,7 +4,7 @@ const http = require('http');
 const crypto = require('crypto');
 const engineApi = require('./engine');
 const { createEngine, status, VERSION, getActionState, stopAll, resumeAll, cancelActiveAction } = engineApi;
-const { handleRpc, TOOLS } = require('./protocol');
+const { handleRpc, TOOLS, visibleTools } = require('./protocol');
 const settings = require('./settings');
 
 function isLoopbackHostname(h) {
@@ -133,7 +133,7 @@ function startHttpServer(opts = {}) {
         version: VERSION,
         platform: process.platform,
         endpoint: `http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}/mcp`,
-        tools: TOOLS.map((t) => t.name),
+        tools: visibleTools().map((t) => t.name),
         uptime_sec: Math.round((Date.now() - startedAt) / 1000),
         action: getActionState(),
         config: { enabled: cfg.enabled, read_only: cfg.read_only, require_approval: cfg.require_approval, has_token: Boolean(cfg.token) },
@@ -147,7 +147,7 @@ function startHttpServer(opts = {}) {
         version: VERSION,
         description: 'OpenSkydive 风格的本地电脑操作 MCP 服务，供 Claude Code / WorkBuddy / 豆包工作 / DeepSeek Harness / TRAE 等 Agent 接入',
         mcp_endpoint: '/mcp',
-        tools: TOOLS.map((t) => t.name),
+        tools: visibleTools().map((t) => t.name),
         health: '/health',
         control: { stop: 'POST /control/stop', resume: 'POST /control/resume', cancel: 'POST /control/cancel', status: 'GET /control/status' },
         audit: 'GET /audit?limit=50',
@@ -220,7 +220,7 @@ function startHttpServer(opts = {}) {
         version: VERSION,
         transport: 'streamable-http-json+sse',
         endpoint: '/mcp',
-        tools: TOOLS.map((t) => t.name),
+        tools: visibleTools().map((t) => t.name),
         hint: 'POST JSON-RPC 2.0 到 /mcp（initialize / notifications/initialized / tools/list / tools/call）；Accept: text/event-stream 时以 SSE 流返回',
       });
     }

@@ -138,6 +138,7 @@ function setBtnIco(btn, name, label) {
     fullDuplex: true, // v0.14.0：全双工默认开启（可手动关闭退回半双工）
     duplex: null, // 全双工运行时（事件总线 / 协调器 / 三角色状态）
     privateMode: false, // 只截前台窗口 + 过滤密码框
+    calmGuardMs: 0, // Calm 守卫：点击前 N ms 内指针移动过则取消；0=关闭（opt-in）
     deciderEnabled: true, // 决策模型复核
     deciderProfile: null,
     decideCount: 0,
@@ -1973,6 +1974,19 @@ function setBtnIco(btn, name, label) {
           }
           state.stats.silentFail = (state.stats.silentFail || 0) + 1;
           if (signal && signal.aborted) return { error: '已中止' };
+        }
+        // Calm 守卫（opt-in）：前台点击前查指针是否在 guardMs 内移动过，移动过则取消本次点击。
+        if (state.calmGuardMs > 0) {
+          try {
+            const d = desktop();
+            if (d && d.skydive && typeof d.skydive.calmGuard === 'function') {
+              const g = await d.skydive.calmGuard(state.calmGuardMs);
+              if (g && g.shouldCancel) {
+                state.stats.guard = (state.stats.guard || 0) + 1;
+                return { error: `Calm 守卫：点击前 ${state.calmGuardMs}ms 内检测到指针移动，已取消本次点击（控制权在你手里）` };
+              }
+            }
+          } catch (_) { /* 守卫不可用时照常执行 */ }
         }
         return callTool('mouse_click', { x: Math.round(x + ox), y: Math.round(y + oy), button, count }, signal);
       }
@@ -5459,6 +5473,12 @@ function setBtnIco(btn, name, label) {
     state.fullDuplex = optChecked('sdFullDuplexChk', true);
     state.frameWatch = optChecked('sdFrameChk', true);
     state.privateMode = optChecked('sdPrivateChk', false);
+    state.calmGuardMs = optChecked('sdCalmChk', false) ? 300 : 0;
+    // 外部注入输入默认不触发接管/急停（Opt-in）；Calm 守卫默认关闭，仅勾选时生效。
+    try {
+      const d = desktop();
+      if (d && d.skydive && typeof d.skydive.externalInputPolicy === 'function') d.skydive.externalInputPolicy(false);
+    } catch (_) {}
     state.deciderEnabled = optChecked('sdDecideChk', true);
     state.deciderProfile = state.deciderEnabled ? resolveDeciderProfile() : null;
     state.shareWindowLost = false;

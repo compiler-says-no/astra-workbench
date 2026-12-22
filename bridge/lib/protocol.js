@@ -3,6 +3,17 @@
 const engineApi = require('./engine');
 const { VERSION } = engineApi;
 const toolContract = require('../../src/tool-contract');
+const bridgeSettings = require('./settings');
+
+// 核心档：只向外部 Agent 暴露 6 个主工具（对应 observe/act/overlay/status/resume/stop）。
+// 完整档（默认）仍暴露全部 61 个工具，保持向后兼容。
+const CORE_TOOL_NAMES = new Set(['observe', 'act', 'session_status', 'session_resume', 'session_stop', 'overlay_circle']);
+function visibleTools() {
+  try {
+    if (bridgeSettings.readConfig().tool_profile === 'core') return TOOLS.filter((t) => CORE_TOOL_NAMES.has(t.name));
+  } catch (_) { /* 配置读取失败时回退完整档 */ }
+  return TOOLS;
+}
 
 const VERIFY_SCHEMA = {
   type: 'object',
@@ -866,7 +877,7 @@ async function handleRpc(engine, msg, ctx = {}) {
       });
     }
     if (method === 'ping') return reply({});
-    if (method === 'tools/list') return reply({ tools: TOOLS });
+    if (method === 'tools/list') return reply({ tools: visibleTools() });
     if (method === 'resources/list') return reply({ resources: [] });
     if (method === 'prompts/list') return reply({ prompts: [] });
     if (method === 'tools/call') {
@@ -903,4 +914,4 @@ async function handleRpc(engine, msg, ctx = {}) {
   }
 }
 
-module.exports = { TOOLS, TOOL_NAMES, INSTRUCTIONS, handleRpc, callTool, normalizeResult, textResult };
+module.exports = { TOOLS, TOOL_NAMES, INSTRUCTIONS, handleRpc, callTool, normalizeResult, textResult, visibleTools, CORE_TOOL_NAMES };

@@ -37,11 +37,29 @@
 | 多模型切换 | 顶栏下拉框随时切换模型；同一连接下可点「拉取模型列表」获取该接口的所有可用模型（例如 GitHub Copilot 下的多个模型），保存后在顶栏按连接分组直接切换；每个模型可单独设置「是否支持图片输入」 |
 | 本地隐私 | API Key、对话记录只保存在你本机浏览器（localStorage），服务只监听 127.0.0.1 且校验 Host/Origin 与 Content-Type，其他网页无法调用本机接口 |
 | 工作目录 | 默认读写/执行都在你指定的工作目录，可在设置里改 |
+| 数据边界披露 | 设置 →「数据边界」按运行模式列出哪些数据离开本机、发往哪里 |
+
+### 数据边界（按运行模式）
+
+服务只监听 `127.0.0.1` 并校验 Host / Origin / Content-Type，API Key 与对话记录只保存在本机浏览器。下表按运行模式列出可能被发送到外部的数据（设置 →「数据边界」同样可查）：
+
+| 运行模式 | 离开本机的数据 | 发送去向 |
+| --- | --- | --- |
+| 模型与设置 / 自检 / 诊断 | 仅对已配置端点做连通探测，不发送屏幕或对话内容 | 仅本机 |
+| 本地 Ollama（若配置） | 提示词、截图（如开启视觉）、文档文本 | `127.0.0.1` 或局域网地址，可完全离线 |
+| 回合制 API（DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容） | 对话文本、工具结果、按需截图（仅视觉模型）、文档片段 | 你填写的 Base URL |
+| Anthropic Claude / Google Gemini | 同上，按各自协议发送 | 对应厂商官方接口 |
+| GitHub Copilot（账号授权） | 对话文本与代码上下文；授权令牌只保存在本机 | GitHub Copilot 官方接口 |
+| Skydive 语音（全双工） | 麦克风音频、周期性画面、控件树/DOM 文本 | 当前所选模型接口 |
+| Astra Bridge 外部调用 | 外部客户端提交的指令与返回的屏幕/操作结果 | `127.0.0.1:18791`（可配 token 鉴权） |
+| 联网搜索 / 抓网页 | 搜索关键词、目标 URL | DuckDuckGo / 目标网站 |
+
+截图不落盘（临时文件用完即删）；含密码控件的截图不返回、密码值自动打码；可在工作区设置里开启「私有模式」进一步限制屏幕采集范围。数据边界由你在模型配置里选择的端点决定，本表仅作披露，不改动任何行为。
 
 ## 二、运行要求
 
 - 只需要 **Node.js ≥ 18**（开发与测试环境为 Node 22），**零第三方依赖**，不需要 `npm install`。
-- 跨平台：Windows / macOS / Linux 均可运行（屏幕控制仅 Windows 与 macOS 可用）。
+- 跨平台：Windows / macOS / Linux 均可运行（屏幕控制支持 Windows、macOS 与 Linux X11；Linux 下需安装 `xdotool` 与 `import`/`scrot`，Wayland 仅只读观察、不注入输入）。
 
 ## 三、启动方式
 
@@ -295,6 +313,29 @@ astra-workbench/
 | `/api/mcp/status` | GET | 查看各 MCP Server 启动状态与工具数量 |
 
 ## 十二、测试
+
+### v0.19.0：借鉴 DeskDive 的 12 条落地（安全硬隔离 · 生态精简 · 底座扩展）
+
+- **数据边界矩阵**：设置页新增「数据边界」页，按 8 种运行模式逐行披露"什么数据离开本机、发往哪里"，README 同步同款表格。
+- **成本账本**：`GET/POST /api/usage` 按天 JSONL 落盘（`data/usage.jsonl`），日志页新增「查看用量账本」；`record_flow_save/remove` 升为高危操作需确认。
+- **Bridge 精简工具档**：新增 `tool_profile`（core=6 工具 / full=61 工具），core 档对应 observe/act/status/resume/stop/overlay，降低外部 Agent 接入心智；设置页可切换。
+- **角色路由显式化**：工作区设置新增 Brain/Decide/Motor/Verify/Speech 五角色映射表，披露现有"决策模型复核 / 按难度路由 / 技能注册表"三处配置的对应关系。
+- **输入来源分类 + Calm 守卫**：AI 输入打 source 标签（Physical/Synthetic/ExternalInjected），外部注入默认不触发接管/急停；前台点击前可选 300ms Calm 守卫（Skydive 面板勾选），指针移动即取消本次点击。
+- **Confirm 硬隔离**：Bridge 新增 `require_physical_confirmation` 开关——开启后危险操作仅本机 Skydive UI 可批准，MCP/HTTP 的 `approve:true` 与 confirmation_token 一律不可代批（返回 `physical-confirmation-required`）。
+- **ACP 权限回流**：新增 `src/acp-uplink.js`（零依赖 stdio JSON-RPC 客户端，探测 codex-acp / claude-agent-acp / qwen / gemini / qodercli）与 `acp_list/start/prompt/progress/cancel` 五工具；外部 Agent 的权限请求不自动批准，须上层确认入口回调。
+- **CLI(--json)**：新增 `bin/astra.js`（`astra info/tools/usage/audit/config/doctor/bridge`），全部 JSON 输出，复用工作台同一套 handler。
+- **多语言骨架**：新增 `public/i18n.js` catalog（zh-CN/en，渐进式覆盖，未收录词条保持中文）+ 设置页语言选择。
+- **Linux X11 后端**：新增 `src/screen-x11.js`（截图 import/scrot、输入 xdotool、剪贴板 xclip、分辨率 xrandr），Wayland 只做只读 observe、fail-closed；`screen.js` 接入 Linux 分支。
+- **常驻 helper 底座**：新增 `src/helper-daemon.js`（0700 Unix socket + JSON-RPC 换行帧 + 单写锁）与 `/api/helper/status` 诊断。
+- **headless 轻量分发**：`npm run build:headless` 产出无 Electron 轻量包（<1 MB），`node server.js` 即可运行；Electron 保留作高级档。
+
+已知限制（四技能未搬完部分，受通道/架构限制，未做假实现）：
+
+- 操作电脑：模态弹窗主动跟随（现为 followModal 标记）；多桌面/跨显示器句柄迁移；按恢复表自动重试、列候选的执行闭环（现仅产出策略与分类）。
+- 操作浏览器：文件上传（file input 填路径）与直链下载落盘；Windows DOM 通道（UIA 文本回退）；iframe 内定位/读取；标签句柄池跨标签复用与关闭释放；网络请求/控制台日志读取；Firefox 无页面内 JS 通道。
+- AI 同传：后台常驻麦克风串流（现为点按分段，无持续监听循环）；并行长录音（30 分钟旁白）；结束后纪要导出；历史会话前端回览列表。
+- 录制闭环：并行长录音口播旁白（录音器固定 N 秒）；录制中实时 ASR 字幕（现为停录后转写）；导出技能的前端一键回测入口。
+- 另：常驻 helper 底座已就绪，5 个 Swift CLI 工具迁移为常驻进程需真机逐个验证；Linux X11 后端代码就绪，需 X11 环境实测；`scripts/verify-wiring-5-6.js` 可做第 5/6 条接线自检（22 项）。
 
 ### v0.18.1：向导授权说明补全 + CI 测试平台守卫
 
@@ -558,4 +599,4 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 - 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
 - 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
 
-版本：Astra 工作台 **v0.18.1**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
+版本：Astra 工作台 **v0.19.0**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。

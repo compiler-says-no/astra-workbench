@@ -18,6 +18,9 @@ function semanticRisk(name, args, context) {
   if (/^(click|double_click|right_click|browser_click|browser_act|ax_press)$/.test(n) && HIGH_TEXT.test(label)) return { level: 'high', reason: '目标控件文字包含高风险操作' };
   if (n === 'system_control') return { level: 'confirm', reason: '系统开关状态变更（蓝牙/Wi-Fi），需确认后执行' };
   if (n === 'run_skill') return { level: 'confirm', reason: '确定性技能会直接操作本机（开关/音量/退出应用/打开网页等），需确认后执行' };
+  // 录制/导出属于 human-initiated 工序：模型不得自行持久化技能或删除录制，必须人工确认。
+  if (n === 'record_flow_save') return { level: 'high', reason: '保存录制为技能会写入本机持久文件，需人工确认' };
+  if (n === 'record_flow_remove') return { level: 'high', reason: '删除已录制技能是不可逆操作，需人工确认' };
   if (context && context.systemDialog && /^(click|key_press)$/.test(n)) return { level: 'high', reason: '当前动作发生在系统确认弹窗中' };
   return { level: 'normal', reason: '' };
 }

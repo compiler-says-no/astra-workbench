@@ -15,9 +15,11 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const br = require('./browser-read');
+const x11 = require('./screen-x11');
 
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
+const IS_LINUX = process.platform === 'linux';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -650,7 +652,7 @@ for ($i = 0; $i -lt ${n}; $i++) { [AstraMouse]::Scroll(${wheel}); Start-Sleep -M
 
 /* ------------------------------ 对外入口 ------------------------------ */
 
-const UNSUPPORTED = { error: '当前操作系统暂不支持屏幕控制（仅支持 Windows 和 macOS）' };
+const UNSUPPORTED = { error: '当前操作系统暂不支持屏幕控制（支持 Windows、macOS、Linux X11）' };
 
 function clampRegion(region) {
   if (!region || typeof region !== 'object') return null;
@@ -666,6 +668,7 @@ async function screenshot(region) {
   const r = clampRegion(region);
   if (IS_WIN) return screenshotWin(r);
   if (IS_MAC) return screenshotMac(r);
+  if (IS_LINUX) return x11.capture(r);
   return UNSUPPORTED;
 }
 
@@ -673,6 +676,7 @@ async function drag(fromX, fromY, toX, toY) {
   if (![fromX, fromY, toX, toY].every((v) => Number.isFinite(Number(v)))) return { error: '起点和终点的 x、y 必须是数字坐标' };
   if (IS_WIN) return winDrag(fromX, fromY, toX, toY);
   if (IS_MAC) return macDrag(fromX, fromY, toX, toY);
+  if (IS_LINUX) return x11.drag(fromX, fromY, toX, toY);
   return UNSUPPORTED;
 }
 
@@ -682,6 +686,7 @@ async function click(x, y, button, count) {
   const c = toInt(count, 1);
   if (IS_WIN) return winClick(x, y, b, c);
   if (IS_MAC) return macClick(x, y, b, c);
+  if (IS_LINUX) return x11.click(x, y, b, c);
   return UNSUPPORTED;
 }
 
@@ -689,6 +694,7 @@ async function typeText(text) {
   if (typeof text !== 'string' || !text.length) return { error: 'text 不能为空' };
   if (IS_WIN) return winTypeText(text);
   if (IS_MAC) return macTypeText(text);
+  if (IS_LINUX) return x11.typeText(text);
   return UNSUPPORTED;
 }
 
@@ -696,6 +702,7 @@ async function keyPress(keys) {
   if (!String(keys || '').trim()) return { error: 'keys 不能为空' };
   if (IS_WIN) return winKeyPress(keys);
   if (IS_MAC) return macKeyPress(keys);
+  if (IS_LINUX) return x11.keyPress(keys);
   return UNSUPPORTED;
 }
 
@@ -703,6 +710,7 @@ async function scroll(direction, amount) {
   const d = ['up', 'down', 'left', 'right'].includes(direction) ? direction : 'down';
   if (IS_WIN) return winScroll(d, amount);
   if (IS_MAC) return macScroll(d, amount);
+  if (IS_LINUX) return x11.scroll(d, amount);
   return UNSUPPORTED;
 }
 
@@ -931,6 +939,10 @@ async function screenSize() {
     );
     const m = String(r.stdout || '').trim().match(/(\d+)\s*x\s*(\d+)/);
     if (m) return { w: Number(m[1]), h: Number(m[2]), x: 0, y: 0 };
+  }
+  if (IS_LINUX) {
+    const g = await x11.monitorGeometry();
+    if (g) return { w: g.width, h: g.height, x: 0, y: 0 };
   }
   return { w: 0, h: 0, x: 0, y: 0 };
 }
@@ -1638,4 +1650,5 @@ module.exports = {
   screenshot, click, drag, typeText, keyPress, scroll, mouseMove, mousePosition,
   readClipboard, writeClipboard, ocrImage, ocrImageData, ocrImageBoxes, ocrImageBoxesData,
   getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserAct, browserRead, checkBrowserChannel, SAFARI_JS_GUIDE, CHROME_JS_GUIDE, browserGuideFor, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
+  x11Capabilities: () => x11.capabilities(),
 };

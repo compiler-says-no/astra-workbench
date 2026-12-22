@@ -123,11 +123,12 @@
       </div>
       <div class="settings-layout">
         <nav class="settings-tabs" role="tablist" aria-label="设置分类">
-          <button class="settings-tab active" data-tab="model" role="tab" aria-selected="true">模型配置</button>
-          <button class="settings-tab" data-tab="workspace" role="tab" aria-selected="false">工作区与行为</button>
-          <button class="settings-tab" data-tab="mcp" role="tab" aria-selected="false">MCP 工具扩展</button>
-          <button class="settings-tab" data-tab="bridge" role="tab" aria-selected="false">Astra Bridge</button>
-          <button class="settings-tab" data-tab="logs" role="tab" aria-selected="false">日志与向导</button>
+          <button class="settings-tab active" data-tab="model" data-i18n="tabModel" role="tab" aria-selected="true">模型配置</button>
+          <button class="settings-tab" data-tab="workspace" data-i18n="tabWorkspace" role="tab" aria-selected="false">工作区与行为</button>
+          <button class="settings-tab" data-tab="mcp" data-i18n="tabMcp" role="tab" aria-selected="false">MCP 工具扩展</button>
+          <button class="settings-tab" data-tab="bridge" data-i18n="tabBridge" role="tab" aria-selected="false">Astra Bridge</button>
+          <button class="settings-tab" data-tab="privacy" data-i18n="tabPrivacy" role="tab" aria-selected="false">数据边界</button>
+          <button class="settings-tab" data-tab="logs" data-i18n="tabLogs" role="tab" aria-selected="false">日志与向导</button>
         </nav>
         <div class="modal-body settings-body">
           <section class="sec settings-sec active" data-panel="model">
@@ -225,6 +226,25 @@
               </label>
               <label class="check full"><input id="setAutoModelRouting" type="checkbox" /><span>按视觉、工具调用、代码、长上下文、成本与延迟自动选择合适模型；当前模型不支持任务能力时自动切换</span></label>
             </div>
+            <div class="behavior-row" style="margin-top: 12px">
+              <label>界面语言（渐进式覆盖，未收录文案仍显示中文）
+                <select id="setLocale">
+                  <option value="zh-CN">简体中文</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+            </div>
+            <div class="role-route-box">
+              <div class="sec-title">角色路由 <span class="sec-sub">把一次操作拆成五个角色；默认路径走本地规则，不额外烧 token</span></div>
+              <div class="role-route-grid">
+                <div class="role-item"><b>Brain（必填）</b><span>主模型，读目标与截图规划下一步</span><em>顶栏当前模型</em></div>
+                <div class="role-item"><b>Decide</b><span>风险/可执行性判断</span><em>本地规则 + 语义审批；Skydive 可另配决策模型</em></div>
+                <div class="role-item"><b>Motor</b><span>把目标变成鼠标键盘动作</span><em>确定性技能注册表优先，命中即直达</em></div>
+                <div class="role-item"><b>Verify</b><span>检查动作是否改变了预期状态</span><em>控件树 / DOM / OCR 坐标复核，本地完成</em></div>
+                <div class="role-item"><b>Speech</b><span>语音转文字</span><em>Apple / Whisper / Windows 本地识别</em></div>
+              </div>
+              <p class="role-route-note">这些角色由上面的「轻量任务模型」「按能力自动路由」以及 Skydive 面板的「决策模型」共同决定，无需重复配置。默认路径（Decide/Motor/Verify）优先本地规则，只有 Brain 必须调用模型。</p>
+            </div>
             <div class="form-grid" style="margin-top: 12px">
               <label class="full">命令黑名单（每行一条，命令里包含该片段就拒绝执行）
                 <textarea id="setCmdBlacklist" rows="2" placeholder="例如：rm -rf&#10;format"></textarea>
@@ -280,6 +300,10 @@
                 <input id="brApproval" type="checkbox" />
                 <span>危险动作审批（退出、关闭窗口等按键需在 act 传 approve:true）</span>
               </label>
+              <label class="check full">
+                <input id="brPhysicalConfirm" type="checkbox" />
+                <span>本地物理确认硬隔离（开启后，危险操作只能在本机 Astra 界面批准，外部 Agent 持 token 也不能代批）</span>
+              </label>
               <label>监听地址
                 <input id="brHost" placeholder="127.0.0.1" />
               </label>
@@ -291,6 +315,13 @@
               </label>
               <label>审计日志上限（MB）
                 <input id="brAuditMb" type="number" min="1" max="100" placeholder="5" />
+              </label>
+              <label>工具暴露档位
+                <select id="brToolProfile">
+                  <option value="full">完整（61 个工具，默认）</option>
+                  <option value="core">核心（6 个：observe/act/status/resume/stop/overlay）</option>
+                </select>
+                <span class="pf-hint">核心档只向外部 Agent 暴露 6 个主工具，降低选择成本；调用仍可用全部能力。</span>
               </label>
             </div>
             <div class="form-actions settings-actions">
@@ -333,6 +364,13 @@
                 <pre id="auditLog" class="audit-pre hidden"></pre>
               </div>
               <div>
+                <div class="sec-title">用量账本 <span class="sec-sub">按天累计的 token 与成本，落盘在本机 data/usage.jsonl</span></div>
+                <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
+                  <button id="loadUsage" class="btn">查看用量账本</button>
+                </div>
+                <pre id="usageLog" class="usage-pre hidden"></pre>
+              </div>
+              <div>
                 <div class="sec-title">首次设置向导 <span class="sec-sub">模型 · 权限 · 语音 · 屏幕范围，可随时重新走一遍</span></div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
                   <button id="runOnboardBtn" class="btn">重新运行首次设置向导</button>
@@ -347,6 +385,29 @@
                 <pre id="diagnosticsOut" class="audit-pre">尚未读取</pre>
               </div>
             </div>
+          </section>
+
+          <section class="sec settings-sec" data-panel="privacy">
+            <div class="sec-title">数据边界 <span class="sec-sub">每种运行模式，哪些数据离开本机、发往哪里</span></div>
+            <p class="privacy-lead">服务只监听 <code>127.0.0.1</code> 并校验 Host / Origin / Content-Type；API Key 与对话记录只保存在本机浏览器。下表按运行模式列出可能被发送到外部的数据，便于你判断隐私边界。</p>
+            <div class="privacy-table-wrap">
+              <table class="privacy-table">
+                <thead>
+                  <tr><th>运行模式</th><th>离开本机的数据</th><th>发送去向</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td>模型与设置 / 自检 / 诊断</td><td>仅对已配置端点做连通探测，不发送屏幕或对话内容</td><td>仅本机</td></tr>
+                  <tr><td>本地 Ollama（若配置）</td><td>提示词、截图（如开启视觉）、文档文本</td><td><code>127.0.0.1</code> 或局域网地址，可完全离线</td></tr>
+                  <tr><td>回合制 API（DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）</td><td>对话文本、工具调用结果、按需截图（仅视觉模型）、文档片段</td><td>你在模型配置里填写的 Base URL</td></tr>
+                  <tr><td>Anthropic Claude / Google Gemini</td><td>同上，按各自协议发送</td><td>对应厂商官方接口</td></tr>
+                  <tr><td>GitHub Copilot（账号授权）</td><td>对话文本与代码上下文；授权令牌只保存在本机</td><td>GitHub Copilot 官方接口</td></tr>
+                  <tr><td>Skydive 语音（全双工）</td><td>麦克风音频、周期性画面、控件树/DOM 文本</td><td>当前所选模型接口</td></tr>
+                  <tr><td>Astra Bridge 外部调用</td><td>由外部客户端提交的指令与返回的屏幕/操作结果</td><td><code>127.0.0.1:18791</code>（可配 token 鉴权）</td></tr>
+                  <tr><td>联网搜索 / 抓网页</td><td>搜索关键词、目标 URL</td><td>DuckDuckGo / 目标网站</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="privacy-note">说明：截图不落盘（临时文件用完即删）；含密码控件的截图不返回、密码值自动打码；可在工作区设置里开启「私有模式」进一步限制屏幕采集范围。数据边界由你在模型配置里选择的端点决定，本表仅作披露，不改动任何行为。</p>
           </section>
         </div>
       </div>
@@ -429,6 +490,7 @@
             <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
             <label class="sd-chk" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> 全双工（边思考边执行）</label>
             <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
+            <label class="sd-chk" title="Calm 守卫：前台点击前 300ms 内若指针移动过就取消本次点击，把控制权交还给你"><input type="checkbox" id="sdCalmChk" /> Calm 守卫</label>
             <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
               <select id="sdDecider" class="sd-mode-select"></select>
             </label>
@@ -597,6 +659,7 @@
     <button id="undoToastBtn" class="undo-btn" type="button"></button>
   </div>
   <div id="toast" class="toast hidden"></div>
+  <script src="/i18n.js"></script>
   <script src="/task-context.js"></script>
   <script src="/model-router.js"></script>
   <script src="/runtime-monitor.js"></script>

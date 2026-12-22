@@ -1392,7 +1392,9 @@ function requestSttStream(seconds, track, onPartial, holder) {
 }
 
 // P0：用户接管检测（AI 执行期间用户自己移动鼠标，立即暂停 AI 并作废在途动作）
-const takeoverMonitor = { timer: null, active: false, last: null, lastAiAt: 0 };
+// lastPhysicalMoveAt：最近一次“非 AI 输入”引起的指针移动时刻，供 Calm 守卫判断。
+// lastInputSource：最近一次输入来源标签（Physical / Synthetic / ExternalInjected）。
+const takeoverMonitor = { timer: null, active: false, last: null, lastAiAt: 0, lastPhysicalMoveAt: 0, lastInputSource: 'Physical', externalInputInterrupted: false };
 function stopTakeoverMonitor() {
   if (takeoverMonitor.timer) clearInterval(takeoverMonitor.timer);
   takeoverMonitor.timer = null;
@@ -1434,6 +1436,17 @@ function setActingMonitor(on) {
     const dx = p.x - prev.x;
     const dy = p.y - prev.y;
     if (dx * dx + dy * dy >= 36) {
+      // 输入来源分类：只有 Physical（真人）才记录为物理移动并触发接管。
+      // ExternalInjected（外部注入）默认不触发接管，除非显式开启 externalInputInterrupted。
+      const src = takeoverMonitor.lastInputSource || 'Physical';
+      if (src === 'ExternalInjected') {
+        if (takeoverMonitor.externalInputInterrupted) {
+          stopTakeoverMonitor();
+          sendSkydiveCommand({ type: 'takeover', source: 'external-injected' });
+        }
+        return;
+      }
+      takeoverMonitor.lastPhysicalMoveAt = Date.now();
       stopTakeoverMonitor();
       sendSkydiveCommand({ type: 'takeover', source: 'cursor' });
     }
@@ -1837,9 +1850,27 @@ function setupSkydiveIpc() {
     const st = allowed.includes(p.state) ? p.state : 'idle';
     setIconState(st, p.detail || '');
   });
-  ipcMain.on('skydive:ai-input', () => {
+  // AI 自己的输入：标记来源并刷新基线（Synthetic 不计为真人接管）。
+  ipcMain.on('skydive:ai-input', (_e, payload) => {
+    const src = (payload && payload.source) || 'Synthetic';
+    takeoverMonitor.lastInputSource = ['Physical', 'Synthetic', 'ExternalInjected'].includes(src) ? src : 'Synthetic';
     takeoverMonitor.lastAiAt = Date.now();
     try { takeoverMonitor.last = screen.getCursorScreenPoint(); } catch (_) {}
+  });
+  // 外部注入输入是否允许打断（默认否，Opt-in）。
+  ipcMain.on('skydive:external-input-policy', (_e, enabled) => {
+    takeoverMonitor.externalInputInterrupted = Boolean(enabled);
+  });
+  // Calm 守卫：点击前查询指针最近是否在 guardMs 内移动过；移动过则返回 shouldCancel=true。
+  ipcMain.handle('skydive:calm-guard', (_e, payload) => {
+    const guardMs = Math.max(50, Math.min(2000, Number(payload && payload.guard_ms) || 300));
+    let p = null;
+    try { p = screen.getCursorScreenPoint(); } catch (_) {}
+    const movedRecently = takeoverMonitor.lastPhysicalMoveAt > 0 && (Date.now() - takeoverMonitor.lastPhysicalMoveAt) < guardMs;
+    const curMoved = Boolean(p && takeoverMonitor.last && (
+      (p.x - takeoverMonitor.last.x) ** 2 + (p.y - takeoverMonitor.last.y) ** 2 >= 36
+    ));
+    return { shouldCancel: movedRecently || curMoved, movedRecently, msSinceMove: takeoverMonitor.lastPhysicalMoveAt ? Date.now() - takeoverMonitor.lastPhysicalMoveAt : null };
   });
 
   // P1：不可逆操作审批弹窗（发送消息、删除、支付、提交等）

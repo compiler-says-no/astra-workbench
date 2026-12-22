@@ -14,6 +14,7 @@ const recordFlow = require('./record-flow');
 const interpretation = require('./interpretation');
 const ctx = require('./agent-context');
 const contract = require('./tool-contract');
+const acp = require('./acp-uplink');
 
 const MAX_OUTPUT = 24000;
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
@@ -472,6 +473,58 @@ const TOOLS = [
         timeout_s: { type: 'integer', description: '可选，最长等待秒数，默认 180，最大 600' },
       },
       required: ['agent', 'task'],
+    },
+  },
+  {
+    name: 'acp_list',
+    description: '探测本机可用的 ACP（Agent Client Protocol）命令行 Agent（codex-acp / claude-agent-acp / qwen / gemini / qodercli），用于会话化委派。',
+    risky: false,
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'acp_start',
+    description: '启动一个 ACP 会话，返回一个 session_id；外部 Agent 的权限请求会回流到本地确认入口，默认不自动批准。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        agent: { type: 'string', description: 'ACP Agent 名称（见 acp_list 结果）' },
+        cwd: { type: 'string', description: '可选，工作目录' },
+      },
+      required: ['agent'],
+    },
+  },
+  {
+    name: 'acp_prompt',
+    description: '向已启动的 ACP 会话发送任务或纠偏指令（steer），等待结果；适合多轮协作。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string' },
+        text: { type: 'string', description: '任务描述或纠偏指令' },
+      },
+      required: ['session_id', 'text'],
+    },
+  },
+  {
+    name: 'acp_progress',
+    description: '读取 ACP 会话的进度事件（since 为上次返回的 next 游标）。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: { session_id: { type: 'string' }, since: { type: 'integer' } },
+      required: ['session_id'],
+    },
+  },
+  {
+    name: 'acp_cancel',
+    description: '取消 ACP 会话当前作业，或停止并清理整个会话。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: { session_id: { type: 'string' }, stop: { type: 'boolean', description: 'true 表示彻底停止会话' } },
+      required: ['session_id'],
     },
   },
   {
@@ -1279,6 +1332,33 @@ async function executeTool(name, args, workspace) {
         if (a.skill) input = { skill: a.skill, params: a.params && typeof a.params === 'object' ? a.params : {} };
         else input = { text: a.text || a.command || '' };
         return skills.toToolResult(await skills.runSkill(input));
+      }
+      case 'acp_list': {
+        const agents = await acp.listAgents();
+        const text = agents.length
+          ? agents.map((x) => `${x.name}: ${x.available ? '可用' : '未安装'} (${x.cmd})`).join('\n')
+          : '未探测到 ACP Agent。可用 ASTRA_ACP_CUSTOM 配置。';
+        return { result: text, agents };
+      }
+      case 'acp_start': {
+        const policy = a.permission_policy === 'allow' ? 'allow' : 'confirm';
+        // 权限回流：外部 Agent 请求批准时，转成主体会话的一次确认（默认不自动批准）。
+        const onPermission = async (params) => {
+          if (typeof a.on_permission === 'function') return Boolean(await a.on_permission(params));
+          if (policy === 'allow') return true;
+          return false;
+        };
+        return await acp.startSession({ agent: a.agent, cwd: workspace, task: a.task, permissionPolicy: policy, onPermission });
+      }
+      case 'acp_prompt': {
+        return await acp.prompt(a.session_id, a.text, { sessionId: a.acp_session_id });
+      }
+      case 'acp_progress': {
+        return acp.progress(a.session_id, a.since);
+      }
+      case 'acp_cancel': {
+        if (a.stop) return acp.stopSession(a.session_id);
+        return acp.cancel(a.session_id);
       }
       case 'delegate_agent': {
         const agent = String(a.agent || '').trim().toLowerCase();
