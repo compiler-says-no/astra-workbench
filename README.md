@@ -296,6 +296,11 @@ astra-workbench/
 
 ## 十二、测试
 
+### v0.18.1：向导授权说明补全 + CI 测试平台守卫
+
+- 首次设置向导权限步补充 macOS「自动化（控制应用 / 浏览器）」授权说明：首次让 Astra 操作其他 App 或浏览器时系统会弹「是否允许控制 …」，点允许即可，并提供直达「隐私与安全性 → 自动化」面板的入口；Windows 分支无需该项授权。
+- 技能注册表与录制闭环的测试断言按平台守卫：桌面专属技能在 Linux CI 跳过命中/回放断言，纯跨平台技能（网页打开/搜索）与工具接入照常验证；修复 Linux 测试作业误失败。
+
 ### v0.18.0：四技能搬迁（录制闭环 · AI 同传 · 操作电脑规范层 · 浏览器读取层）
 
 对照四个参考技能插件落地，分两条通道：本机后端纯函数模块 + 前端面板接线，全部配离线单测。
@@ -553,4 +558,4 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 - 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
 - 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
 
-版本：Astra 工作台 **v0.18.0**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
+版本：Astra 工作台 **v0.18.1**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
