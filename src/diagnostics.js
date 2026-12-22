@@ -22,6 +22,11 @@ function refreshLight() {
 }
 async function deepChecks() {
   const out = { screenSize: null, screenshot: null, pointer: null, accessibility: null, ocr: null, speech: null };
+  if (process.platform !== 'darwin' && process.platform !== 'win32') {
+    for (const key of Object.keys(out)) out[key] = { ok: true, skipped: true, reason: '当前平台无桌面交互能力，跳过真实桌面检查' };
+    out.speech.engine = 'unsupported';
+    return out;
+  }
   try { out.screenSize = { ok: true, value: await screen.screenSize() }; } catch (e) { out.screenSize = { ok: false, error: e.message }; }
   try { out.pointer = { ok: true, value: await screen.mousePosition() }; } catch (e) { out.pointer = { ok: false, error: e.message }; }
   if (process.platform === 'darwin') {

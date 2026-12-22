@@ -52,10 +52,12 @@ if ($alive) {
     $cn = Invoke-Api POST '/api/tool' @{ name = 'run_command'; args = @{ command = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false); Write-Output '中文乱码测试：Astra 工作台'"; timeout = 15 }; workspace = $root }
     $cnText = [string]$cn.result
     Add-Check 'Chinese command output' ($cnText -match '中文乱码测试') $cnText.Substring(0, [Math]::Min(220, $cnText.Length))
-    $pointer = Invoke-Api POST '/api/tool' @{ name = 'mouse_position'; args = @{}; workspace = $root }
-    Add-Check 'Mouse interface' (-not $pointer.error) ([string]$pointer.result)
-    $windows = Invoke-Api POST '/api/tool' @{ name = 'window_list'; args = @{}; workspace = $root }
-    Add-Check 'UIA window enumeration' (-not $windows.error) ([string]$windows.result).Substring(0, [Math]::Min(300, ([string]$windows.result).Length))
+    $pointer = Invoke-Api POST '/api/tool' @{ name = 'window_active'; args = @{}; workspace = $root }
+    $pointerText = [string]$pointer.result
+    Add-Check 'Mouse interface' (-not $pointer.error -and $pointerText -match '鼠标位置') $pointerText
+    $windows = Invoke-Api POST '/api/tool' @{ name = 'run_command'; args = @{ command = 'node src/uia-win.js --list-apps'; timeout = 30 }; workspace = $root }
+    $windowsText = [string]$windows.result
+    Add-Check 'UIA window enumeration' (-not $windows.error -and $windowsText -match 'exit_code: 0' -and $windowsText -match '"ok"\s*:\s*true' -and $windowsText -match '"apps"') $windowsText.Substring(0, [Math]::Min(300, $windowsText.Length))
     $diag = Invoke-Api GET '/api/diagnostics?deep=1' $null
     Add-Check 'Real screenshot' ($diag.checks.screenshot.ok -eq $true -and $diag.checks.screenshot.bytes -gt 1000) "bytes=$($diag.checks.screenshot.bytes); error=$($diag.checks.screenshot.error)"
     Add-Check 'Screen/multi-display metrics' ($diag.checks.screenSize.ok -eq $true) ($diag.checks.screenSize.value | ConvertTo-Json -Compress)

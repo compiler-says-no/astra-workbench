@@ -66,7 +66,8 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   ok(contract.normalizeToolName('analyze_project') === 'project_analyze' && contract.normalizeToolName('shell') === 'run_command' && contract.fail('X', 'bad').code === 'X', 'P2-⑪ 统一名称、别名、结果与错误码');
   ok(bridgeProtocol.TOOLS.every((t) => t.schemaVersion === 1 && t.resultContract) && bridgeProtocol.normalizeResult({ error: 'x' })._meta.code, 'P2-⑪ Bridge MCP 使用同一契约版本与错误元数据');
   const diag = await diagnostics.diagnostics(true);
-  ok(diag.ok && diag.resources.rssMb > 0 && diag.checks && diag.checks.screenshot && diag.checks.screenshot.ok && diag.checks.screenshot.bytes > 0 && diag.checks.screenSize, 'P2-⑫ 统一诊断确认真实截图返回非空图像字节');
+  const needsRealScreenshot = process.platform === 'darwin' || process.platform === 'win32';
+  ok(diag.ok && diag.resources.rssMb > 0 && diag.checks && diag.checks.screenshot && (!needsRealScreenshot || (diag.checks.screenshot.ok && diag.checks.screenshot.bytes > 0)) && (needsRealScreenshot || diag.checks.screenshot.skipped === true) && diag.checks.screenSize, 'P2-⑫ 桌面诊断确认真实截图非空，Linux CI 明确跳过桌面截图');
   const perf = read('public/perf-metrics.js');
   const monitor = read('public/runtime-monitor.js');
   ok(/modeltimeout/.test(perf) && /queue/.test(perf) && /cpu/.test(monitor) && /HIGH_MEMORY/.test(monitor), 'P2-⑬ 内存/CPU/队列/模型超时/本地服务持续采样告警');
