@@ -110,6 +110,34 @@ let PROJECT_MEMORY = '';
 let CONV_FILTER = '';
 
 const $ = (id) => document.getElementById(id);
+
+/* 平台判断：界面文案和快捷键提示统一按 macOS / Windows 动态展示 */
+function platformKind() {
+  if (window.astraDesktop && window.astraDesktop.platform) return window.astraDesktop.platform;
+  if (typeof INFO !== 'undefined' && INFO && INFO.platform && INFO.platform !== 'unknown') return INFO.platform;
+  const probe = String((navigator.platform || '') + ' ' + (navigator.userAgent || ''));
+  if (/Win/i.test(probe)) return 'win32';
+  if (/Mac/i.test(probe)) return 'darwin';
+  if (/Linux/i.test(probe)) return 'linux';
+  return 'unknown';
+}
+function isMacOS() {
+  return platformKind() === 'darwin';
+}
+function isWindowsOS() {
+  return platformKind() === 'win32';
+}
+function osDisplayName() {
+  const p = platformKind();
+  return p === 'darwin' ? 'macOS' : p === 'win32' ? 'Windows' : p === 'linux' ? 'Linux' : '当前系统';
+}
+function sendKeyLabel() {
+  return isMacOS() ? '⌘+Enter' : 'Ctrl+Enter';
+}
+function globalShortcutLabel(key) {
+  return (isMacOS() ? '⌘' : 'Ctrl') + ' + Shift + ' + key;
+}
+
 const el = {
   convList: $('convList'),
   convTitle: $('convTitle'),
@@ -2581,6 +2609,15 @@ function bindEvents() {
 
 /* ------------------------------ 初始化 ------------------------------ */
 
+function applyPlatformTexts() {
+  if (el.input) {
+    el.input.placeholder =
+      '描述你的任务，例如：帮我看一下当前目录的项目结构，并写一个 README…（Enter 换行，' +
+      sendKeyLabel() +
+      ' 发送，Esc 紧急停止）';
+  }
+}
+
 async function init() {
   loadState();
   try {
@@ -2605,6 +2642,7 @@ async function init() {
   }
   bindEvents();
   save();
+  applyPlatformTexts();
   renderAll();
   el.input.focus();
   if ('serviceWorker' in navigator) {

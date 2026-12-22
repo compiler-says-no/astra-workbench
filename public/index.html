@@ -345,12 +345,12 @@
       <div class="sd-hint">
         <ul>
           <li>AI 会直接模拟鼠标键盘执行任务，主窗口自动最小化。</li>
-          <li><b>急停：Ctrl/⌘ + Shift + Space</b> · <b>暂停/继续：Ctrl/⌘ + Shift + P</b></li>
-          <li>请选择支持图片输入的视觉模型；语音输入首次使用会请求麦克风与语音识别权限。</li>
+          <li id="sdShortcutHint"><b>急停：Ctrl + Shift + Space</b> · <b>暂停/继续：Ctrl + Shift + P</b></li>
+          <li>请选择支持图片输入的视觉模型；首次使用语音输入时，系统可能会请求麦克风或语音识别权限。</li>
         </ul>
       </div>
       <div id="sdPerm" class="sd-perm hidden">
-        <div class="sd-perm-title">macOS 需要以下系统权限才能运行 Skydive</div>
+        <div id="sdPermTitle" class="sd-perm-title">当前系统权限提示</div>
         <div id="sdPermText" class="sd-perm-text"></div>
         <div class="sd-perm-actions">
           <button id="sdPermScreen" class="btn">打开「屏幕录制」设置</button>
@@ -359,7 +359,7 @@
           <button id="sdPermRelaunch" class="btn">重启应用</button>
           <button id="sdPermRecheck" class="btn">重新检测</button>
         </div>
-        <div class="sd-perm-tip">在「系统设置 → 隐私与安全性」里勾选「Astra 工作台」后，必须<b>完全退出并重新打开应用</b>权限才会生效（macOS 系统限制）。若你是从终端用 <code>npx electron .</code> 运行的，请改为给「Electron」或「终端」授权。</div>
+        <div id="sdPermTip" class="sd-perm-tip">请在「系统设置 → 隐私与安全性」里完成授权后，<b>完全退出并重新打开应用</b>使权限生效。</div>
       </div>
       <div class="sd-opts">
         <label class="sd-chk" title="把屏幕上的文字及坐标喂给模型，并支持按文字点击（需要截图；文本感知模式下自动跳过）"><input type="checkbox" id="sdOcrChk" checked /> OCR 文字定位</label>
@@ -383,15 +383,15 @@
           <summary>高级选项（控件树、语音引擎、动作标记、逐行执行、复核模型等）</summary>
           <div class="sd-adv-grid">
             <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
-            <label class="sd-chk sd-voice-row" title="语音识别引擎：Apple 本机识别（系统自带、零下载、中文）或 Whisper（whisper-cli + 本地模型，更准；仅 macOS）">语音引擎
+            <label class="sd-chk sd-voice-row" id="sdVoiceEngineLabel" title="语音识别引擎：使用系统自带识别"><span id="sdVoiceEngineText">语音引擎</span>
               <select id="sdVoiceEngine" class="sd-mode-select">
-                <option value="apple">系统本机识别（Apple / Windows）</option>
+                <option value="apple">系统本机识别</option>
               </select>
               <span id="sdVoiceStatus" class="sd-voice-status"></span>
             </label>
             <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
             <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
-            <label class="sd-chk" title="默认不显示底部「正在执行 · 第几步」控制条，执行时更干净；急停用 Ctrl/⌘+Shift+Space 或连按两次 Esc，暂停用 Ctrl/⌘+Shift+P"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
+            <label class="sd-chk" id="sdBarChkLabel" title="默认不显示底部控制条，执行时更干净；急停用全局快捷键或连按两次 Esc，暂停用全局暂停快捷键"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
             <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
             <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
             <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>

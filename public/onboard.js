@@ -137,15 +137,24 @@
 
   /* ------------------------------ 第 0 步：欢迎 ------------------------------ */
   function renderWelcome() {
+    const mac = isMacOS();
+    const win = isWindowsOS();
+    const machine = mac ? '这台 Mac' : win ? '这台 Windows 电脑' : '这台电脑';
+    const intro = mac
+      ? '一个运行在你 Mac 上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。'
+      : '一个运行在' + machine + '上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。';
+    const permDesc = mac
+      ? '需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。'
+      : 'Windows 下可直接使用，首次语音时会请求麦克风权限。';
     el.body.innerHTML =
       '<h1 class="ob-title">欢迎使用 Astra 工作台</h1>' +
-      '<p class="ob-sub">一个运行在你 Mac 上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。</p>' +
+      '<p class="ob-sub">' + intro + '</p>' +
       '<div class="ob-cards">' +
       '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('spark') : '') + '</div><div class="ob-card-t">选一个模型</div><div class="ob-card-d">DeepSeek、通义千问、Kimi、Claude，或本机 Ollama，都行。</div></div>' +
-      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">' + permDesc + '</div></div>' +
       '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('mic') : '') + '</div><div class="ob-card-t">开语音待命</div><div class="ob-card-d">完成后收进顶部小图标，随时用语音唤起，也可以随时打开完整面板。</div></div>' +
       '</div>' +
-      '<div class="ob-note">Astra 完全在本机运行。只有当你让它执行任务时，屏幕截图才会发送给<b>你自己选择的模型</b>；API Key 和对话记录都只保存在这台 Mac 上。</div>';
+      '<div class="ob-note">Astra 完全在本机运行。只有当你让它执行任务时，屏幕截图才会发送给<b>你自己选择的模型</b>；API Key 和对话记录都只保存在' + machine + '上。</div>';
   }
 
   /* ------------------------------ 第 1 步：模型 ------------------------------ */
@@ -425,6 +434,19 @@
   }
 
   function renderPerms() {
+    if (isWindowsOS()) {
+      el.body.innerHTML =
+        '<h1 class="ob-title">系统权限</h1>' +
+        '<p class="ob-sub">Windows 下无需手动授予辅助功能或屏幕录制权限；首次使用麦克风时 Windows 会弹出隐私权限提示。</p>' +
+        '<div class="ob-rows">' +
+        rowHtml('ax', '键鼠控制', 'Astra 可直接模拟点击、输入和滚动，无需额外授权') +
+        rowHtml('screen', '屏幕捕获', 'Astra 可直接查看屏幕，无需额外授权') +
+        rowHtml('mic', '麦克风', '首次使用语音时 Windows 会请求麦克风权限') +
+        '</div>' +
+        '<div class="ob-note">如果语音无法识别，请到 Windows「设置 → 隐私和安全性 → 麦克风」确认已允许桌面应用访问麦克风。</div>';
+      refreshPerms();
+      return;
+    }
     el.body.innerHTML =
       '<h1 class="ob-title">授予权限</h1>' +
       '<p class="ob-sub">macOS 需要你手动允许这三项。授权后通常要<b>重启一次 Astra</b> 才会生效。</p>' +
@@ -523,9 +545,13 @@
   }
 
   function renderVoice() {
+    const mac = isMacOS();
+    const voiceIntro = mac
+      ? '选一个语音识别引擎。两个都在本机运行、录音不离开这台 Mac：Apple 本机识别不用下载；Whisper 对中文和噪音环境更准一些。'
+      : '使用 ' + osDisplayName() + ' 系统语音识别（中文 zh-CN）。录音只在本机处理、不离开这台电脑，无需下载额外模型。';
     el.body.innerHTML =
       '<h1 class="ob-title">语音</h1>' +
-      '<p class="ob-sub">选一个语音识别引擎。两个都在本机运行、录音不离开这台 Mac：Apple 本机识别不用下载；Whisper 对中文和噪音环境更准一些。</p>' +
+      '<p class="ob-sub">' + voiceIntro + '</p>' +
       '<div id="obEngineWarn"></div>' +
       '<div id="obVoiceList" class="ob-rows"><div class="ob-muted">正在检测语音引擎…</div></div>' +
       '<div class="ob-row ob-vtest">' +
@@ -593,8 +619,9 @@
     if (!box || !vsState) return;
     const st = vsState;
     const binOk = Boolean(st.bin && st.bin.ok);
+    const isMac = st.platform === 'darwin';
     if (warnBox) {
-      if (!binOk && st.platform === 'darwin') {
+      if (isMac && !binOk) {
         const installing = vsProgress && vsProgress.phase === 'engine';
         warnBox.innerHTML =
           '<div class="ob-note ob-warn"><b>Whisper 引擎还没安装</b>（需要 whisper.cpp 的命令行工具 whisper-cli）。' +
@@ -604,48 +631,48 @@
           '</div>';
         const ib = $('obInstallWhisper');
         if (ib) ib.addEventListener('click', installWhisperEngine);
-      } else if (!binOk && st.platform !== 'darwin') {
-        warnBox.innerHTML = '<div class="ob-note ob-warn">Whisper 引擎目前只支持 macOS；Windows 请使用「Windows 系统语音识别」（系统自带语音识别）。</div>';
       } else {
         warnBox.innerHTML = '';
       }
     }
 
-    const isMac = st.platform === 'darwin';
-    const localEngineName = isMac ? 'Apple 本机识别' : 'Windows 系统语音识别';
-    const appleActive = isMac && st.engine !== 'whisper';
+    const localEngineName = isMac ? 'Apple 本机识别' : st.platform === 'win32' ? 'Windows 系统语音识别' : '系统语音识别';
+    const localEngineDesc = isMac ? 'macOS 语音框架' : st.platform === 'win32' ? 'Windows 语音识别' : '系统语音识别框架';
+    const appleActive = !isMac || st.engine !== 'whisper';
     let html = '';
     // 系统本机识别
     html +=
       '<div class="ob-row ob-vrow" data-id="apple">' +
-      '  <div class="ob-row-main"><div class="ob-row-t">' + localEngineName + ' <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">' + (isMac ? 'macOS 语音框架' : 'Windows 语音识别') + ' · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
+      '  <div class="ob-row-main"><div class="ob-row-t">' + localEngineName + ' <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">' + localEngineDesc + ' · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
       '  <div class="ob-row-status">' + (appleActive ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已就绪</span>') + '</div>' +
       '  <div class="ob-row-btns">' + (appleActive ? '' : '<button class="btn ob-sm" data-use="apple">使用</button>') + '</div>' +
       '</div>';
-    // Whisper 模型
-    for (const m of st.models || []) {
-      const active = st.engine === 'whisper' && st.whisperModel === m.id;
-      const dl = vsProgress && vsProgress.phase === 'downloading' && vsProgress.model === m.id ? vsProgress : null;
-      const downloadingAny = vsProgress && vsProgress.phase === 'downloading';
-      let status = '';
-      let btns = '';
-      if (dl) {
-        status = '<span class="ob-muted">' + (dl.percent || 0) + '%</span>';
-        btns = '<div class="ob-progress"><div class="ob-progress-bar" style="width:' + Math.max(2, dl.percent || 0) + '%"></div></div>';
-      } else if (m.installed) {
-        status = active ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已下载</span>';
-        btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">使用</button>';
-      } else {
-        status = '<span class="ob-badge no">未下载</span>';
-        const dis = !isMac || !binOk || downloadingAny || vsBusy ? ' disabled' : '';
-        btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>下载 ' + esc(m.sizeLabel) + '</button>';
+    // Whisper 模型（仅 macOS 展示）
+    if (isMac) {
+      for (const m of st.models || []) {
+        const active = st.engine === 'whisper' && st.whisperModel === m.id;
+        const dl = vsProgress && vsProgress.phase === 'downloading' && vsProgress.model === m.id ? vsProgress : null;
+        const downloadingAny = vsProgress && vsProgress.phase === 'downloading';
+        let status = '';
+        let btns = '';
+        if (dl) {
+          status = '<span class="ob-muted">' + (dl.percent || 0) + '%</span>';
+          btns = '<div class="ob-progress"><div class="ob-progress-bar" style="width:' + Math.max(2, dl.percent || 0) + '%"></div></div>';
+        } else if (m.installed) {
+          status = active ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已下载</span>';
+          btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">使用</button>';
+        } else {
+          status = '<span class="ob-badge no">未下载</span>';
+          const dis = !binOk || downloadingAny || vsBusy ? ' disabled' : '';
+          btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>下载 ' + esc(m.sizeLabel) + '</button>';
+        }
+        html +=
+          '<div class="ob-row ob-vrow' + (active ? ' on' : '') + '" data-id="' + m.id + '">' +
+          '  <div class="ob-row-main"><div class="ob-row-t">' + esc(m.name) + ' <span class="ob-vtag">whisper.cpp</span></div><div class="ob-row-d">' + esc(m.desc) + ' · ' + esc(m.sizeLabel) + '</div></div>' +
+          '  <div class="ob-row-status">' + status + '</div>' +
+          '  <div class="ob-row-btns">' + btns + '</div>' +
+          '</div>';
       }
-      html +=
-        '<div class="ob-row ob-vrow' + (active ? ' on' : '') + '" data-id="' + m.id + '">' +
-        '  <div class="ob-row-main"><div class="ob-row-t">' + esc(m.name) + ' <span class="ob-vtag">whisper.cpp</span></div><div class="ob-row-d">' + esc(m.desc) + ' · ' + esc(m.sizeLabel) + ' · 仅 macOS</div></div>' +
-        '  <div class="ob-row-status">' + status + '</div>' +
-        '  <div class="ob-row-btns">' + btns + '</div>' +
-        '</div>';
     }
     box.innerHTML = html;
     box.querySelectorAll('[data-use]').forEach((b) =>
@@ -785,7 +812,7 @@
     clearDemo();
     el.body.innerHTML =
       '<h1 class="ob-title">安全地试一试</h1>' +
-      '<p class="ob-sub">可选。先在下面的练习窗口里跑一遍，不会碰你的 Mac；也可以在自己的屏幕上试一次。</p>' +
+      '<p class="ob-sub">可选。先在下面的练习窗口里跑一遍，不会碰你的电脑；也可以在自己的屏幕上试一次。</p>' +
       '<div class="ob-practice">' +
       '  <div id="obPracWin" class="ob-practice-win">' +
       '    <div class="ob-practice-bar"><span class="ob-dot r"></span><span class="ob-dot y"></span><span class="ob-dot g"></span><b>练习：通讯录</b></div>' +
@@ -800,7 +827,11 @@
       '  <button class="ob-mode' + (prefs.preview ? '' : ' on') + '" data-m="0">后台：直接替你操作</button>' +
       '  <button class="ob-mode' + (prefs.preview ? ' on' : '') + '" data-m="1">先预览再执行</button></div>' +
       '<div class="ob-try-row"><button id="obTryOwn" class="btn">在自己的屏幕上试一次</button><label class="ob-switch"><input id="obLogin" type="checkbox" /><span class="ob-sw"></span>登录时自动打开 Astra</label></div>' +
-      '<div class="ob-safe-row"><kbd>esc</kbd> 运行中随时按 Esc 中断；<kbd>⌃</kbd><kbd>⇧</kbd><kbd>空格</kbd> 全局急停。<span class="ob-hand">✋</span> 删除、发送、购买、输入密码等操作会先征求你确认。</div>';
+      '<div class="ob-safe-row"><kbd>esc</kbd> 运行中随时按 Esc 中断；' +
+      (isMacOS()
+        ? '<kbd>⌃</kbd><kbd>⇧</kbd><kbd>空格</kbd>'
+        : '<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>空格</kbd>') +
+      ' 全局急停。<span class="ob-hand">✋</span> 删除、发送、购买、输入密码等操作会先征求你确认。</div>';
     el.body.querySelectorAll('.ob-mode').forEach((b) =>
       b.addEventListener('click', () => {
         prefs.preview = b.dataset.m === '1';

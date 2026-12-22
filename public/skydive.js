@@ -135,6 +135,55 @@ function setBtnIco(btn, name, label) {
     return window.astraDesktop && window.astraDesktop.isDesktop ? window.astraDesktop : null;
   }
 
+  function clientIsMac() {
+    if (typeof isMacOS === 'function') return isMacOS();
+    return /Mac/i.test((typeof navigator !== 'undefined' && navigator.platform) || '');
+  }
+
+  // 按当前操作系统刷新 Skydive 面板里的快捷键、权限与语音引擎文案
+  function applyPlatformCopy() {
+    const mac = clientIsMac();
+    const stop = typeof globalShortcutLabel === 'function' ? globalShortcutLabel('Space') : mac ? '⌘ + Shift + Space' : 'Ctrl + Shift + Space';
+    const pause = typeof globalShortcutLabel === 'function' ? globalShortcutLabel('P') : mac ? '⌘ + Shift + P' : 'Ctrl + Shift + P';
+    const hint = $('sdShortcutHint');
+    if (hint) hint.innerHTML = '<b>急停：' + stop + '</b> · <b>暂停/继续：' + pause + '</b>';
+    const permTitle = $('sdPermTitle');
+    const permTip = $('sdPermTip');
+    if (mac) {
+      if (permTitle) permTitle.textContent = 'macOS 需要以下系统权限才能运行 Skydive';
+      if (permTip) {
+        permTip.innerHTML =
+          '在「系统设置 → 隐私与安全性」里勾选「Astra 工作台」后，必须<b>完全退出并重新打开应用</b>权限才会生效（macOS 系统限制）。若你是从终端用 <code>npx electron .</code> 运行的，请改为给「Electron」或「终端」授权。';
+      }
+    } else {
+      if (permTitle) permTitle.textContent = 'Windows 权限提示';
+      if (permTip) {
+        permTip.textContent =
+          'Windows 下无需手动授予屏幕录制或辅助功能权限；如果无法操作以管理员身份运行的窗口，请以管理员身份启动本应用。';
+      }
+    }
+    const voiceLabel = $('sdVoiceEngineLabel');
+    if (voiceLabel) {
+      voiceLabel.title = mac
+        ? '语音识别引擎：Apple 本机识别（系统自带、零下载、中文）或 Whisper（whisper-cli + 本地模型，更准；仅 macOS）'
+        : '语音识别引擎：Windows 系统语音识别（本机处理，支持中文 zh-CN，无需下载模型）';
+    }
+    const barLabel = $('sdBarChkLabel');
+    if (barLabel) {
+      barLabel.title =
+        '默认不显示底部「正在执行 · 第几步」控制条，执行时更干净；急停用 ' +
+        stop +
+        ' 或连按两次 Esc，暂停用 ' +
+        pause;
+    }
+  }
+
+  function screenshotErrorHint() {
+    return clientIsMac()
+      ? ' —— 请检查 macOS「屏幕录制」权限：点上方「重新检测」或授权后重启应用。'
+      : ' —— 请检查屏幕捕获是否被安全软件或管理员权限窗口拦截。';
+  }
+
   function els() {
     return {
       modal: $('skydiveModal'),
@@ -281,9 +330,11 @@ function setBtnIco(btn, name, label) {
     if (!sel || !st) return;
     const models = Array.isArray(st.models) ? st.models : [];
     const isMac = st.platform === 'darwin';
+    const isWin = st.platform === 'win32';
+    const localLabel = isMac ? 'Apple 本机识别' : isWin ? 'Windows 系统语音识别' : '系统本机识别';
     const curVal = st.engine === 'whisper' ? 'whisper:' + st.whisperModel : 'apple';
     sel.innerHTML =
-      '<option value="apple">' + (isMac ? 'Apple 本机识别' : 'Windows 系统语音识别') + '</option>' +
+      '<option value="apple">' + localLabel + '</option>' +
       (isMac
         ? models
             .map((m) => '<option value="whisper:' + m.id + '">' + esc(m.name) + (m.installed ? '（已下载）' : '（需下载 ' + esc(m.sizeLabel) + '）') + '</option>')
@@ -294,7 +345,7 @@ function setBtnIco(btn, name, label) {
       const m = models.find((x) => x.id === st.whisperModel);
       if (st.engine === 'whisper' && isMac) tip.textContent = 'Whisper · ' + (m ? m.name.replace('Whisper ', '') : st.whisperModel);
       else if (!st.bin.ok && isMac) tip.textContent = '可选 Whisper：需先装 whisper-cli';
-      else if (!isMac) tip.textContent = '使用 Windows 系统语音识别（zh-CN）';
+      else if (!isMac) tip.textContent = '使用 ' + localLabel + '（zh-CN）';
       else tip.textContent = '';
     }
   }
@@ -545,7 +596,13 @@ function setBtnIco(btn, name, label) {
         log('语音', msg, 'warn');
         toast('语音识别失败');
         if (/NO_SPEECH_PERM|NO_MIC_PERM|权限/.test(msg)) {
-          log('语音', '首次使用语音需要在「系统设置 → 隐私与安全性 → 麦克风 / 语音识别」里允许 Astra 工作台，然后重启应用', 'warn');
+          log(
+            '语音',
+            clientIsMac()
+              ? '首次使用语音需要在「系统设置 → 隐私与安全性 → 麦克风 / 语音识别」里允许 Astra 工作台，然后重启应用'
+              : '首次使用语音需要在 Windows「设置 → 隐私和安全性 → 麦克风」里允许桌面应用访问麦克风，然后重试',
+            'warn'
+          );
         }
         return;
       }
@@ -1252,7 +1309,7 @@ function setBtnIco(btn, name, label) {
     parts.push(`当前本机时间：${nowText}（用户问时间、日期、星期时直接以此为准，不要点击电脑）。`);
     let isMac = false;
     try {
-      isMac = /Mac|iPhone|iPad/i.test(navigator.platform || '') || /Macintosh/i.test(navigator.userAgent || '');
+      isMac = clientIsMac();
     } catch (_) {
       isMac = false;
     }
@@ -1734,7 +1791,7 @@ function setBtnIco(btn, name, label) {
     }
 
     // 1.5) 系统级即时命令：固定键位，不截图、不调模型（对齐 Freefall 的 instant commands）
-    const isMac = /Mac/i.test((typeof navigator !== 'undefined' && navigator.platform) || '');
+    const isMac = clientIsMac();
     const mod = isMac ? 'cmd' : 'ctrl';
     const quickCmds = [
       [/^(?:请|帮我|帮忙|麻烦)?\s*(?:复制|拷贝)(?:一下)?[。！]?$/, mod + '+c', '已复制'],
@@ -3531,7 +3588,7 @@ function setBtnIco(btn, name, label) {
       let msg = err && err.message ? err.message : String(err);
       if (/截图失败|could not create image|screencapture/i.test(msg)) {
         refreshPermissions();
-        msg += ' —— 请检查 macOS「屏幕录制」权限：点上方「重新检测」或授权后重启应用。';
+        msg += screenshotErrorHint();
       } else if (!/纯文本模式|视觉模型/.test(msg) && (isImageUnsupportedError(msg) || /support.*image|image.*support|not.*vision|invalid image|multimodal|does not support images/i.test(msg))) {
         msg = `当前模型「${profile.model || profile.name}」不支持图片输入：Skydive 需要能看屏幕的视觉模型（如智谱 glm-4v-flash / glm-4.5v、本地 qwen3-vl:8b），或在面板开启「OCR 文字定位」/「控件树」自动改用纯文本模式。原始错误：${msg}`;
       }
@@ -4142,7 +4199,7 @@ function setBtnIco(btn, name, label) {
       let msg = err && err.name === 'AbortError' ? '已中止' : err && err.message ? err.message : String(err);
       if (/截图失败|could not create image|screencapture/i.test(msg)) {
         refreshPermissions();
-        msg += ' —— 请检查 macOS「屏幕录制」权限：点上方「重新检测」或授权后重启应用。';
+        msg += screenshotErrorHint();
       } else if (!/纯文本模式|视觉模型/.test(msg) && (isImageUnsupportedError(msg) || /support.*image|image.*support|not.*vision|invalid image|multimodal|does not support images/i.test(msg))) {
         msg = `当前模型「${profile.model || profile.name}」不支持图片输入：Skydive 需要能看屏幕的视觉模型（如智谱 glm-4v-flash / glm-4.5v、本地 qwen3-vl:8b），或在面板开启「OCR 文字定位」/「控件树」自动改用纯文本模式。原始错误：${msg}`;
       }
@@ -4601,6 +4658,7 @@ function setBtnIco(btn, name, label) {
   }
 
   function bind() {
+    applyPlatformCopy();
     const btn = $('skydiveBtn');
     if (!btn) return;
     btn.addEventListener('click', () => openModal());

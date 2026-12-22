@@ -139,9 +139,9 @@ GitHub Copilot 属于需要账号授权的云端服务（不是本地模型）�
 
 | 安装包 | 适用系统 | 用法 |
 | --- | --- | --- |
-| `dist/Astra-Workbench-0.11.0-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
-| `dist/Astra-Workbench-0.11.0-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
-| `dist/Astra-Workbench-0.11.0-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+| `dist/Astra-Workbench-0.11.1-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
+| `dist/Astra-Workbench-0.11.1-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `dist/Astra-Workbench-0.11.1-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
 
 使用说明：
 
@@ -367,6 +367,11 @@ npm test
 补充更新（v0.7.0）：新增首次启动设置向导（参照 Freefall 的首启引导）。第一次打开应用时不再直接进入待命模式，而是显示主窗口走一遍向导：① 欢迎 → ② 选择模型（内置各模型档案，可在线填 Key 并「测试连接」；自动检测本机 Ollama 已拉取的模型，一键启用「Ollama 本机」离线档案）→ ③ 权限（辅助功能 / 屏幕录制 / 麦克风实时状态，可直接请求权限、打开设置、重启应用）→ ④ 语音（本机 Apple 识别、可现场试录；开关「启动后语音待命」「语音播报结果」）→ ⑤ 屏幕范围（整个屏幕 / 仅当前窗口私有模式，并说明截图发给哪个模型）→ ⑥ 安全地试一试（内置练习窗口演示点击流程，不碰真实屏幕；也可在自己的屏幕上发起一次「只观察」任务；可选「先预览再执行」「登录时自动打开」）→ 完成。向导完成后才进入「顶部小图标 + 语音聆听」待命模式；之后可在「模型与设置 → 首次设置向导」里重新运行。
 
 补充更新（v0.10.0 · 同一连接多模型切换）：模型配置里新增「拉取模型列表」按钮，会按当前 Base URL / API Key / 接口类型请求 `/models`（兼容 OpenAI 兼容接口、Anthropic、Gemini，以及 GitHub Copilot 官方接口），拉取同一连接下所有可用模型并显示在下拉框中，可直接选择或继续手动填写模型名称；保存后会把模型列表缓存在该配置下，顶部模型下拉菜单按连接分组展示这些模型，点击即可在同一连接的不同模型之间切换。新增后端接口 `POST /api/provider/models`，`/api/info` 增加 `provider-model-list` 特性标记。
+
+补充更新（v0.11.1 · 界面文案按系统动态切换）：
+- 界面信息统一按当前操作系统（macOS / Windows）动态生成：首次设置向导的欢迎语、权限说明、语音引擎列表、练习页快捷键，主输入框发送提示，以及 Skydive 面板的全局快捷键、权限提示、语音引擎选项和截图/语音报错都会按系统切换。
+- Windows 不再显示 Mac、macOS、Apple、Whisper 或 macOS 专属权限指引；Windows 权限页改为系统权限说明与麦克风隐私设置路径。
+- Service Worker 缓存版本递增到 `astra-shell-v28`。
 
 补充更新（v0.11.0 · Windows 实测修复 + Copilot 官方授权）：
 - **修复 Windows 中文乱码**：所有 Windows PowerShell 调用（终端命令、截图/鼠标键盘/OCR、语音识别、剪贴板）统一设置 UTF-8 输出编码；终端命令同时设置 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`，并对仍按 GBK 输出的旧工具增加自动解码兜底；语音识别脚本改用 `-EncodedCommand`（UTF-16LE）传参，避免中文脚本和中文错误提示乱码。
