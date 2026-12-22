@@ -1328,13 +1328,71 @@ function resolveOpenSiteUrl(text) {
   return { target, url };
 }
 
+function extractLocalPath(text) {
+  const s = String(text || '');
+  const m = s.match(/(?:^|[\s：:'"“”「])((?:\/|~\/)[^\s，,。！？'"“”「」]+|[A-Za-z]:\\[^\s，,。！？'"“”「」]+)/);
+  return m ? m[1].replace(/[。.,，；;]+$/, '') : '';
+}
+
+async function buildLocalProjectOverview(targetPath, ws) {
+  const call = async (name, args) => {
+    try { return await postJson('/api/tool', { name, args, workspace: ws }); } catch (err) { return { error: err.message }; }
+  };
+  const root = targetPath || '.';
+  const top = await call('list_dir', { path: root });
+  if (!top || top.error) return null;
+  const lines = [];
+  let pkg = null;
+  const pkgR = await call('read_file', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + 'package.json' });
+  if (pkgR && !pkgR.error && pkgR.result) {
+    try {
+      const txt = String(pkgR.result);
+      const brace = txt.indexOf('{');
+      const end = txt.lastIndexOf('}');
+      if (brace >= 0 && end > brace) pkg = JSON.parse(txt.slice(brace, end + 1));
+    } catch (_) {}
+  }
+  if (pkg) {
+    lines.push(`**项目名称**：${pkg.name || '未命名'}　**版本**：${pkg.version || '未知'}`);
+    if (pkg.description) lines.push(`**定位**：${pkg.description}`);
+    if (pkg.scripts && Object.keys(pkg.scripts).length) lines.push(`**常用脚本**：${Object.keys(pkg.scripts).slice(0, 10).map((k) => '`' + k + '`').join('、')}`);
+  }
+  const dirs = String(top.result || '').split('\n').slice(1).map((x) => x.trim()).filter(Boolean);
+  if (dirs.length) lines.push(`**顶层内容（${dirs.length} 项）**：\n${dirs.slice(0, 30).map((d) => '- ' + d).join('\n')}`);
+  for (const sub of ['electron', 'src', 'public', 'bridge', 'scripts', 'test']) {
+    const r = await call('list_dir', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + sub });
+    if (r && !r.error) {
+      const items = String(r.result || '').split('\n').slice(1).map((x) => x.trim()).filter(Boolean);
+      if (items.length) lines.push(`**${sub}/（${items.length} 项）**：${items.slice(0, 14).join('、')}${items.length > 14 ? ' …' : ''}`);
+    }
+  }
+  for (const rf of ['README.md', 'bridge/README.md']) {
+    const r = await call('read_file', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + rf, limit: 60 });
+    if (r && !r.error && r.result) {
+      const excerpt = String(r.result).split('\n').slice(0, 35).join('\n').trim().slice(0, 1400);
+      if (excerpt) { lines.push(`**${rf} 摘要**：\n${excerpt}`); break; }
+    }
+  }
+  if (!lines.length) return null;
+  return `我本地读取了这个目录，整理如下：\n\n${lines.join('\n\n')}`;
+}
+
 async function tryLocalDirect(conv, ws) {
   const messages = conv.messages || [];
   const last = messages[messages.length - 1];
   if (!last || last.role !== 'user') return false;
   if (Array.isArray(last.images) && last.images.length) return false;
-  const text = String(last.content || '').trim().replace(/^[，。！？\s]+|[。！？\s]+$/g, '');
-  if (!text || text.length > 80) return false;
+  const rawText = String(last.content || '').trim();
+  const text = rawText.replace(/^[，。！？\s]+|[。！？\s]+$/g, '');
+  if (!text || text.length > 400) return false;
+  if (/(?:分析|总结|概括|介绍|看看|讲讲|说说).{0,14}(?:项目|目录|仓库|代码库)|(?:这个|该)?(?:项目|目录|仓库).{0,12}(?:都)?(?:做|干)了?(?:什么|啥)/.test(text)) {
+    const p = extractLocalPath(rawText);
+    const overview = await buildLocalProjectOverview(p, ws);
+    if (overview) {
+      conv.messages.push({ id: uid('m'), role: 'assistant', content: overview });
+      return true;
+    }
+  }
   const isCapability = /^(?:你|astra|工作台)?\s*(?:到底|都|还|现在)?\s*(?:能|会|可以)\s*(?:干|做)\s*(?:什么|啥|哪些|点什么)|^(?:你|astra|工作台)\s*(?:有|支持)?\s*(?:哪些|什么|啥)\s*功能|^(?:介绍|说说|讲讲)(?:一下)?(?:你自己|你的功能|你的能力)|^(?:你|astra)\s*是谁|^what\s+can\s+you\s+do/i.test(text);
   if (isCapability) {
     conv.messages.push({ id: uid('m'), role: 'assistant', content: ASTRA_CAPABILITY_REPLY });
@@ -1360,6 +1418,10 @@ async function tryLocalDirect(conv, ws) {
 async function runAgent(conv) {
   const profile = pickTurnProfile(conv);
   const maxRounds = Math.max(1, Number(state.settings.maxRounds) || 25);
+  const toolSigCounts = new Map();
+  let lastToolSig = '';
+  let sameToolStreak = 0;
+  let loopStopped = false;
   const ws = workspace();
   await loadMemory();
   try {
@@ -1482,6 +1544,26 @@ async function runAgent(conv) {
       for (const tc of toolCalls) {
         if (conv.aborted) break;
         const args = tc.arguments || {};
+        // 防死循环：同一工具 + 完全相同的参数连续重复时，第 2 次追加警告，第 3 次直接停止，避免空转到轮数上限
+        let sig = '';
+        try { sig = tc.name + '|' + JSON.stringify(args); } catch (_) { sig = tc.name + '|' + String(args); }
+        if (sig === lastToolSig) sameToolStreak += 1;
+        else { lastToolSig = sig; sameToolStreak = 1; }
+        const sigCount = (toolSigCounts.get(sig) || 0) + 1;
+        toolSigCounts.set(sig, sigCount);
+        if (sameToolStreak >= 3) {
+          conv.messages.push({
+            id: uid('t'), role: 'tool', toolCallId: tc.id, name: tc.name, args, content: '', status: 'error',
+          });
+          conv.messages[conv.messages.length - 1].content = `已自动拦截：连续 ${sameToolStreak} 次完全相同的工具调用（${tc.name}），任务已停止。请换一种方法或直接基于已有信息回答。`;
+          conv.messages.push({
+            id: uid('m'), role: 'assistant',
+            content: `⚠️ 检测到连续 ${sameToolStreak} 次完全相同的工具调用（${tc.name}），已自动停止，避免空转到轮数上限。可以换个说法或补充更明确的目标再试。`,
+          });
+          conv.paused = true;
+          loopStopped = true;
+          break;
+        }
         const risky = Boolean(TOOL_RISKY[tc.name]);
         const allowedTools = Array.isArray(conv.allowedTools) ? conv.allowedTools : [];
         const cmdStr = tc.name === 'run_command' && args.command ? String(args.command) : '';
@@ -1547,6 +1629,7 @@ async function runAgent(conv) {
           } else {
             toolMsg.status = 'done';
             toolMsg.content = r.result == null ? '' : String(r.result);
+            if (sigCount >= 2) toolMsg.content += `\n\n⚠️ 系统提示：你已经用完全相同的参数调用过 ${tc.name} ${sigCount} 次，结果没有变化，请直接使用已有结果或换一种工具，不要再次重复。`;
             if (Array.isArray(r.images) && r.images.length) toolMsg.images = r.images;
             if (toolMsg.name === 'update_todos' && Array.isArray(r.todos)) conv.todos = r.todos;
           }
@@ -1560,6 +1643,7 @@ async function runAgent(conv) {
       }
 
       if (conv.aborted) break;
+      if (loopStopped) break;
     }
     // 达到最大轮数仍有待办
     const last = conv.messages[conv.messages.length - 1];

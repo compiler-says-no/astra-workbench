@@ -1150,8 +1150,14 @@ function setBtnIco(btn, name, label) {
     if (e.permAx) e.permAx.classList.toggle('hidden', !badAx);
   }
 
+  function syncModeSwitch(on) {
+    const chk = $('skydiveModeChk');
+    if (chk) chk.checked = Boolean(on);
+  }
+
   function openModal(notice) {
     state.open = true;
+    syncModeSwitch(true);
     els().modal.classList.remove('hidden');
     if (notice) state.voiceNotice = String(notice);
     const d = desktop();
@@ -1195,6 +1201,7 @@ function setBtnIco(btn, name, label) {
     // 运行中关闭面板不打断任务：后台继续由悬浮控制条 / 小图标控制，可随时再点图标打开查看
     stopSpeak();
     state.open = false;
+    syncModeSwitch(false);
     els().modal.classList.add('hidden');
     const d = desktop();
     if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(false);
@@ -6205,6 +6212,13 @@ function setBtnIco(btn, name, label) {
     const btn = $('skydiveBtn');
     if (!btn) return;
     btn.addEventListener('click', () => openModal());
+    const modeChk = $('skydiveModeChk');
+    if (modeChk) {
+      modeChk.addEventListener('change', () => {
+        if (modeChk.checked) openModal();
+        else if (state.open) closeModal();
+      });
+    }
     els().close.addEventListener('click', closeModal);
     els().start.addEventListener('click', () => startSkydive());
     els().pause.addEventListener('click', togglePause);

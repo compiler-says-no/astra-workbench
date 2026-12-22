@@ -128,5 +128,14 @@ ok(/不要反复尝试 open_app/.test(sky), 'Skydive 快速通道打开应用失
 // v0.14.3：主窗口默认允许用户截屏，仅 Skydive 隐藏运行时开启防截屏
 ok(!/mainWindow\.setContentProtection\(true\);\s*\}\s*catch \(_\) \{\}\s*\n\s*mainWindow\.once\('ready-to-show'/.test(main) && /ipcMain\.on\('skydive:minimize-main'[\s\S]{0,220}mainWindow\.setContentProtection\(true\)/.test(main) && /ipcMain\.on\('skydive:restore-main'[\s\S]{0,160}mainWindow\.setContentProtection\(false\)/.test(main), '主窗口默认不防截屏，Skydive 隐藏/恢复时动态开关');
 
+
+// v0.14.4：主对话防重复工具空转，并支持项目概览本地直答
+ok(/sameToolStreak >= 3/.test(app) && /检测到连续.*次完全相同的工具调用/.test(app) && /toolSigCounts/.test(app), '主对话：连续相同工具调用第 3 次自动停止，避免 30 步空转');
+ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /list_dir/.test(app) && /项目概览/.test(app) || /本地读取了这个目录/.test(app), '主对话：分析目录/项目时本地读取 package.json、README 与子目录直接给出概览');
+
+
+// v0.14.4：Skydive 模式顶部 Switch 开关
+ok(/id="skydiveModeChk"/.test(html) && /Skydive<\/span>/.test(html) && /syncModeSwitch/.test(sky) && /skydiveModeChk/.test(sky) && /if \(modeChk\.checked\) openModal\(\)/.test(sky), 'Skydive 模式顶部 Switch 开关与面板打开/关闭状态同步');
+
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);
