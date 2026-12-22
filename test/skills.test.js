@@ -6,6 +6,10 @@ const { listTools, executeTool } = require('../src/tools');
 const contract = require('../src/tool-contract');
 const policy = require('../src/tool-policy');
 
+// 桌面专属技能（打开应用/窗口/系统开关/快捷键/剪贴板/截图等）只在 darwin/win32 注册；
+// Linux CI 上 matchSkill 会按平台过滤，相关解析断言在此跳过，纯跨平台技能（web 打开/搜索）照常验证。
+const DESKTOP = ['darwin', 'win32'].includes(process.platform);
+
 let passed = 0;
 function ok(cond, name) { assert.ok(cond, name); passed += 1; console.log('✓', name); }
 
@@ -27,9 +31,12 @@ function matchOf(text) {
   ok([...expectedFirst, ...expectedSecond].every((n) => builtinNames.includes(n)), '第一批 9 个 + 第二批 13 个确定性技能全部注册');
   ok(skills.listSkills().every((s) => ['confirm', 'read'].includes(s.risk) && s.title && s.description), '每个技能都有标题/说明/风险级（confirm / read）');
 
-  // 优先级：打开百度 → web.open 而非 app.open；关闭蓝牙 → system.toggle 而非 app.quit
-  ok(matchOf('打开百度').name === 'web.open' && matchOf('打开计算器').name === 'app.open', '技能优先级：站点先于应用，计算器落到 app.open');
-  ok(matchOf('关闭蓝牙').name === 'system.toggle' && matchOf('关闭窗口').name === 'window.manage', '技能优先级：关闭蓝牙走系统开关，关闭窗口走窗口管理而非退出应用');
+  // 优先级：打开百度 → web.open（跨平台）；计算器/蓝牙/窗口为桌面技能
+  ok(matchOf('打开百度').name === 'web.open', '技能优先级：站点先于应用，百度落到 web.open');
+  if (DESKTOP) {
+    ok(matchOf('打开计算器').name === 'app.open', '技能优先级：计算器落到 app.open');
+    ok(matchOf('关闭蓝牙').name === 'system.toggle' && matchOf('关闭窗口').name === 'window.manage', '技能优先级：关闭蓝牙走系统开关，关闭窗口走窗口管理而非退出应用');
+  }
 
   // 合成技能：验证 runSkill 的成功 / 失败 / fallback 归一
   let ran = 0;
@@ -61,7 +68,8 @@ function matchOf(text) {
   ok(byName.ok && byName.result === '回显 direct', '支持按技能名直接执行');
   ok(skills.unregisterSkill('test.echo') && skills.unregisterSkill('test.fallback') && skills.unregisterSkill('test.throw'), '测试技能可卸载');
 
-  /* ---------- 解析：系统开关 ---------- */
+  /* ---------- 解析：系统开关 / 外观 / 音量 / 媒体 / 电源（桌面专属） ---------- */
+  if (DESKTOP) {
   const st1 = matchOf('在系统设置里面关闭蓝牙');
   const st2 = matchOf('打开Wi-Fi');
   const st3 = matchOf('切换蓝牙');
@@ -106,6 +114,7 @@ function matchOf(text) {
   const pw1 = matchOf('锁屏');
   const pw2 = matchOf('让电脑睡眠');
   ok(pw1.name === 'system.power' && pw1.params.action === 'lock' && pw2.params.action === 'sleep', '电源：锁屏 / 睡眠');
+  }
 
   /* ---------- 解析：网站与搜索 ---------- */
   const w1 = matchOf('打开百度');
@@ -113,7 +122,7 @@ function matchOf(text) {
   const w3 = matchOf('打开 https://example.com/a');
   ok(w1.name === 'web.open' && w1.params.url === 'https://www.baidu.com', '网站：别名 → 百度首页');
   ok(w2.name === 'web.open' && w2.params.url === 'https://github.com' && w3.params.url === 'https://example.com/a', '网站：域名与完整网址正确归一');
-  ok(matchOf('打开奇怪的东西abcxyz').name === 'app.open', '网站：非站点/域名不抢跑，交给 app.open（打不开再回退）');
+  if (DESKTOP) ok(matchOf('打开奇怪的东西abcxyz').name === 'app.open', '网站：非站点/域名不抢跑，交给 app.open（打不开再回退）');
   const s1 = matchOf('百度一下 西安天气');
   const s2 = matchOf('用谷歌搜索 天气');
   const s3 = matchOf('搜索一下 西安到成都的高铁');
@@ -121,7 +130,8 @@ function matchOf(text) {
   ok(s2.name === 'web.search' && s2.params.engine === '谷歌' && s2.params.url.includes('google.com/search') && s2.params.query === '天气', '搜索：指定谷歌引擎');
   ok(s3.name === 'web.search' && s3.params.engine === '百度' && s3.params.url.includes(encodeURIComponent('西安到成都的高铁')), '搜索：默认搜索引擎为百度');
 
-  /* ---------- 解析：应用 ---------- */
+  /* ---------- 解析：应用 / 窗口 / 标签 / 剪贴板 / 截图 / 快捷键 / 信息 / 目录 / 提醒（桌面专属） ---------- */
+  if (DESKTOP) {
   const a1 = matchOf('打开计算器');
   const a2 = matchOf('打开 Safari');
   const a3 = matchOf('打开设置');
@@ -181,6 +191,7 @@ function matchOf(text) {
   const rm = matchOf('提醒我买牛奶');
   ok(rm.name === 'reminder.create' && rm.params.title === '买牛奶', '提醒：新建提醒事项');
   ok(matchOf('提醒我蓝牙是什么') === null, '提醒：疑问句式不误触发');
+  }
 
   /* ---------- 工具接入 ---------- */
   const toolNames = listTools().map((t) => t.name);
