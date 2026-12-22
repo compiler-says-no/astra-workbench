@@ -124,5 +124,9 @@ ok(/ASTRA_CAPABILITY_REPLY/.test(app) && /tryLocalDirect/.test(app) && /resolveO
 ok(/能力问答：直接本地回答/.test(sky) && /打开网站：识别常见站点与域名/.test(sky) && /siteAliases/.test(sky) && /callTool\('open_url', \{ url \}\)/.test(sky), 'Skydive 快速通道：能力问答与打开网站直出，不再走模型空转');
 ok(/不要反复尝试 open_app/.test(sky), 'Skydive 快速通道打开应用失败时写入禁止重试提示');
 
+
+// v0.14.3：主窗口默认允许用户截屏，仅 Skydive 隐藏运行时开启防截屏
+ok(!/mainWindow\.setContentProtection\(true\);\s*\}\s*catch \(_\) \{\}\s*\n\s*mainWindow\.once\('ready-to-show'/.test(main) && /ipcMain\.on\('skydive:minimize-main'[\s\S]{0,220}mainWindow\.setContentProtection\(true\)/.test(main) && /ipcMain\.on\('skydive:restore-main'[\s\S]{0,160}mainWindow\.setContentProtection\(false\)/.test(main), '主窗口默认不防截屏，Skydive 隐藏/恢复时动态开关');
+
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

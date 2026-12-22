@@ -459,7 +459,7 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 **HTTP 接口补充**：`/health`（含 `action` 与 `config` 摘要）、`GET /control/status`、`POST /control/stop|resume|cancel`、`GET /audit`、`GET/POST /config`；Astra 本地服务新增 `/api/bridge/status|config|audit|clients|control|restart|tool`，设置界面与 Skydive 均通过这些接口与 Bridge 交互。
 
 
-## 补充更新（v0.14.2 · 对照需求文档补齐 P0 / P1 / P2）
+## 补充更新（v0.14.3 · 对照需求文档补齐 P0 / P1 / P2）
 
 **P0 安全与控制权**
 - 截图不落盘（SEC-08）：macOS / Windows 截图与 OCR 临时文件用完立即删除，只保留内存数据；
@@ -483,4 +483,4 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 - 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
 - 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
 
-版本：Astra 工作台 **v0.14.2**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
+版本：Astra 工作台 **v0.14.3**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。

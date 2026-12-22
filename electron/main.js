@@ -203,10 +203,8 @@ function createWindow(opts = {}) {
     },
   });
 
-  // P1：主窗口内容对模型截图不可见，避免 Skydive 把工作台自己的界面截进模型输入
-  try {
-    mainWindow.setContentProtection(true);
-  } catch (_) {}
+  // 主窗口默认允许用户正常截屏；仅在 Skydive 运行隐藏主窗口后再开启防截屏，
+  // 避免工作台自己的界面被模型截进输入（见 skydive:minimize-main / restore-main）。
 
   mainWindow.once('ready-to-show', () => {
     if (!launchToIcon) mainWindow.show();
@@ -1883,6 +1881,7 @@ function setupSkydiveIpc() {
   });
   ipcMain.on('skydive:minimize-main', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    try { mainWindow.setContentProtection(true); } catch (_) {}
     if (process.platform === 'darwin') mainWindow.hide();
     else mainWindow.minimize();
   });
@@ -1892,6 +1891,7 @@ function setupSkydiveIpc() {
   });
   ipcMain.on('skydive:restore-main', () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
+    try { mainWindow.setContentProtection(false); } catch (_) {}
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
