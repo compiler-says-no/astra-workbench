@@ -458,9 +458,12 @@
       rowHtml('browser', '浏览器网页通道（可选）', '需要直接读/操作网页时才开；不开也能用截图 OCR 兜底') +
       '</div>' +
       '<div id="obBrowserGuide" class="ob-muted" style="margin-top:8px;line-height:1.6"></div>' +
+      '<div class="ob-note" style="margin-top:10px;line-height:1.6"><b>自动化（控制应用 / 浏览器）</b>：首次让 Astra 打开或操作其他 App、浏览器时，macOS 会弹「是否允许 Astra 控制 …」，点「允许」即可；可在 系统设置 → 隐私与安全性 → 自动化 里查看或收回。<button id="obAutomationOpen" class="btn ob-sm" style="margin-left:6px">打开设置</button></div>' +
       '<div class="ob-perm-foot"><button id="obPermRecheck" class="btn">重新检测</button><button id="obPermRelaunch" class="btn">重启应用</button><span id="obPermMsg" class="ob-muted"></span></div>';
     $('obPermRecheck').addEventListener('click', refreshPerms);
     $('obPermRelaunch').addEventListener('click', () => dsk() && dsk().relaunch());
+    const autoBtn = $('obAutomationOpen');
+    if (autoBtn) autoBtn.addEventListener('click', () => { const d = dsk(); if (d) d.openPermission('automation'); });
     refreshPerms();
     stopPolling();
     pollTimer = setInterval(refreshPerms, 2500);

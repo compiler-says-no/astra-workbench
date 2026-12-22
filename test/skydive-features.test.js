@@ -153,6 +153,8 @@ const guideText = read('src/screen.js');
 ok(/高级/.test(guideText) && /开发者/.test(guideText) && /允许 Apple 事件中的 JavaScript/.test(guideText), '指引覆盖高级→开发者→允许确认三步路径');
 ok(/CHROME_JS_GUIDE/.test(guideText) && /browserGuideFor/.test(guideText) && /自动化/.test(guideText), 'Chrome 系指引与 Safari 分流（自动化授权检查）');
 ok(/浏览器网页通道/.test(ob) && /UIA \/ 坐标与 OCR 兜底/.test(ob), 'Windows 权限步浏览器通道说明按系统出（无需额外授权）');
+ok(/自动化（控制应用 \/ 浏览器）/.test(ob) && /obAutomationOpen/.test(ob) && /openPermission\('automation'\)/.test(ob), 'macOS 权限步补充自动化（控制应用/浏览器）授权说明与直达设置入口');
+ok(/Privacy_Automation/.test(read('electron/main.js')), '主进程支持打开 macOS 自动化隐私面板');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

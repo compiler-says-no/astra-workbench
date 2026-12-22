@@ -2131,6 +2131,7 @@ function setupSkydiveIpc() {
       screen: 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture',
       microphone: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone',
       speech: 'x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition',
+      automation: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Automation',
     };
     return panes[kind] || panes.screen;
   }
