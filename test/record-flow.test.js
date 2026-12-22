@@ -12,6 +12,9 @@ const rf = require('../src/record-flow');
 const core = require('../src/skills/index');
 const { listTools, executeTool } = require('../src/tools');
 
+// 录制流程是桌面操作技能（darwin/win32），Linux CI 下注册表按平台过滤，命中/回放断言在此跳过。
+const DESKTOP = ['darwin', 'win32'].includes(process.platform);
+
 let passed = 0;
 function ok(cond, name) { assert.ok(cond, name); passed += 1; console.log('✓', name); }
 
@@ -56,22 +59,26 @@ const sampleEvents = [
   /* ---------- 注册表条目 ---------- */
   const def = rf.blocksToSkillDef(blocks);
   ok(/^record\./.test(def.name) && typeof def.match === 'function' && typeof def.run === 'function', '生成合法技能定义');
-  core.registerSkill(def);
-  const hit = core.matchSkill(blocks.name);
-  ok(hit && hit.skill.name === def.name, '流程名可被语音检索命中');
-  const runRes = await core.runSkill({ skill: def.name });
-  ok(runRes.fallback === true && /交由 Skydive/.test(runRes.summary), '条目不固化坐标回放，run 交回操作通道');
   assert.throws(() => rf.blocksToSkillDef({ name: '空', steps: [] }), /步骤/, '空流程不能注册为技能');
-  core.unregisterSkill(def.name);
+  if (DESKTOP) {
+    core.registerSkill(def);
+    const hit = core.matchSkill(blocks.name);
+    ok(hit && hit.skill.name === def.name, '流程名可被语音检索命中');
+    const runRes = await core.runSkill({ skill: def.name });
+    ok(runRes.fallback === true && /交由 Skydive/.test(runRes.summary), '条目不固化坐标回放，run 交回操作通道');
+    core.unregisterSkill(def.name);
+  }
 
   /* ---------- 持久化 ---------- */
   rf.saveFlow(blocks);
   const loaded = rf.loadFlows();
   ok(loaded.length === 1 && loaded[0].name === blocks.name, '流程持久化到本机并可回读');
-  const def2 = rf.blocksToSkillDef(loaded[0]);
-  core.registerSkill(def2);
-  ok(core.matchSkill(blocks.name) !== null, '重启后可从持久化重建条目');
-  core.unregisterSkill(def2.name);
+  if (DESKTOP) {
+    const def2 = rf.blocksToSkillDef(loaded[0]);
+    core.registerSkill(def2);
+    ok(core.matchSkill(blocks.name) !== null, '重启后可从持久化重建条目');
+    core.unregisterSkill(def2.name);
+  }
   rf.removeFlow(blocks.name);
   ok(rf.loadFlows().length === 0, '删除流程后持久化清空');
 
