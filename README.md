@@ -314,6 +314,36 @@ astra-workbench/
 
 ## 十二、测试
 
+### v0.20.0：四技能遗留补全（模态跟随 · 浏览器编排 · 常驻串流 · 旁白长录音）
+
+操作电脑（规范层 `agent-context.js`，43 项测试）：
+
+- **模态弹窗主动跟随**：`followModal` 由标记升级为真实闭环——同应用弹出模态窗口自动切绑定、模态关闭自动切回主窗、绑定的主窗消失如实标 stale；`agent_context` 工具新增 `follow-modal` 动作。
+- **多显示器句柄迁移**：`migrateDisplay` 按窗口矩形中心点判屏，跨屏自动迁移 `displayId` 并换算坐标基准（保留原屏记录）；`agent_context` 新增 `migrate-display` 动作。
+- **恢复表执行闭环**：新增 `runWithRecovery`——失败自动按恢复表执行（刷新控件树→重试 / 重新聚焦→重试 / 重绑句柄→重试），歧义失败列出候选交选择、不猜测；权限/未命中/未归类如实终止；`agent_context` 新增 `recover` 动作，可直接包住一次失败操作。
+
+操作浏览器（新模块 `browser-ops.js`，39 项测试）：
+
+- **文件上传**：`browser_upload`（file input + 绝对路径校验，≤10 个、单个 ≤50MB）。
+- **直链下载落盘**：`browser_download`（写 `data/downloads/`，文件名清洗防覆盖，Content-Disposition 文件名优先）。
+- **标签句柄池**：`browser_open` 支持命名标签跨动作复用（不重复开页），`browser_close` 可只关单标签并即时释放句柄，TTL 自动过期清扫。
+- **网络请求 / 控制台日志回看**：`browser_console` / `browser_network`（环形缓冲 300/400 条，按级别 / URL 子串 / 状态码过滤）。
+- **iframe 读取**：extract / readall / find / text 四个页面内脚本全部改为跨同源 iframe 收集（结果带 `frames` 计数）。
+- **Windows DOM 通道**：`browserRead` 在 Windows 走 UIA 可访问性树文本回退（Chrome/Edge/Brave/Firefox 通用，find/text 服务端计算）；macOS Firefox 因平台未开放页面内 JS 通道，明确降级提示（平台限制，非缺陷）。
+
+AI 同传（31 项测试）：
+
+- **常驻麦克风串流**：同传面板新增「常驻监听」——麦克风持续串流，VAD 静音自动分段转写并推送翻译，不必每次点语音按钮；权限不足 / 连续失败自动停止并如实提示。
+- **长会话检查点**：每 20 条自动落盘快照（30 分钟旁白级长会话崩溃可恢复），支持手动检查点。
+- **结束后纪要导出**：`interpretation_minutes` 导出 Markdown / JSON 纪要（时间 / 原文 / 译文对照表），进行中会话可导出阶段性纪要。
+- **历史会话回览**：面板新增「历史」列表（归档 + 进行中检查点），单条回看原文、一键导出纪要。
+
+录制闭环（22 项测试）：
+
+- **并行长录音口播旁白**：新模块 `narration-recorder.js`——分块循环录制（底层单次 ≤30s 上限不变），支持并行多路（如操作口播 + 背景旁白）、块数×块长达上限自动收束、连续 3 块失败如实停止（不伪造文本）；`narration_start / narration_status / narration_stop` 三工具。
+- **录制中实时 ASR 字幕**：每个分块转写完成即产出带时间戳的字幕行，录制面板实时显示；停止后转写全文自动并入 `record_flow_blocks` 的口播证据。
+- **导出技能一键回测**：流程审核区新增「▶ 一键回测」——自动保存当前流程并注册为可回放宏，随后直接按流程名开始 Skydive 回放一遍。
+
 ### v0.19.0：借鉴 DeskDive 的 12 条落地（安全硬隔离 · 生态精简 · 底座扩展）
 
 - **数据边界矩阵**：设置页新增「数据边界」页，按 8 种运行模式逐行披露"什么数据离开本机、发往哪里"，README 同步同款表格。
@@ -329,7 +359,7 @@ astra-workbench/
 - **常驻 helper 底座**：新增 `src/helper-daemon.js`（0700 Unix socket + JSON-RPC 换行帧 + 单写锁）与 `/api/helper/status` 诊断。
 - **headless 轻量分发**：`npm run build:headless` 产出无 Electron 轻量包（<1 MB），`node server.js` 即可运行；Electron 保留作高级档。
 
-已知限制（四技能未搬完部分，受通道/架构限制，未做假实现）：
+已知限制（四技能未搬完部分，受通道/架构限制，未做假实现；除最后两条外均已于 v0.20.0 补全，见上方更新日志）：
 
 - 操作电脑：模态弹窗主动跟随（现为 followModal 标记）；多桌面/跨显示器句柄迁移；按恢复表自动重试、列候选的执行闭环（现仅产出策略与分类）。
 - 操作浏览器：文件上传（file input 填路径）与直链下载落盘；Windows DOM 通道（UIA 文本回退）；iframe 内定位/读取；标签句柄池跨标签复用与关闭释放；网络请求/控制台日志读取；Firefox 无页面内 JS 通道。
@@ -599,4 +629,4 @@ node bridge/test/smoke.js                    # 冒烟测试（39 项）
 - 性能看板补齐：鼠标操作延迟、急停响应、屏幕变化检测、首次 AI 响应、语音首响、采集 FPS、真实任务数；
 - 跨应用数据搬运与用户工作上下文（`data_transfer` / `working_context`）。
 
-版本：Astra 工作台 **v0.19.0**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。
+版本：Astra 工作台 **v0.20.0**，Astra Bridge **v0.5.0**；`npm test`、`npm run bridge:test`、`test/perf-bench.test.js` 全部通过。

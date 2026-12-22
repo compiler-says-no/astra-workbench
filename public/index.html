@@ -518,8 +518,10 @@
               <b style="font-size:12px;color:#bae6fd">Learn by Demonstration · 演示学习</b>
               <button id="sdDemoStart" class="btn sd-btn-mini" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换">● 演示录制</button>
               <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" title="停止录制并生成可参数化的 Workflow">■ 停止并生成</button>
+              <button id="sdDemoNarr" class="btn sd-btn-mini hidden" title="边录边口播：长录音分块转写，实时字幕；停止后自动作为口播证据">🎙 旁白</button>
               <button id="sdDemoMine" class="btn sd-btn-mini" title="查看并运行已保存的演示流程">我的流程</button>
             </div>
+            <div id="sdDemoNarrSub" class="hidden" style="margin-top:6px;max-height:90px;overflow-y:auto;border:1px solid rgba(125,211,252,.18);border-radius:8px;padding:6px 8px"></div>
             <div id="sdDemoHint" class="sd-meta" style="margin-top:6px">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
             <div id="sdWorkflowSuggestions" class="sd-wf-suggestions" style="margin-top:8px"></div>
             <div id="sdDemoReview" class="hidden" style="margin-top:8px">
@@ -528,6 +530,7 @@
                 <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
                 <button id="sdDemoSkill" class="btn sd-btn-mini">存为技能</button>
                 <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
+                <button id="sdDemoReplay" class="btn sd-btn-mini" title="按当前流程名回放一次：先自动保存（注册为可回放宏），再直接开始 Skydive 执行">▶ 一键回测</button>
                 <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
               </div>
             </div>
@@ -543,7 +546,10 @@
                 <option value="zh-CN">译 → 中文</option>
               </select>
               <label class="sd-chk" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> 播报译文</label>
+              <label class="sd-chk" title="常驻监听：麦克风持续串流，静音自动分段转写，不必每次点语音按钮"><input id="sdItpLive" type="checkbox" /> 常驻监听</label>
+              <button id="sdItpHistoryBtn" class="btn sd-btn-mini" title="回览历史同传会话（归档与进行中检查点）">历史</button>
             </div>
+            <div id="sdItpHistoryList" class="hidden" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto"></div>
             <div id="sdItpHint" class="sd-meta" style="margin-top:6px">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
             <div id="sdItpBoard" style="display:none;margin-top:8px;grid-template-columns:1fr 1fr;gap:8px">
               <div><div class="sd-meta">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>

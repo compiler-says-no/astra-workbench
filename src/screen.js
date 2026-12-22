@@ -1199,10 +1199,13 @@ async function checkBrowserChannel() {
 async function browserRead(action, opts = {}) {
   const act = String(action || 'extract').toLowerCase();
   if (!['extract', 'readall', 'find', 'text', 'evaluate'].includes(act)) return { error: 'action 必须是 extract / readall / find / text / evaluate' };
-  if (!IS_MAC) return { error: 'Windows 暂不支持页面内读取通道，请用截图 OCR 兜底', fallback: true };
+  // Windows：无页面内 JS 通道，走 UIA 可访问性树做文本回退（Chrome/Edge/Brave/Firefox 通用）
+  if (IS_WIN) return await browserReadWindows(action, opts);
+  if (!IS_MAC) return { error: '当前平台暂不支持页面内读取通道，请用截图 OCR 兜底', fallback: true };
   const det = await detectFrontBrowser();
   if (!det.kind) return { error: '当前前台不是受支持的浏览器（Safari / Chrome / Edge / Brave / Arc）', fallback: true };
-  if (det.kind === 'firefox') return { error: 'Firefox 未开放页面内 JS 通道，请用截图 OCR 兜底', fallback: true };
+  // Firefox 没有页面内 JS 执行通道（平台限制，非缺陷）：macOS 上明确降级为 OCR/坐标路径
+  if (det.kind === 'firefox') return { error: 'Firefox 未开放页面内 JS 通道（平台限制）：请改用截图 + OCR 读取，或坐标点击操作', fallback: true, guide: browserGuideFor('chrome') };
 
   let js;
   if (act === 'extract') js = br.extractScript(opts);
@@ -1220,9 +1223,61 @@ async function browserRead(action, opts = {}) {
   return { ok: true, data: p.json };
 }
 
+// Windows UIA 文本回退：无页面内 JS 通道时，用可访问性树读取前台浏览器的可见文本。
+// 限制：只有文本（无 DOM 属性/iframe 分层），find/text 在落盘文本上做，extract/evaluate 降级为全文。
+async function browserReadWindows(action, opts = {}) {
+  const act = String(action || 'extract').toLowerCase();
+  const script = `$ErrorActionPreference='SilentlyContinue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '^(chrome|msedge|brave|firefox|opera|arc)$' })
+$best = $null
+foreach ($p in $procs) {
+  try {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+    if ($root -and $root.Current.HasKeyboardFocus) { $best = $root; break }
+    if ($root -and -not $best) { $best = $root }
+  } catch {}
+}
+if (-not $best) { '@NS@' }
+$all = $best.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+$out = @()
+$i = 0
+foreach ($el in $all) {
+  if ($i -ge 260) { break }
+  $i++
+  $name = ''
+  try { $name = $el.Current.Name } catch {}
+  if ([string]::IsNullOrWhiteSpace($name)) { continue }
+  $ct = ''
+  try { $ct = $el.Current.ControlType.ProgrammaticName } catch {}
+  $out += (($ct -replace '^ControlType\.','') + '|' + ($name -replace "\\r|\\n",' ').Trim())
+}
+@{ ok = $true; title = $best.Current.Name; items = @($out); source = 'uia-text' } | ConvertTo-Json -Compress -Depth 3`;
+  const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 12000 });
+  const out = String(decodeText(r.stdout) || '').trim();
+  if (!out || out === '@NS@') return { error: 'Windows 前台没有可读取的浏览器窗口（UIA 文本回退无命中）', fallback: true };
+  let j;
+  try { j = JSON.parse(out); } catch (_) { return { error: 'UIA 回退返回不可解析：' + out.slice(0, 160), fallback: true }; }
+  const title = String(j.title || '').slice(0, 200);
+  const text = (Array.isArray(j.items) ? j.items : []).join('\n').slice(0, 6000);
+  if (act === 'find') {
+    const q = String(opts.keyword || '');
+    const idx = q ? text.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    const snippet = idx >= 0 ? text.slice(Math.max(0, idx - 40), idx + 80).replace(/\s+/g, ' ').trim() : '';
+    return { ok: true, channel: 'uia-text', data: { matched: idx >= 0, index: idx, snippet, title, text: text.slice(0, 2000), note: 'Windows UIA 文本回退：仅可见文本，无 DOM 属性/iframe 分层' } };
+  }
+  if (act === 'text' && opts.selector) {
+    return { ok: true, channel: 'uia-text', data: { found: false, text: '', note: 'UIA 文本回退不支持 CSS 选择器，已返回全文（title 内检索即可）', title, text } };
+  }
+  if (act === 'readall' || act === 'evaluate') {
+    return { ok: true, channel: 'uia-text', data: { degraded: true, title, text, note: `UIA 文本回退不支持 ${act} 语义，已降级返回全文可见文本` } };
+  }
+  return { ok: true, channel: 'uia-text', data: { title, text, truncated: text.length >= 6000, note: 'Windows UIA 文本回退：仅可见文本，无 DOM 属性/iframe 分层' } };
+}
+
 function getBrowserDom() {
-  if (!IS_MAC) return Promise.resolve(null);
-  return new Promise((resolve) => {
+  if (!IS_MAC) return Promise.resolve(null);  return new Promise((resolve) => {
     (async () => {
       const det = await detectFrontBrowser();
       const front = det.front;

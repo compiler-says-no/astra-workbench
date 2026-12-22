@@ -15,6 +15,16 @@ const interpretation = require('./interpretation');
 const ctx = require('./agent-context');
 const contract = require('./tool-contract');
 const acp = require('./acp-uplink');
+const speech = require('./speech');
+const { createNarrationRecorder } = require('./narration-recorder');
+
+// 口播旁白长录音：分块循环录制（单块 ≤30s 由底层录音器上限决定），转写即时出字幕，支持并行多路
+const narration = createNarrationRecorder({
+  runChunk: async ({ seconds, locale }) => {
+    const r = await speech.transcribe({ seconds, locale, mixed: true });
+    return r && r.error ? r : { text: String(r && r.text || '') };
+  },
+});
 
 const MAX_OUTPUT = 24000;
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
@@ -438,13 +448,17 @@ const TOOLS = [
   },
   {
     name: 'agent_context',
-    description: '只读返回当前会话的操作电脑规范上下文：已复用的应用句柄、坐标归一约定（0–1000）、失败分类与恢复策略表。用于动作前核对目标句柄是否仍有效，或失败时按恢复策略决定重试/列候选/提示授权。',
+    description: '操作电脑规范上下文：inspect=查看句柄/坐标约定/恢复策略表；follow-modal=按窗口列表把绑定跟随到模态弹窗（或弹窗关闭后切回主窗）；migrate-display=窗口跨显示器时迁移句柄绑定；recover=把一次失败操作按恢复表自动执行闭环（刷新控件树→重试、重新聚焦→重试、重绑句柄→重试，歧义列候选不猜，权限/找不到如实终止）；invalidate-ax/release-handle=缓存与句柄管理。',
     risky: false,
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['inspect', 'invalidate-ax', 'release-handle'], description: 'inspect=查看上下文；invalidate-ax=使控件树缓存失效；release-handle=释放某应用句柄' },
-        key: { type: 'string', description: 'release-handle / invalidate 时的应用名称或句柄 key' },
+        action: { type: 'string', enum: ['inspect', 'follow-modal', 'migrate-display', 'recover', 'invalidate-ax', 'release-handle'], description: 'inspect=查看上下文；follow-modal=模态弹窗主动跟随；migrate-display=跨显示器句柄迁移；recover=按恢复表自动重试闭环；invalidate-ax=使控件树缓存失效；release-handle=释放某应用句柄' },
+        key: { type: 'string', description: '应用名称或句柄 key' },
+        windows: { type: 'array', description: 'follow-modal：当前应用的窗口列表 [{id,title,app,role,isModal,focused,x,y,w,h}]，按前台层级排列' },
+        displays: { type: 'array', description: 'migrate-display：显示器列表 [{id,x,y,w,h,primary}]' },
+        rect: { type: 'object', description: 'migrate-display：目标窗口当前矩形 {x,y,w,h}' },
+        operation: { type: 'object', description: 'recover：要执行的操作 {tool:"click"|"type_text"|"key_press"|"ax_act"|..., args:{...}}，失败后按恢复表自动闭环' },
       },
     },
   },
@@ -725,6 +739,32 @@ const TOOLS = [
     parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
   },
   {
+    name: 'narration_start',
+    description: '启动一路口播旁白长录音：按分块循环录制（单块 ≤30s），每块转写完即时产出字幕行，支持并行多路；达到时长上限自动收束。可作录制闭环的口播证据来源。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '旁白名称' },
+        chunk_seconds: { type: 'integer', description: '单块秒数（5–30，默认 30）' },
+        max_minutes: { type: 'number', description: '总时长上限（分钟，默认 30）' },
+        locale: { type: 'string', description: '识别语言，默认 zh-CN' },
+      },
+    },
+  },
+  {
+    name: 'narration_status',
+    description: '查询旁白录音会话：实时字幕行、已拼接全文、块数与状态（不传 id 返回全部会话）。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' } } },
+  },
+  {
+    name: 'narration_stop',
+    description: '停止旁白录音会话：当前块录完即收，返回全量转写文本（可直接作为 record_flow_blocks 的 narration）。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
     name: 'interpretation_start',
     description: '开启 AI 同传会话：持续听取现场/通话语音并实时转写翻译。会话异步进行；译文只在会话内展示，原文结束后归档。',
     risky: false,
@@ -772,6 +812,18 @@ const TOOLS = [
     description: '列出当前进行中的同传会话。',
     risky: false,
     parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'interpretation_history',
+    description: '回览历史同传会话：归档目录中的全部记录（含进行中检查点快照），按时间倒序，返回 id/条数/预览；配合 interpretation_recording 可回看内容。',
+    risky: false,
+    parameters: { type: 'object', properties: { limit: { type: 'integer', description: '最多返回条数，默认 50' } } },
+  },
+  {
+    name: 'interpretation_minutes',
+    description: '导出同传纪要：Markdown 表格（时间/原文/译文）或 JSON，写入数据目录并返回路径。进行中的会话导出阶段性纪要。',
+    risky: false,
+    parameters: { type: 'object', properties: { id: { type: 'string' }, format: { type: 'string', enum: ['md', 'json'], description: '默认 md' } }, required: ['id'] },
   },
   {
     name: 'transfer_data',
@@ -1316,6 +1368,67 @@ async function executeTool(name, args, workspace) {
       case 'agent_context': {
         if (a.action === 'invalidate-ax') { ctx.invalidateAx(a.key); return { result: '控件树缓存已失效' }; }
         if (a.action === 'release-handle') { ctx.releaseHandle(a.key); return { result: '句柄已释放' }; }
+        if (a.action === 'follow-modal') {
+          const r = ctx.followModal(a.key, a.windows);
+          return r.followed ? { result: r } : { result: r };
+        }
+        if (a.action === 'migrate-display') {
+          const r = ctx.migrateDisplay(a.key, a.displays, a.rect);
+          return { result: r };
+        }
+        if (a.action === 'recover') {
+          const op = a.operation || {};
+          const toolName = String(op.tool || '').trim();
+          const known = ['screenshot', 'click', 'double_click', 'right_click', 'type_text', 'key_press', 'scroll', 'drag', 'ax_act', 'window_state', 'window_active', 'open_app'];
+          if (!known.includes(toolName)) {
+            return { error: `recover 需要可执行的操作 tool（${known.join('/')}），收到 "${toolName || '空'}"` };
+          }
+          const opArgs = op.args && typeof op.args === 'object' ? op.args : {};
+          const runOp = async () => {
+            switch (toolName) {
+              case 'screenshot': return screen.screenshot(opArgs.region);
+              case 'click': case 'double_click': case 'right_click': {
+                const btn = toolName === 'right_click' ? 'right' : 'left';
+                const cnt = toolName === 'double_click' ? 2 : 1;
+                return screen.click(opArgs.x, opArgs.y, opArgs.button || btn, opArgs.count || cnt);
+              }
+              case 'type_text': return screen.typeText(opArgs.text);
+              case 'key_press': return screen.keyPress(opArgs.keys);
+              case 'scroll': return screen.scroll(opArgs.direction, opArgs.amount);
+              case 'drag': return screen.drag(opArgs.fromX, opArgs.fromY, opArgs.toX, opArgs.toY);
+              case 'ax_act': return screen.axAct({ mode: opArgs.mode, x: opArgs.x, y: opArgs.y, text: opArgs.text });
+              case 'window_state': return screen.windowState(opArgs.state, opArgs.app);
+              case 'window_active': return screen.openApp(opArgs.app);
+              case 'open_app': return screen.openApp(opArgs.name || opArgs.app);
+              default: return { error: '不支持的操作' };
+            }
+          };
+          const handle = ctx.getHandle(a.key);
+          const hooks = {
+            'refresh-ax': () => { ctx.invalidateAx(a.key); },
+            refocus: async () => {
+              if (!handle || !handle.app) throw new Error('refocus 需要已绑定的句柄（先 open_app 绑定）');
+              const r = await screen.openApp(handle.app);
+              if (r && r.error) throw new Error(String(r.error));
+            },
+            rebind: async () => {
+              if (!handle || !handle.app) throw new Error('rebind 需要已绑定的句柄（先 open_app 绑定）');
+              const r = await screen.openApp(handle.app);
+              if (r && r.error) throw new Error(String(r.error));
+              ctx.bindHandle(a.key, { app: handle.app });
+            },
+          };
+          const out = await ctx.runWithRecovery(runOp, { hooks, ctx: { stale: Boolean(handle && handle.stale) } });
+          if (out.ok) return { result: { ...out, note: `恢复闭环成功，共执行 ${out.attempts} 次` } };
+          return {
+            result: {
+              ok: false, kind: out.kind, action: out.action, note: out.note,
+              error: out.error, attempts: out.attempts,
+              candidates: out.candidates || undefined, needsChoice: out.needsChoice || undefined,
+              allowCoordinateFallback: out.allowCoordinateFallback || undefined,
+            },
+          };
+        }
         return {
           result: {
             handles: ctx.listHandles(),
@@ -1546,6 +1659,26 @@ async function executeTool(name, args, workspace) {
         recordFlow.removeFlow(name);
         return { result: `已删除流程「${name}」` };
       }
+      case 'narration_start': {
+        const s = narration.start({ name: a.name, chunkSeconds: a.chunk_seconds, maxMinutes: a.max_minutes, locale: a.locale });
+        return { result: `旁白录音已启动（会话 ${s.id}，单块 ${s.chunkSeconds}s，上限 ${s.maxMinutes} 分钟）：转写随块产出，narration_stop 收全量文本`, data: s };
+      }
+      case 'narration_status': {
+        const s = a.id ? narration.get(a.id) : null;
+        if (a.id && !s) return { error: '旁白会话不存在' };
+        const list = s ? [s] : narration.list();
+        if (!list.length) return { result: '当前没有旁白录音会话' };
+        return {
+          result: list.map((x) => `${x.id}${x.state !== 'recording' ? '（' + (x.stopReason || '已停止') + '）' : ''}：${x.chunkCount} 块，${x.lines.filter((l) => l.text).length} 行字幕`).join('\n'),
+          data: { sessions: list },
+        };
+      }
+      case 'narration_stop': {
+        const s = narration.stop(a.id, a.reason);
+        if (s.error) return { error: s.error };
+        const text = s.transcript || '（全程没有识别到口播内容）';
+        return { result: `旁白已停止：${s.chunkCount} 块，全文 ${text.length} 字\n${text.slice(0, 800)}${text.length > 800 ? '…' : ''}`, data: s };
+      }
       case 'interpretation_start': {
         const s = interpretation.startSession({ sourceLang: a.source_lang, targetLang: a.target_lang, speakTranslation: a.speak_translation });
         return { result: `同传已开启：${s.sourceLang} → ${s.targetLang}${s.speakTranslation ? '，播报译文' : ''}（会话 ${s.id}）`, data: s };
@@ -1579,6 +1712,19 @@ async function executeTool(name, args, workspace) {
         const list = interpretation.listSessions();
         if (!list.length) return { result: '当前没有进行中的同传会话' };
         return { result: list.map((s) => `${s.id}：${s.sourceLang} → ${s.targetLang}，${s.entryCount} 条`).join('\n'), data: { sessions: list } };
+      }
+      case 'interpretation_history': {
+        const items = interpretation.listHistory(a.limit);
+        if (!items.length) return { result: '还没有历史同传记录' };
+        return {
+          result: items.map((x) => `${x.id}${x.active ? '（进行中）' : ''}：${x.entryCount} 条${x.preview ? '，开头「' + x.preview + '」' : ''}`).join('\n'),
+          data: { history: items },
+        };
+      }
+      case 'interpretation_minutes': {
+        const r = interpretation.exportMinutes(a.id, { format: a.format });
+        if (r.error) return { error: r.error };
+        return { result: `纪要已导出（${r.format.toUpperCase()}，${r.entries} 条）：${r.path}`, data: r };
       }
       case 'transfer_data': {
         const source = String(a.source_app || '').trim();

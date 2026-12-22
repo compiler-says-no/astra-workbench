@@ -62,6 +62,46 @@ function ok(cond, name) { if (cond) { passed += 1; console.log('✓', name); } e
   const list = await executeTool('interpretation_list', {}, process.cwd());
   ok(/没有进行中/.test(list.result), 'interpretation_list 结束后为空');
 
+  // ---------- 长会话检查点：每 20 条自动落盘，崩溃可恢复 ----------
+  itp.reset();
+  const long = itp.startSession({ sourceLang: 'zh-CN', targetLang: 'en-US' });
+  for (let i = 1; i <= itp.CHECKPOINT_EVERY; i++) itp.addEntry(long.id, '第' + i + '句');
+  const cpFile = itp.archiveFile(long.id);
+  ok(fs.existsSync(cpFile), '达到检查点阈值后自动落盘快照');
+  const cp = JSON.parse(fs.readFileSync(cpFile, 'utf8'));
+  ok(cp.active === true && cp.entries.length === itp.CHECKPOINT_EVERY, '检查点快照含进行中标记与全部条目');
+  const manual = itp.checkpointSession(long.id);
+  ok(manual.ok === true && manual.entries === itp.CHECKPOINT_EVERY, '手动检查点可用');
+  const r0 = itp.addEntry(long.id, '');
+  ok(r0.error === '原文为空' && !fs.existsSync(path.join(tmp, 'interpretations', long.id + '-minutes.json')), '空原文不触发任何写入');
+
+  // ---------- 纪要导出：进行中/归档、md/json ----------
+  itp.setTranslation(long.id, 0, 'Sentence one');
+  const expActive = itp.exportMinutes(long.id, { format: 'md' });
+  ok(expActive.ok === true && expActive.format === 'md' && fs.existsSync(expActive.path), '进行中会话可导出阶段性纪要');
+  const md = fs.readFileSync(expActive.path, 'utf8');
+  ok(md.includes('同传纪要') && md.includes('进行中') && md.includes('第1句') && md.includes('Sentence one'), '纪要含标题/进行中标注/原文与译文');
+  const stopped2 = itp.stopSession(long.id);
+  ok(stopped2.saved === true, '结束会话正常归档');
+  const expArch = itp.exportMinutes(long.id, { format: 'json' });
+  ok(expArch.ok === true && expArch.format === 'json', '归档会话可导出 JSON 纪要');
+  const jj = JSON.parse(fs.readFileSync(expArch.path, 'utf8'));
+  ok(jj.id === long.id && jj.entries.length === itp.CHECKPOINT_EVERY, 'JSON 纪要含全部归档条目');
+  ok(itp.exportMinutes('itp-nothing').error.includes('未找到'), '不存在会话导出报错');
+
+  // ---------- 历史回览：归档目录列表（排除纪要文件） ----------
+  const hist = itp.listHistory(50);
+  const histItem = hist.find((x) => x.id === long.id);
+  ok(hist.length >= 1 && histItem && histItem.entryCount === itp.CHECKPOINT_EVERY && !hist.some((x) => x.id.includes('-minutes')), '历史列表含归档会话且排除纪要文件');
+  ok(histItem.active === false && histItem.preview.includes('第'), '历史项含预览与归档标记');
+  ok(hist[0].stoppedAt >= (hist[hist.length - 1].stoppedAt || hist[hist.length - 1].checkpointAt || 0), '历史按时间倒序');
+
+  // ---------- 工具面：历史与纪要 ----------
+  const h = await executeTool('interpretation_history', { limit: 10 });
+  ok(h.result && h.data && Array.isArray(h.data.history) && h.data.history.length >= 1, 'interpretation_history 返回历史列表');
+  const m = await executeTool('interpretation_minutes', { id: long.id, format: 'md' });
+  ok(m.result.includes('纪要已导出') && m.data.path.endsWith('.md'), 'interpretation_minutes 导出并返回路径');
+
   itp.reset();
   console.log(`\n${passed} 项同传会话测试全部通过`);
   process.exit(0);

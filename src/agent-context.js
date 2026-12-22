@@ -33,6 +33,7 @@ function bindHandle(key, meta = {}) {
     windowId: meta.windowId || null,
     title: meta.title || '',
     followModal: meta.followModal !== false,
+    modalFrom: meta.modalFrom !== undefined ? meta.modalFrom : (existing ? existing.modalFrom : null),
     boundAt: existing ? existing.boundAt : now,
     lastUsedAt: now,
     stale: false,
@@ -156,6 +157,144 @@ function recoveryFor(kind) {
   return RECOVERY[kind] || RECOVERY.unknown;
 }
 
+/* ------------------------------ 模态弹窗主动跟随 ------------------------------ */
+
+const MODAL_ROLES = ['AXDialog', 'AXSheet', 'dialog', 'sheet', 'modal', 'alert'];
+
+/**
+ * 模态弹窗主动跟随：绑定了 followModal 的句柄，在窗口列表里发现同应用的模态
+ * 窗口时自动把绑定切过去；关闭后自动切回主窗口。
+ * windows: [{ id, title, app, role, isModal, focused, x, y, w, h }]（按前台层级排列，越靠前越顶层）
+ * 返回 { followed, windowId, title, previousWindowId, reason? } 或 { followed:false }
+ */
+function followModal(key, windows) {
+  const h = handles.get(normKey(key));
+  if (!h || h.stale) return { followed: false, reason: 'handle-missing' };
+  if (!h.followModal) return { followed: false, reason: 'follow-disabled' };
+  const list = Array.isArray(windows) ? windows : [];
+  const own = list.filter((w) => w && (!h.app || normKey(w.app) === normKey(h.app)));
+  const modals = own.filter((w) => w.isModal || MODAL_ROLES.includes(String(w.role || '').toLowerCase()));
+  if (modals.length) {
+    // 焦点优先，其次取最顶层（列表靠前）
+    const target = modals.find((w) => w.focused) || modals[0];
+    const prev = h.windowId;
+    if (String(target.id) === String(prev)) {
+      h.lastUsedAt = Date.now();
+      return { followed: false, reason: 'already-on-modal', windowId: prev };
+    }
+    const next = bindHandle(h.key, { app: h.app, windowId: target.id, title: target.title || '', followModal: true, modalFrom: prev });
+    return { followed: true, windowId: target.id, title: target.title || '', previousWindowId: prev, reason: 'modal-opened' };
+  }
+  // 没有模态了：如果当前还挂在模态上，切回主窗口
+  if (h.modalFrom != null) {
+    const main = own.find((w) => String(w.id) === String(h.modalFrom));
+    const prev = h.windowId;
+    if (main) {
+      const next = bindHandle(h.key, { app: h.app, windowId: main.id, title: main.title || '', followModal: true, modalFrom: null });
+      return { followed: true, windowId: main.id, title: main.title || '', previousWindowId: prev, reason: 'modal-closed' };
+    }
+    markHandleStale(h.key, 'modal-gone');
+    return { followed: false, reason: 'modal-gone', stale: true, previousWindowId: prev };
+  }
+  // 没有模态、也不在模态上：绑定的窗口从列表里消失（被关掉）时如实标记
+  if (h.windowId != null && own.length && !own.some((w) => String(w.id) === String(h.windowId))) {
+    markHandleStale(h.key, 'window-gone');
+    return { followed: false, reason: 'window-gone', stale: true, previousWindowId: h.windowId };
+  }
+  return { followed: false, reason: 'no-modal' };
+}
+
+/* ------------------------------ 多桌面 / 跨显示器句柄迁移 ------------------------------ */
+
+/** 点落在哪个显示器（按中心点判断，找不到给主屏/第一个） */
+function displayOfPoint(displays, x, y) {
+  const list = Array.isArray(displays) ? displays : [];
+  if (!list.length) return null;
+  const px = Number(x) || 0;
+  const py = Number(y) || 0;
+  const hit = list.find((d) => px >= d.x && px < d.x + d.w && py >= d.y && py < d.y + d.h);
+  if (hit) return hit;
+  return list.find((d) => d.primary) || list[0];
+}
+
+/**
+ * 跨显示器迁移：窗口矩形中心点落到了别的显示器时，迁移句柄的 display 绑定，
+ * 并给出归一坐标应改用的目标屏尺寸。
+ * rect: { x, y, w, h }（窗口当前矩形）；displays: [{ id, x, y, w, h, primary }]
+ * 返回 { migrated, displayId, previousDisplayId, display, reason? }
+ */
+function migrateDisplay(key, displays, rect) {
+  const h = handles.get(normKey(key));
+  if (!h || h.stale) return { migrated: false, reason: 'handle-missing' };
+  const r = rect && Number.isFinite(Number(rect.x)) ? rect : null;
+  if (!r) return { migrated: false, reason: 'rect-missing' };
+  const cx = Number(r.x) + Number(r.w || 0) / 2;
+  const cy = Number(r.y) + Number(r.h || 0) / 2;
+  const d = displayOfPoint(displays, cx, cy);
+  if (!d) return { migrated: false, reason: 'no-display' };
+  const prev = h.displayId != null ? h.displayId : null;
+  h.displayId = d.id != null ? d.id : h.displayId;
+  h.display = { x: d.x, y: d.y, w: d.w, h: d.h };
+  if (prev != null && String(prev) === String(h.displayId)) {
+    return { migrated: false, displayId: h.displayId, display: h.display, reason: 'same-display' };
+  }
+  h.previousDisplayId = prev;
+  h.migratedAt = Date.now();
+  touchHandle(h.key);
+  return { migrated: prev != null, displayId: h.displayId, previousDisplayId: prev, display: h.display, reason: prev != null ? 'cross-display' : 'first-bind' };
+}
+
+/* ------------------------------ 恢复表执行闭环 ------------------------------ */
+
+/**
+ * 按恢复表自动重试的执行闭环：taskFn 抛错/返回 {error} 后自动分类，
+ * 按恢复表执行对应 hook（刷新控件树/重新聚焦/重绑句柄）再重试；
+ * 不可重试的归类如实终止：list-candidates 交回候选不猜测，
+ * permission/fallback-coordinate/abort 也不再重试。
+ * opts: { classify?, ctx?, maxRetry?, hooks: { 'refresh-ax', refocus, rebind, 'list-candidates', 'fallback-coordinate' } }
+ * 返回 { ok, result, attempts } 或 { ok:false, kind, action, note, error, attempts, candidates?, needsChoice? }
+ */
+async function runWithRecovery(taskFn, opts = {}) {
+  const hooks = opts.hooks || {};
+  const classify = opts.classify || ((e, c) => classifyError(e, c));
+  const maxRetry = Number.isFinite(opts.maxRetry) ? opts.maxRetry : null;
+  const ictx = opts.ctx || {};
+  let attempts = 0;
+  let lastErr = null;
+  for (;;) {
+    let r;
+    try {
+      r = await taskFn(attempts);
+    } catch (e) {
+      r = { error: (e && e.message) || String(e) };
+    }
+    attempts++;
+    if (r && !r.error) return { ok: true, result: r, attempts };
+    lastErr = r && r.error ? r.error : r;
+    const kind = classify(lastErr, ictx);
+    const rec = recoveryFor(kind);
+    const retryCap = maxRetry != null ? maxRetry : rec.retry;
+    const canRetry = attempts <= retryCap && retryCap > 0;
+    if (canRetry && rec.action === 'refresh-ax' && typeof hooks['refresh-ax'] === 'function') {
+      await hooks['refresh-ax'](lastErr, ictx);
+      continue;
+    }
+    if (canRetry && rec.action === 'refocus' && typeof hooks.refocus === 'function') {
+      await hooks.refocus(lastErr, ictx);
+      continue;
+    }
+    if (canRetry && rec.action === 'rebind' && typeof hooks.rebind === 'function') {
+      await hooks.rebind(lastErr, ictx);
+      continue;
+    }
+    if (rec.action === 'list-candidates' && typeof hooks['list-candidates'] === 'function') {
+      const candidates = await hooks['list-candidates'](lastErr, ictx);
+      return { ok: false, kind, action: 'list-candidates', note: rec.note, candidates: candidates || [], needsChoice: true, error: lastErr, attempts };
+    }
+    return { ok: false, kind, action: rec.action, note: rec.note, error: lastErr, attempts, allowCoordinateFallback: rec.action === 'fallback-coordinate' };
+  }
+}
+
 function reset() {
   handles.clear();
   axCache.clear();
@@ -166,6 +305,7 @@ module.exports = {
   cacheAx, getCachedAx, invalidateAx, axSignature,
   toNormalized, fromNormalized,
   RECOVERY, classifyError, recoveryFor,
+  followModal, migrateDisplay, displayOfPoint, runWithRecovery, MODAL_ROLES,
   HANDLE_TTL_MS, AX_TTL_MS,
   reset,
 };

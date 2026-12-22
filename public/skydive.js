@@ -113,7 +113,7 @@ function setBtnIco(btn, name, label) {
     allowedApps: [],
     deadlineAt: 0,
     maxDurationTimer: null,
-    demo: { recording: false, events: [], workflow: null },
+    demo: { recording: false, events: [], workflow: null, narration: null, narrTimer: 0 },
     pttMode: 'hold',
     pttHold: false,
     pttReleaseTimer: null,
@@ -6139,10 +6139,82 @@ function setBtnIco(btn, name, label) {
     if (hint) hint.textContent = '● 正在录制：切到目标应用照常操作一遍（点击/输入/快捷键/滚动/切换窗口），完成后回到这里点「停止并生成」。';
     log('演示', '开始演示录制（全局点击/输入/窗口切换 + 关键帧）', 'info');
     setStatus('演示录制中：请正常操作屏幕，完成后点「停止并生成」');
+    const narrBtn = $('sdDemoNarr');
+    if (narrBtn) narrBtn.classList.remove('hidden');
     speak('开始录制演示');
   }
 
+  /* 口播旁白（录制闭环）：分块长录音 + 实时字幕；停止后转写文本作为口播证据 */
+  async function demoNarrToggle() {
+    const btn = $('sdDemoNarr'), sub = $('sdDemoNarrSub');
+    if (state.demo.narration && state.demo.narration.id) {
+      // 停止旁白：收全量转写
+      const r = await callTool('narration_stop', { id: state.demo.narration.id });
+      clearInterval(state.demo.narrTimer);
+      state.demo.narration = null;
+      if (btn) btn.textContent = '🎙 旁白';
+      if (sub) { sub.classList.add('hidden'); }
+      const text = String((r && r.data && r.data.transcript) || '').trim();
+      state.demo.narrationText = text;
+      toast(text ? '旁白已停止（' + text.length + ' 字）' : '旁白已停止（未识别到内容）');
+      log('演示', text ? '口播旁白停止：' + text.slice(0, 60) + '…' : '口播旁白停止：无内容', 'info');
+      return;
+    }
+    const r = await callTool('narration_start', { name: '演示口播', chunk_seconds: 15 });
+    if (r && r.error) { toast(r.error); log('演示', '旁白启动失败：' + r.error, 'warn'); return; }
+    state.demo.narration = { id: r.data.id };
+    if (btn) btn.textContent = '🎙 旁白·录';
+    if (sub) { sub.classList.remove('hidden'); sub.textContent = '旁白录制中：请一边操作一边口播…'; }
+    log('演示', '口播旁白已启动（单块 15s，转写实时显示）', 'info');
+    state.demo.narrTimer = setInterval(async () => {
+      if (!state.demo.narration || !state.demo.narration.id) { clearInterval(state.demo.narrTimer); return; }
+      const st = await callTool('narration_status', { id: state.demo.narration.id });
+      if (!st || st.error || !sub) return;
+      const s = (st.data && st.data.sessions && st.data.sessions[0]) || null;
+      if (!s) return;
+      const lines = (s.lines || []).filter((l) => l.text || l.error).slice(-8);
+      sub.innerHTML = '';
+      for (const l of lines) {
+        const div = document.createElement('div');
+        div.style.cssText = 'font-size:11.5px;line-height:1.5;color:' + (l.error ? '#fca5a5' : '#e2e8f0');
+        div.textContent = `[${new Date(l.t_ms).toLocaleTimeString('zh-CN', { hour12: false })}] ${l.error ? '（' + l.error + '）' : l.text}`;
+        sub.appendChild(div);
+      }
+      sub.scrollTop = sub.scrollHeight;
+    }, 3000);
+  }
+
+  /* 一键回测：先保存当前流程（注册为可回放宏），再直接以流程名开始 Skydive 回放 */
+  async function demoReplay() {
+    const ta = $('sdDemoJson');
+    let w = null;
+    try { w = JSON.parse(String((ta && ta.value) || '')); } catch (_) { w = null; }
+    if (!w) { toast('没有可回测的流程'); return; }
+    if (!Array.isArray(w.actions) && Array.isArray(w.steps)) w.actions = w.steps;
+    if (!Array.isArray(w.actions) || !w.actions.length) { toast('流程至少需要 1 个动作'); return; }
+    const name = String(w.name || '').trim();
+    if (!name) { toast('流程缺少名称，先填写 name 再回测'); return; }
+    saveDemoWorkflow(); // 注册为可回放宏并持久化
+    const goal = els().goal;
+    if (goal) goal.value = name;
+    await sleep(150);
+    if (state.running) { toast('已有任务在运行，回测未开始'); return; }
+    log('回测', `开始回测流程「${name}」（${w.actions.length} 步）`, 'info');
+    toast('一键回测开始：' + name);
+    await startSkydive();
+  }
+
   async function demoRecordStop() {
+    // 若旁白还开着，先收掉（转写文本并入流程生成）
+    if (state.demo.narration && state.demo.narration.id) {
+      const ns = await callTool('narration_stop', { id: state.demo.narration.id });
+      clearInterval(state.demo.narrTimer);
+      state.demo.narration = null;
+      state.demo.narrationText = String((ns && ns.data && ns.data.transcript) || '').trim();
+      const btn = $('sdDemoNarr'), sub = $('sdDemoNarrSub');
+      if (btn) btn.textContent = '🎙 旁白';
+      if (sub) sub.classList.add('hidden');
+    }
     const d = desktop();
     if (!d || !d.skydive || typeof d.skydive.demoRecordStop !== 'function') return;
     const r = await d.skydive.demoRecordStop();
@@ -6150,6 +6222,8 @@ function setBtnIco(btn, name, label) {
     const bs = $('sdDemoStart'), bp = $('sdDemoStop'), hint = $('sdDemoHint');
     if (bs) bs.classList.remove('hidden');
     if (bp) bp.classList.add('hidden');
+    const narrBtn = $('sdDemoNarr');
+    if (narrBtn && !state.demo.narration) narrBtn.classList.add('hidden');
     const events = (r && Array.isArray(r.events)) ? r.events : [];
     if (events.length <= 1) {
       if (hint) hint.textContent = '没有录到有效操作：请确认已授予「辅助功能」权限（系统设置 → 隐私与安全性 → 辅助功能），然后再录一次。';
@@ -6161,7 +6235,7 @@ function setBtnIco(btn, name, label) {
     // 后端归纳为内容块（意图/步骤/参数/固定规则/口播证据）；不可用时回退本地流程归纳
     let wf = null;
     try {
-      const br = await callTool('record_flow_blocks', { events, name: defaultName, duration_ms: r && r.duration_ms });
+      const br = await callTool('record_flow_blocks', { events, name: defaultName, duration_ms: r && r.duration_ms, narration: state.demo.narrationText || undefined });
       if (br && br.data && br.data.blocks) wf = br.data.blocks;
     } catch (_) { wf = null; }
     if (!wf) wf = demoEventsToWorkflow(events, defaultName);
@@ -6213,27 +6287,77 @@ function setBtnIco(btn, name, label) {
   async function itpStart() {
     const target = ($('sdItpTarget') || {}).value || 'en-US';
     const speak = Boolean($('sdItpSpeak') && $('sdItpSpeak').checked);
+    const live = Boolean($('sdItpLive') && $('sdItpLive').checked);
     const r = await callTool('interpretation_start', { target_lang: target, speak_translation: speak });
     if (r && r.error) { toast(r.error); log('同传', r.error, 'error'); return; }
-    state.itp = { id: r.data.id, targetLang: target, speak };
+    state.itp = { id: r.data.id, targetLang: target, speak, listen: false };
     $('sdItpStart').classList.add('hidden');
     $('sdItpStop').classList.remove('hidden');
     const board = $('sdItpBoard'); if (board) board.style.display = 'grid';
     const src = $('sdItpSource'), tgt = $('sdItpTargetCol');
     if (src) src.innerHTML = ''; if (tgt) tgt.innerHTML = '';
-    $('sdItpHint').textContent = '同传进行中：点语音按钮说话，原文与译文会并排显示。';
-    log('同传', '会话已开启（' + r.data.id + '）', 'info');
+    $('sdItpHint').textContent = live
+      ? '同传进行中（常驻监听）：说话即转写翻译，静音自动分段；再次点「开启同传」旁的开关可停。'
+      : '同传进行中：点语音按钮说话，原文与译文会并排显示。';
+    log('同传', '会话已开启（' + r.data.id + '）' + (live ? '，常驻监听已启动' : ''), 'info');
+    if (live) itpListenStart();
+  }
+
+  /* 常驻麦克风串流：循环"聆听一段 → 静音自动断句 → 转写 → 推入同传"，直到用户结束会话。
+     复用现有 VAD（startVoiceMeter）与流式识别（transcribeStream）原语，每段自动收尾后立即开始下一段。 */
+  async function itpListenStart() {
+    if (!state.itp.id || state.itp.listen) return;
+    state.itp.listen = true;
+    let failures = 0;
+    while (state.itp.listen && state.itp.id) {
+      try {
+        startVoiceMeter({ vad: true, silenceMs: 1150, onSilence: () => {} }).catch(() => {});
+        const r = await transcribeStream(15, () => {}, {});
+        stopVoiceMeter();
+        if (!state.itp.listen) break;
+        if (r && r.error) {
+          if (/NO_SPEECH_PERM|NO_MIC_PERM|权限/.test(String(r.error))) {
+            itpListenStop('麦克风权限不足，常驻监听已停止');
+            break;
+          }
+          failures++;
+          if (failures >= 3) { itpListenStop('连续识别失败，常驻监听已停止'); break; }
+          await sleep(600);
+          continue;
+        }
+        failures = 0;
+        const text = String((r && r.text) || '').trim();
+        if (text) await itpPushSource(text);
+      } catch (err) {
+        stopVoiceMeter();
+        failures++;
+        if (failures >= 3 || !state.itp.listen) { itpListenStop('监听异常：' + (err && err.message ? err.message : err)); break; }
+        await sleep(600);
+      }
+    }
+  }
+
+  function itpListenStop(reason) {
+    state.itp.listen = false;
+    stopVoiceMeter();
+    if (reason) {
+      const hint = $('sdItpHint');
+      if (hint) hint.textContent = reason;
+      log('同传', reason, 'warn');
+    }
   }
 
   async function itpStop() {
     if (!state.itp.id) return;
+    itpListenStop();
     await callTool('interpretation_stop', { id: state.itp.id });
     log('同传', '会话结束，原文已归档（译文未保存）', 'ok');
     state.itp = { id: '', targetLang: 'en-US', speak: false };
     $('sdItpStart').classList.remove('hidden');
     $('sdItpStop').classList.add('hidden');
     const board = $('sdItpBoard'); if (board) board.style.display = 'none';
-    $('sdItpHint').textContent = '同传已结束，原文已归档（译文未保存）。';
+    const hist = $('sdItpHistoryList'); if (hist) hist.classList.add('hidden');
+    $('sdItpHint').textContent = '同传已结束，原文已归档（译文未保存）。可点「历史」回览或导出纪要。';
     toast('同传已结束');
   }
 
@@ -6262,6 +6386,65 @@ function setBtnIco(btn, name, label) {
     } else {
       appendItpRow('target', index, '（翻译不可用）');
     }
+  }
+
+  /* 历史会话回览：列出归档/检查点记录，点一条回看原文，可导出纪要 */
+  async function itpToggleHistory() {
+    const list = $('sdItpHistoryList');
+    if (!list) return;
+    if (!list.classList.contains('hidden')) { list.classList.add('hidden'); return; }
+    const r = await callTool('interpretation_history', { limit: 30 });
+    if (r && r.error) { toast(r.error); return; }
+    const items = (r && r.data && r.data.history) || [];
+    list.innerHTML = '';
+    if (!items.length) {
+      list.innerHTML = '<div class="sd-meta">还没有历史同传记录</div>';
+    }
+    for (const x of items) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:11.5px;padding:4px 6px;border:1px solid rgba(125,211,252,.14);border-radius:8px;cursor:pointer';
+      const label = document.createElement('span');
+      label.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+      label.textContent = `${x.active ? '● 进行中' : '归档'} · ${x.entryCount} 条 · ${x.preview || x.id}`;
+      const loadBtn = document.createElement('button');
+      loadBtn.className = 'btn sd-btn-mini';
+      loadBtn.textContent = '回看';
+      loadBtn.addEventListener('click', async (ev) => { ev.stopPropagation(); await itpLoadRecording(x.id); });
+      const expBtn = document.createElement('button');
+      expBtn.className = 'btn sd-btn-mini';
+      expBtn.textContent = '纪要';
+      expBtn.addEventListener('click', async (ev) => { ev.stopPropagation(); await itpExportMinutes(x.id); });
+      row.appendChild(label);
+      row.appendChild(loadBtn);
+      row.appendChild(expBtn);
+      row.addEventListener('click', () => { navigator.clipboard && navigator.clipboard.writeText(x.id); toast('会话 ID 已复制：' + x.id); });
+      list.appendChild(row);
+    }
+    list.classList.remove('hidden');
+  }
+
+  async function itpLoadRecording(id) {
+    const r = await callTool('interpretation_recording', { id });
+    if (r && r.error) { toast(r.error); return; }
+    const entries = (r && r.data && r.data.entries) || [];
+    const src = $('sdItpSource'), tgt = $('sdItpTargetCol');
+    if (src) src.innerHTML = '';
+    if (tgt) tgt.innerHTML = '';
+    for (const e of entries) {
+      appendItpRow('source', e.index != null ? e.index : 0, `[${new Date(e.t_ms).toLocaleTimeString('zh-CN', { hour12: false })}] ${e.source}`);
+      appendItpRow('target', e.index != null ? e.index : 0, e.translation || '');
+    }
+    const board = $('sdItpBoard'); if (board) board.style.display = 'grid';
+    const hint = $('sdItpHint');
+    if (hint) hint.textContent = `回览 ${id}：${entries.length} 条${r.data.active ? '（进行中）' : '（已归档，译文未保存）'}`;
+  }
+
+  async function itpExportMinutes(id) {
+    const r = await callTool('interpretation_minutes', { id, format: 'md' });
+    if (r && r.error) { toast(r.error); return; }
+    const p = (r && r.data && r.data.path) || '';
+    toast('纪要已导出：' + p);
+    log('同传', '纪要导出：' + p, 'ok');
   }
 
   function saveDemoWorkflow() {
@@ -6556,6 +6739,9 @@ function setBtnIco(btn, name, label) {
       renderSharePicker();
     });
     if (dStart) dStart.addEventListener('click', () => demoRecordStart());
+    const dNarr = $('sdDemoNarr'), dReplay = $('sdDemoReplay');
+    if (dNarr) dNarr.addEventListener('click', () => demoNarrToggle());
+    if (dReplay) dReplay.addEventListener('click', () => demoReplay());
     if (dStop) dStop.addEventListener('click', () => demoRecordStop());
     if (dMine) dMine.addEventListener('click', () => listDemoWorkflows());
     if (dSave) dSave.addEventListener('click', () => saveDemoWorkflow());
@@ -6572,6 +6758,14 @@ function setBtnIco(btn, name, label) {
       state.itp.speak = itpSpeak.checked;
       if (state.itp.id) await callTool('interpretation_update', { id: state.itp.id, speak_translation: itpSpeak.checked });
     });
+    const itpLive = $('sdItpLive');
+    if (itpLive) itpLive.addEventListener('change', () => {
+      if (!state.itp.id) { toast('先开启同传，再开常驻监听'); itpLive.checked = false; return; }
+      if (itpLive.checked) { itpListenStart(); log('同传', '常驻监听已开启', 'info'); }
+      else { itpListenStop(); log('同传', '常驻监听已停止', 'info'); }
+    });
+    const itpHistoryBtn = $('sdItpHistoryBtn');
+    if (itpHistoryBtn) itpHistoryBtn.addEventListener('click', () => itpToggleHistory());
     if (dDiscard) dDiscard.addEventListener('click', () => {
       state.demo.workflow = null;
       const rev = $('sdDemoReview');
