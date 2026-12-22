@@ -948,7 +948,7 @@ function createEngine(engineOpts = {}) {
       }
     }
     if (IS_WIN) {
-      const old = await runCmd('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard -Raw'], { timeout: 4000 });
+      const old = await runCmd('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; Get-Clipboard -Raw'], { timeout: 4000 });
       const oldClip = old.code === 0 ? old.stdout.replace(/\r?\n$/, '') : '';
       try {
         const b64 = Buffer.from(String(text), 'utf8').toString('base64');

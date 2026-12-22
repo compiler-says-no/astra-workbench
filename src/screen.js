@@ -22,6 +22,23 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+// Windows 子进程可能按 OEM 代码页（中文系统为 GBK）输出；UTF-8 出现替换字符时用 GBK 兜底
+function decodeText(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+  const utf8 = raw.toString('utf8');
+  if (!IS_WIN || !utf8) return utf8;
+  if (!utf8.includes('\uFFFD')) return utf8;
+  try {
+    const gbk = new TextDecoder('gbk').decode(raw);
+    if (gbk && !gbk.includes('\uFFFD')) return gbk;
+  } catch (_) {}
+  return utf8;
+}
+
+// Windows PowerShell 5.1 默认按 OEM 代码页写 stdout，统一改成 UTF-8（无 BOM）
+const PS_UTF8_PREFIX =
+  "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n";
+
 function runCmd(file, args, opts = {}) {
   return new Promise((resolve) => {
     let child;
@@ -34,9 +51,12 @@ function runCmd(file, args, opts = {}) {
       resolve({ code: -1, stdout: '', stderr: err.message });
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    let stdoutBufs = [];
+    let stderrBufs = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
+    let timedOut = false;
     const timer = setTimeout(() => {
       if (settled) return;
       try {
@@ -44,25 +64,31 @@ function runCmd(file, args, opts = {}) {
       } catch (_) {
         /* ignore */
       }
-      stderr += '\n(命令执行超时)';
+      stderrBufs.push(Buffer.from('\n(命令执行超时)', 'utf8'));
     }, opts.timeout || 20000);
     child.stdout.on('data', (d) => {
-      if (stdout.length < 200000) stdout += d.toString('utf8');
+      if (stdoutBytes < 200000) {
+        stdoutBufs.push(d);
+        stdoutBytes += d.length;
+      }
     });
     child.stderr.on('data', (d) => {
-      if (stderr.length < 200000) stderr += d.toString('utf8');
+      if (stderrBytes < 200000) {
+        stderrBufs.push(d);
+        stderrBytes += d.length;
+      }
     });
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: -1, stdout, stderr: stderr + '\n' + err.message });
+      resolve({ code: -1, stdout: decodeText(Buffer.concat(stdoutBufs)), stderr: decodeText(Buffer.concat(stderrBufs)) + '\n' + err.message });
     });
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code: code === null ? -1 : code, stdout, stderr });
+      resolve({ code: code === null ? -1 : code, stdout: decodeText(Buffer.concat(stdoutBufs)), stderr: decodeText(Buffer.concat(stderrBufs)) });
     });
     if (opts.input != null) child.stdin.write(opts.input);
     child.stdin.end();
@@ -405,8 +431,8 @@ public class AstraMouse {
 `;
 
 function psRun(script, env, timeout) {
-  return runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], {
-    env,
+  return runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_UTF8_PREFIX + script], {
+    env: { PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', ...(env || {}) },
     timeout: timeout || 30000,
   });
 }

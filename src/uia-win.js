@@ -51,7 +51,7 @@ const b64 = Buffer.from(JSON.stringify(p), 'utf8').toString('base64');
 
 const ps = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
-$OutputEncoding = [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -AssemblyName System.Windows.Forms

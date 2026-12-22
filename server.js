@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn } = require('child_process');
-const { chat, chatStream } = require('./src/providers');
+const providers = require('./src/providers');
+const { chat, chatStream } = providers;
 const { listTools, executeTool } = require('./src/tools');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
@@ -18,7 +19,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.10.0';
+const VERSION = '0.11.0';
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
@@ -34,6 +35,8 @@ function normalizeModelId(item, type) {
 // 按连接信息拉取该接口下可用的模型列表（OpenAI 兼容 / Anthropic / Gemini）
 async function listProviderModels(provider) {
   const type = String((provider && provider.type) || 'openai').toLowerCase();
+  // GitHub Copilot 不是本地 Base URL 服务：先换取官方 Copilot Token，再请求官方 /models
+  if (type === 'copilot' || type === 'github-copilot') return await providers.copilot.listModels(provider);
   const baseRaw = String((provider && provider.baseUrl) || '').trim().replace(/\/+$/, '');
   const apiKey = String((provider && provider.apiKey) || '').trim();
   if (!baseRaw) throw new Error('请先填写 Base URL');
@@ -430,7 +433,7 @@ const server = http.createServer(async (req, res) => {
         home: os.homedir(),
         cwd: process.cwd(),
         node: process.version,
-        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'doctor'],
+        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'copilot-oauth', 'doctor'],
       });
     }
 
@@ -635,6 +638,26 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, models });
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err), models: [] });
+      }
+    }
+
+    // GitHub Copilot 官方账号授权（OAuth Device Flow）
+    if (req.method === 'POST' && pathname === '/api/copilot/device') {
+      try {
+        const out = await providers.copilot.startDeviceFlow();
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/copilot/poll') {
+      try {
+        const body = await readJsonBody(req);
+        const out = await providers.copilot.pollDeviceFlow(body.device_code || body.deviceCode);
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
       }
     }
 

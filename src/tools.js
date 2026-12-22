@@ -442,25 +442,55 @@ function listTools() {
 
 const MAX_BUF_BYTES = 1024 * 1024; // 1MB 收集上限
 
+// Windows 上部分外部命令（python / cmd / 旧工具）仍会按系统 OEM 代码页（中文系统为 GBK/936）输出；
+// 先按 UTF-8 解码，如果出现大量替换字符再按 GBK 兜底，避免中文乱码。
+function decodeProcessOutput(buf) {
+  if (!Buffer.isBuffer(buf)) buf = Buffer.from(String(buf || ''), 'utf8');
+  const utf8 = buf.toString('utf8');
+  if (process.platform !== 'win32' || !utf8) return utf8;
+  const bad = (utf8.match(/\uFFFD/g) || []).length;
+  if (bad === 0) return utf8;
+  try {
+    const gbk = new TextDecoder('gbk').decode(buf);
+    if (gbk && !gbk.includes('\uFFFD')) return gbk;
+  } catch (_) {
+    /* TextDecoder 不支持 gbk 时保持 UTF-8 结果 */
+  }
+  return utf8;
+}
+
+// Windows PowerShell 5.1 默认按 OEM 代码页输出，Node 按 UTF-8 读取会乱码；
+// 在每条命令前统一把控制台输出编码切到 UTF-8。
+const WIN_UTF8_PREFIX =
+  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding; ';
+
 function runCommand(command, cwd, timeoutMs) {
   return new Promise((resolve) => {
     const isWin = process.platform === 'win32';
     const shell = isWin ? 'powershell.exe' : '/bin/bash';
-    const args = isWin ? ['-NoProfile', '-Command', command] : ['-c', command];
+    const args = isWin ? ['-NoProfile', '-Command', WIN_UTF8_PREFIX + command] : ['-c', command];
     const workDir = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
+    const env = { ...process.env };
+    if (isWin) {
+      // 让 Python 等工具也统一以 UTF-8 输出
+      env.PYTHONIOENCODING = 'utf-8';
+      env.PYTHONUTF8 = '1';
+    }
     let child;
     try {
       child = spawn(shell, args, {
         cwd: workDir,
-        env: process.env,
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
       resolve(`命令启动失败：${err.message}`);
       return;
     }
-    let stdout = '';
-    let stderr = '';
+    let stdoutBufs = [];
+    let stderrBufs = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
     let timedOut = false;
 
@@ -468,6 +498,8 @@ function runCommand(command, cwd, timeoutMs) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const stdout = decodeProcessOutput(Buffer.concat(stdoutBufs));
+      const stderr = decodeProcessOutput(Buffer.concat(stderrBufs));
       const parts = [`exit_code: ${extra}`];
       if (stdout) parts.push(`[stdout]\n${stdout}`);
       if (stderr) parts.push(`[stderr]\n${stderr}`);
@@ -487,13 +519,19 @@ function runCommand(command, cwd, timeoutMs) {
     }, timeoutMs || 120000);
 
     child.stdout.on('data', (d) => {
-      if (stdout.length < MAX_BUF_BYTES) stdout += d.toString('utf8');
+      if (stdoutBytes < MAX_BUF_BYTES) {
+        stdoutBufs.push(d);
+        stdoutBytes += d.length;
+      }
     });
     child.stderr.on('data', (d) => {
-      if (stderr.length < MAX_BUF_BYTES) stderr += d.toString('utf8');
+      if (stderrBytes < MAX_BUF_BYTES) {
+        stderrBufs.push(d);
+        stderrBytes += d.length;
+      }
     });
     child.on('error', (err) => {
-      stderr += `\n启动错误：${err.message}`;
+      stderrBufs.push(Buffer.from(`\n启动错误：${err.message}`, 'utf8'));
       finish('1');
     });
     child.on('close', (code) => {

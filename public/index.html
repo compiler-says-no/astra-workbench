@@ -136,14 +136,28 @@
                   <option value="openai">OpenAI 兼容（DeepSeek / 通义 / Kimi / GLM…）</option>
                   <option value="anthropic">Anthropic Claude</option>
                   <option value="gemini">Google Gemini</option>
+                  <option value="copilot">GitHub Copilot（GitHub 账号授权）</option>
                 </select>
               </label>
-              <label class="full">Base URL
+              <label class="full" id="pfBaseUrlField">Base URL
                 <input id="pfBaseUrl" placeholder="https://api.deepseek.com/v1" />
               </label>
-              <label class="full">API Key
+              <label class="full"><span id="pfApiKeyLabel">API Key</span>
                 <input id="pfApiKey" type="password" placeholder="sk-..." autocomplete="off" />
               </label>
+              <div id="copilotAuthBox" class="full copilot-auth hidden">
+                <div class="copilot-auth-title">GitHub Copilot 官方账号接入 <span class="pf-hint">不是本地模型：无需本地代理，授权令牌只保存在本机</span></div>
+                <div class="copilot-auth-row">
+                  <button id="copilotLoginBtn" type="button" class="btn primary">使用 GitHub 账号登录</button>
+                  <a id="copilotDeviceLink" class="btn hidden" href="https://github.com/login/device" target="_blank" rel="noopener">打开 GitHub 验证页面</a>
+                  <button id="copilotCopyCode" type="button" class="btn hidden">复制验证码</button>
+                  <span id="copilotAuthMsg" class="pf-hint">点击登录后会在 GitHub 获取授权，自动填入下方令牌</span>
+                </div>
+                <div id="copilotDeviceBox" class="copilot-device hidden">
+                  验证码：<code id="copilotUserCode"></code>
+                  <span class="pf-hint">在打开的 GitHub 页面输入验证码并授权；完成后这里会自动显示已登录。</span>
+                </div>
+              </div>
               <label class="full">模型名称
                 <div class="model-pick-row">
                   <input id="pfModel" list="pfModelOptions" placeholder="deepseek-chat" />
@@ -371,7 +385,7 @@
             <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
             <label class="sd-chk sd-voice-row" title="语音识别引擎：Apple 本机识别（系统自带、零下载、中文）或 Whisper（whisper-cli + 本地模型，更准；仅 macOS）">语音引擎
               <select id="sdVoiceEngine" class="sd-mode-select">
-                <option value="apple">Apple 本机识别</option>
+                <option value="apple">系统本机识别（Apple / Windows）</option>
               </select>
               <span id="sdVoiceStatus" class="sd-voice-status"></span>
             </label>

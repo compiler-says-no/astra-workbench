@@ -6,7 +6,7 @@
 const LS_KEY = 'astra_workbench_v1';
 
 const PRESETS = {
-  copilot: { name: 'GitHub Copilot', type: 'openai', baseUrl: 'http://localhost:4141/v1', model: 'gpt-6.3-astra', vision: true },
+  copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
   deepseek: { name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', vision: true },
   qwen: { name: '通义千问', type: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen4-max', vision: true },
   kimi: { name: 'Kimi', type: 'openai', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.1-pro', vision: true },
@@ -131,7 +131,16 @@ const el = {
   pfName: $('pfName'),
   pfType: $('pfType'),
   pfBaseUrl: $('pfBaseUrl'),
+  pfBaseUrlField: $('pfBaseUrlField'),
+  copilotAuthBox: $('copilotAuthBox'),
+  copilotLoginBtn: $('copilotLoginBtn'),
+  copilotDeviceLink: $('copilotDeviceLink'),
+  copilotCopyCode: $('copilotCopyCode'),
+  copilotAuthMsg: $('copilotAuthMsg'),
+  copilotDeviceBox: $('copilotDeviceBox'),
+  copilotUserCode: $('copilotUserCode'),
   pfApiKey: $('pfApiKey'),
+  pfApiKeyLabel: $('pfApiKeyLabel'),
   pfModel: $('pfModel'),
   pfModelSelect: $('pfModelSelect'),
   pfModelOptions: $('pfModelOptions'),
@@ -333,6 +342,20 @@ function loadState() {
     // 旧版本存档补全字段 + 旧预设模型名自动升级到新模型
     for (const p of state.profiles) {
       if (!Array.isArray(p.models)) p.models = [];
+      // 旧版 GitHub Copilot 配置指向 localhost:4141 本地代理：自动迁移为官方 GitHub 账号授权
+      if (p.type === 'github-copilot') p.type = 'copilot';
+      if (p.id === 'pf_copilot' || p.name === 'GitHub Copilot') {
+        const oldLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(p.baseUrl || '');
+        if (p.type !== 'copilot' && (oldLocal || !p.baseUrl)) {
+          p.type = 'copilot';
+          p.baseUrl = '';
+          // 旧版让用户填的 dummy/任意 Key 不是 GitHub 令牌，清空避免误用
+          if (!/^(ghu_|gho_|ghp_|github_pat_)/.test(String(p.apiKey || '').trim())) p.apiKey = '';
+          p.models = [];
+        } else if (p.type === 'copilot') {
+          p.baseUrl = '';
+        }
+      }
       if (p.vision === undefined) {
         const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
         p.vision = key ? PRESETS[key].vision !== false : true;
@@ -1583,10 +1606,131 @@ function renderModelPicker(models, current) {
   }
 }
 
+const COPILOT_LOGIN = { active: false, deviceCode: '', timer: null };
+
+function stopCopilotLogin(message) {
+  COPILOT_LOGIN.active = false;
+  COPILOT_LOGIN.deviceCode = '';
+  if (COPILOT_LOGIN.timer) {
+    clearTimeout(COPILOT_LOGIN.timer);
+    COPILOT_LOGIN.timer = null;
+  }
+  if (el.copilotLoginBtn) el.copilotLoginBtn.disabled = false;
+  if (message && el.copilotAuthMsg) {
+    el.copilotAuthMsg.className = 'pf-hint ' + (/成功|已登录/.test(message) ? 'ok' : 'bad');
+    el.copilotAuthMsg.textContent = message;
+  }
+}
+
+function syncProfileTypeUi() {
+  const isCopilot = el.pfType && el.pfType.value === 'copilot';
+  if (el.pfBaseUrlField) el.pfBaseUrlField.classList.toggle('hidden', isCopilot);
+  if (el.copilotAuthBox) el.copilotAuthBox.classList.toggle('hidden', !isCopilot);
+  if (el.pfApiKeyLabel) el.pfApiKeyLabel.textContent = isCopilot ? 'GitHub 授权令牌（登录后自动填入，也可手动粘贴）' : 'API Key';
+  if (el.pfApiKey) el.pfApiKey.placeholder = isCopilot ? '点击上方「使用 GitHub 账号登录」自动填入' : 'sk-...';
+  if (!isCopilot) {
+    if (COPILOT_LOGIN.active) stopCopilotLogin('');
+    return;
+  }
+  if (!COPILOT_LOGIN.active) {
+    const hasKey = Boolean(el.pfApiKey && el.pfApiKey.value.trim());
+    if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = hasKey ? '重新登录 GitHub' : '使用 GitHub 账号登录';
+    if (el.copilotAuthMsg) {
+      el.copilotAuthMsg.className = 'pf-hint' + (hasKey ? ' ok' : '');
+      el.copilotAuthMsg.textContent = hasKey
+        ? '已填入 GitHub 授权令牌（如需切换账号可点击重新登录）'
+        : '点击登录后会在 GitHub 获取授权，自动填入下方令牌';
+    }
+    if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
+    if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
+    if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
+  }
+}
+
+async function startCopilotLogin() {
+  if (!el.copilotLoginBtn) return;
+  if (COPILOT_LOGIN.active) return;
+  stopCopilotLogin('');
+  COPILOT_LOGIN.active = true;
+  el.copilotLoginBtn.disabled = true;
+  el.copilotAuthMsg.className = 'pf-hint';
+  el.copilotAuthMsg.textContent = '正在向 GitHub 请求登录验证码…';
+  if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
+  if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
+  if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
+  try {
+    const d = await postJson('/api/copilot/device', {});
+    if (!d || !d.ok) throw new Error((d && d.error) || '获取 GitHub 验证码失败');
+    if (!COPILOT_LOGIN.active) return;
+    COPILOT_LOGIN.deviceCode = d.device_code;
+    if (el.copilotUserCode) el.copilotUserCode.textContent = d.user_code;
+    if (el.copilotDeviceBox) el.copilotDeviceBox.classList.remove('hidden');
+    if (el.copilotCopyCode) el.copilotCopyCode.classList.remove('hidden');
+    if (el.copilotDeviceLink) {
+      el.copilotDeviceLink.href = d.verification_uri_complete || d.verification_uri || 'https://github.com/login/device';
+      el.copilotDeviceLink.classList.remove('hidden');
+    }
+    el.copilotAuthMsg.textContent = '请打开 GitHub 页面并输入验证码完成授权，正在等待授权…';
+    const deadline = Date.now() + (Number(d.expires_in) || 900) * 1000;
+    let interval = Math.max(2, Number(d.interval) || 5);
+    const code = d.device_code;
+    const tick = async () => {
+      if (!COPILOT_LOGIN.active || COPILOT_LOGIN.deviceCode !== code) return;
+      if (Date.now() > deadline) {
+        stopCopilotLogin('GitHub 验证码已过期，请重新点击登录');
+        if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
+        if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
+        if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
+        if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = '使用 GitHub 账号登录';
+        return;
+      }
+      try {
+        const r = await postJson('/api/copilot/poll', { device_code: code });
+        if (!COPILOT_LOGIN.active || COPILOT_LOGIN.deviceCode !== code) return;
+        if (!r || !r.ok) throw new Error((r && r.error) || 'GitHub 授权失败');
+        if (r.status === 'authorized') {
+          const token = String(r.token || '');
+          el.pfApiKey.value = token;
+          const p = state.profiles.find((x) => x.id === EDITING_PROFILE_ID);
+          if (p) {
+            p.apiKey = token;
+            if (p.type !== 'copilot') p.type = 'copilot';
+            p.baseUrl = '';
+            save();
+          }
+          stopCopilotLogin('已登录 GitHub Copilot，授权令牌已自动填入并保存；可点「拉取模型列表」选择模型');
+          if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
+          if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
+          if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
+          if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = '重新登录 GitHub';
+          renderProfileTabs();
+          toast('GitHub Copilot 授权成功');
+          return;
+        }
+        if (r.status === 'pending') {
+          interval = Math.max(2, Number(r.interval) || interval);
+          COPILOT_LOGIN.timer = setTimeout(tick, interval * 1000);
+          return;
+        }
+        throw new Error('GitHub 返回了未知的授权状态');
+      } catch (err) {
+        if (!COPILOT_LOGIN.active || COPILOT_LOGIN.deviceCode !== code) return;
+        stopCopilotLogin('GitHub 登录失败：' + ((err && err.message) || String(err)));
+        if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = '重新登录 GitHub';
+      }
+    };
+    COPILOT_LOGIN.timer = setTimeout(tick, interval * 1000);
+  } catch (err) {
+    stopCopilotLogin('获取 GitHub 验证码失败：' + ((err && err.message) || String(err)));
+  }
+}
+
 function loadProfileForm(p) {
   if (!p) return;
+  if (COPILOT_LOGIN.active) stopCopilotLogin('');
   el.pfName.value = p.name || '';
-  el.pfType.value = p.type || 'openai';
+  el.pfType.value = p.type === 'github-copilot' ? 'copilot' : p.type || 'openai';
+  if (!el.pfType.value) el.pfType.value = 'openai';
   el.pfBaseUrl.value = p.baseUrl || '';
   el.pfApiKey.value = p.apiKey || '';
   el.pfModel.value = p.model || '';
@@ -1597,11 +1741,18 @@ function loadProfileForm(p) {
   el.testResult.textContent = '';
   el.testResult.className = 'test-result';
   renderModelPicker(Array.isArray(p.models) ? p.models : [], p.model || '');
+  syncProfileTypeUi();
 }
 
 async function fetchProviderModels() {
   const p = formToProfile();
-  if (!p.baseUrl) {
+  const isCopilot = p.type === 'copilot' || p.type === 'github-copilot';
+  if (isCopilot && !p.apiKey) {
+    el.modelFetchHint.className = 'pf-hint bad';
+    el.modelFetchHint.textContent = '请先点击「使用 GitHub 账号登录」完成 GitHub Copilot 授权';
+    return;
+  }
+  if (!isCopilot && !p.baseUrl) {
     el.modelFetchHint.className = 'pf-hint bad';
     el.modelFetchHint.textContent = '请先填写 Base URL';
     return;
@@ -1610,7 +1761,7 @@ async function fetchProviderModels() {
   const oldText = el.fetchModels.textContent;
   el.fetchModels.textContent = '拉取中…';
   el.modelFetchHint.className = 'pf-hint';
-  el.modelFetchHint.textContent = `正在从 ${p.baseUrl} 拉取可用模型…`;
+  el.modelFetchHint.textContent = isCopilot ? '正在通过 GitHub Copilot 官方接口拉取可用模型…' : `正在从 ${p.baseUrl} 拉取可用模型…`;
   try {
     const data = await postJson('/api/provider/models', { provider: p });
     if (!data || !data.ok) throw new Error((data && data.error) || '拉取失败');
@@ -1634,10 +1785,11 @@ async function fetchProviderModels() {
 }
 
 function formToProfile() {
+  const type = el.pfType.value;
   return {
     name: el.pfName.value.trim() || '未命名模型',
-    type: el.pfType.value,
-    baseUrl: el.pfBaseUrl.value.trim(),
+    type,
+    baseUrl: type === 'copilot' ? '' : el.pfBaseUrl.value.trim(),
     apiKey: el.pfApiKey.value.trim(),
     model: el.pfModel.value.trim(),
     maxTokens: el.pfMaxTokens.value.trim(),
@@ -1975,6 +2127,11 @@ async function testConnection() {
   if (!p.model) {
     el.testResult.className = 'test-result bad';
     el.testResult.textContent = '请先填写模型名称';
+    return;
+  }
+  if (p.type === 'copilot' && !p.apiKey) {
+    el.testResult.className = 'test-result bad';
+    el.testResult.textContent = '请先点击「使用 GitHub 账号登录」完成 GitHub Copilot 授权';
     return;
   }
   el.testResult.className = 'test-result';
@@ -2318,6 +2475,11 @@ function bindEvents() {
       toast('请填写模型名称');
       return;
     }
+    const formType = el.pfType.value;
+    if (formType === 'copilot' && !el.pfApiKey.value.trim()) {
+      toast('请先点击「使用 GitHub 账号登录」完成 GitHub Copilot 授权');
+      return;
+    }
     Object.assign(p, formToProfile());
     if (FORM_MODELS.length) p.models = FORM_MODELS.slice();
     state.activeProfileId = p.id; // 保存后直接切换为当前使用模型
@@ -2333,6 +2495,23 @@ function bindEvents() {
   el.pfModelSelect.addEventListener('change', () => {
     const v = el.pfModelSelect.value;
     if (v) el.pfModel.value = v;
+  });
+  el.pfType.addEventListener('change', () => {
+    if (el.pfType.value === 'copilot') {
+      el.pfBaseUrl.value = '';
+      el.pfModel.placeholder = 'gpt-6.3-astra';
+    } else {
+      el.pfModel.placeholder = 'deepseek-chat';
+    }
+    syncProfileTypeUi();
+  });
+  el.copilotLoginBtn.addEventListener('click', startCopilotLogin);
+  el.copilotCopyCode.addEventListener('click', async () => {
+    const code = (el.copilotUserCode && el.copilotUserCode.textContent) || '';
+    if (code && (await copyText(code))) toast('已复制 GitHub 验证码');
+  });
+  el.pfApiKey.addEventListener('input', () => {
+    if (el.pfType.value === 'copilot' && !COPILOT_LOGIN.active) syncProfileTypeUi();
   });
   el.testProfile.addEventListener('click', testConnection);
 
@@ -2380,7 +2559,7 @@ function bindEvents() {
     save();
     renderProfileTabs();
     loadProfileForm(np);
-    toast(`已添加「${name}」，填写 API Key 后点保存即可`);
+    toast(preset.type === 'copilot' ? `已添加「${name}」，点击「使用 GitHub 账号登录」授权即可` : `已添加「${name}」，填写 API Key 后点保存即可`);
   });
 
   el.saveSettings.addEventListener('click', () => {

@@ -1072,3 +1072,32 @@ summary:focus-visible, [tabindex]:focus-visible {
 .model-group-title .model-opt-badge { margin-left: auto; }
 .model-opt.model-sub { padding-left: 18px; }
 .model-opt.model-sub .model-opt-name { font-weight: 500; }
+
+/* GitHub Copilot 官方账号授权面板 */
+.copilot-auth {
+  grid-column: 1 / -1;
+  border: 1px solid rgba(124, 108, 255, 0.35);
+  background: rgba(124, 108, 255, 0.08);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.copilot-auth.hidden { display: none; }
+.copilot-auth-title { font-size: 13px; font-weight: 600; color: #e6e8f2; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.copilot-auth-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.copilot-auth-row a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.copilot-device { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: #c4c9d8; }
+.copilot-device.hidden { display: none; }
+.copilot-device code {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 16px;
+  letter-spacing: 2px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: #0d1019;
+  border: 1px solid var(--border-2, #2a3044);
+  color: #fff;
+  user-select: all;
+}

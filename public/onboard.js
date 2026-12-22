@@ -14,6 +14,16 @@
   let testing = false;
   let pollTimer = null;
   let el = {};
+  let obCopilotLogin = { active: false, timer: null, code: '' };
+
+  function stopObCopilotLogin() {
+    obCopilotLogin.active = false;
+    obCopilotLogin.code = '';
+    if (obCopilotLogin.timer) {
+      clearTimeout(obCopilotLogin.timer);
+      obCopilotLogin.timer = null;
+    }
+  }
 
   function $(id) {
     return document.getElementById(id);
@@ -61,6 +71,7 @@
 
   function profileHint(p) {
     if (!p) return '';
+    if (p.type === 'copilot' || p.type === 'github-copilot') return p.apiKey ? '已登录 GitHub' : '需 GitHub 账号授权';
     const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
     if (local) return '本机服务，无需 Key';
     if (p.apiKey) return '已配置 Key';
@@ -181,24 +192,32 @@
   function renderEditor(pid) {
     const box = $('obEditor');
     if (!box) return;
+    stopObCopilotLogin();
     const p = allProfiles().find((x) => x.id === pid);
     if (!p) {
       box.innerHTML = '';
       return;
     }
+    const isCopilot = p.type === 'copilot' || p.type === 'github-copilot';
     box.innerHTML =
       '<div class="ob-editor">' +
-      '  <div class="ob-editor-t">配置「' + esc(p.name) + '」<span class="ob-muted">Key 只存本机</span></div>' +
+      '  <div class="ob-editor-t">配置「' + esc(p.name) + '」<span class="ob-muted">' + (isCopilot ? 'GitHub 官方账号授权 · 令牌只存本机' : 'Key 只存本机') + '</span></div>' +
       '  <div class="ob-form">' +
-      '    <label>模型名<input id="obPfModel" value="' + esc(p.model || '') + '" placeholder="例如 deepseek-chat" /></label>' +
-      '    <label>Base URL<input id="obPfUrl" value="' + esc(p.baseUrl || '') + '" placeholder="https://…" /></label>' +
-      '    <label class="wide">API Key<input id="obPfKey" type="password" value="' + esc(p.apiKey || '') + '" placeholder="sk-…" /></label>' +
+      '    <label>模型名<input id="obPfModel" value="' + esc(p.model || '') + '" placeholder="' + (isCopilot ? '例如 gpt-6.3-astra' : '例如 deepseek-chat') + '" /></label>' +
+      (isCopilot ? '' : '    <label>Base URL<input id="obPfUrl" value="' + esc(p.baseUrl || '') + '" placeholder="https://…" /></label>') +
+      '    <label class="wide">' + (isCopilot ? 'GitHub 授权令牌' : 'API Key') + '<input id="obPfKey" type="password" value="' + esc(p.apiKey || '') + '" placeholder="' + (isCopilot ? '点击下方「使用 GitHub 账号登录」自动填入，也可粘贴 GitHub Token' : 'sk-…') + '" /></label>' +
       '  </div>' +
+      (isCopilot
+        ? '  <div class="ob-editor-btns"><button id="obCopilotLogin" class="btn primary">使用 GitHub 账号登录</button><span id="obCopilotRes" class="ob-test"></span></div>' +
+          '  <div id="obCopilotDevice" class="ob-cmd hidden" style="margin-top:8px"></div>' +
+          '  <div class="ob-muted" style="margin-top:6px">GitHub Copilot 不是本地模型：无需 Base URL 和本地代理，授权后可直接拉取官方模型并对话。</div>'
+        : '') +
       '  <label class="ob-chk"><input id="obPfVision" type="checkbox"' + (p.vision !== false ? ' checked' : '') + '/> 支持看图（视觉模型）</label>' +
       '  <div class="ob-editor-btns"><button id="obPfTest" class="btn">测试连接</button><span id="obPfTestRes" class="ob-test"></span></div>' +
       '</div>';
     const bind = (id, key) => {
       const input = $(id);
+      if (!input) return;
       input.addEventListener('input', () => {
         p[key] = input.value.trim();
         save();
@@ -212,13 +231,95 @@
       save();
     });
     $('obPfTest').addEventListener('click', () => testProfile(p));
+    if (isCopilot) {
+      const loginBtn = $('obCopilotLogin');
+      const loginMsg = $('obCopilotRes');
+      const devBox = $('obCopilotDevice');
+      loginBtn.addEventListener('click', async () => {
+        if (obCopilotLogin.active) return;
+        stopObCopilotLogin();
+        obCopilotLogin.active = true;
+        loginBtn.disabled = true;
+        loginMsg.textContent = '正在获取 GitHub 验证码…';
+        loginMsg.className = 'ob-test';
+        try {
+          const d = await postJson('/api/copilot/device', {});
+          if (!d || !d.ok) throw new Error((d && d.error) || '获取 GitHub 验证码失败');
+          if (!obCopilotLogin.active) return;
+          obCopilotLogin.code = d.device_code;
+          devBox.classList.remove('hidden');
+          devBox.innerHTML =
+            '验证码：<code>' + esc(d.user_code) + '</code> ' +
+            '<a href="' + esc(d.verification_uri_complete || d.verification_uri || 'https://github.com/login/device') + '" target="_blank" rel="noopener">打开 GitHub 验证页面</a>' +
+            '<div class="ob-muted" style="margin-top:6px">在 GitHub 页面输入验证码并授权，完成后这里会自动填入令牌。</div>';
+          loginMsg.textContent = '等待在 GitHub 完成授权…';
+          const deadline = Date.now() + (Number(d.expires_in) || 900) * 1000;
+          let interval = Math.max(2, Number(d.interval) || 5);
+          const code = d.device_code;
+          const tick = async () => {
+            if (!obCopilotLogin.active || obCopilotLogin.code !== code) return;
+            if (Date.now() > deadline) {
+              stopObCopilotLogin();
+              loginBtn.disabled = false;
+              loginMsg.textContent = '✗ GitHub 验证码已过期，请重新点击登录';
+              loginMsg.className = 'ob-test err';
+              return;
+            }
+            try {
+              const r = await postJson('/api/copilot/poll', { device_code: code });
+              if (!obCopilotLogin.active || obCopilotLogin.code !== code) return;
+              if (!r || !r.ok) throw new Error((r && r.error) || 'GitHub 授权失败');
+              if (r.status === 'authorized') {
+                p.apiKey = String(r.token || '');
+                p.baseUrl = '';
+                save();
+                const keyInput = $('obPfKey');
+                if (keyInput) keyInput.value = p.apiKey;
+                stopObCopilotLogin();
+                loginBtn.disabled = false;
+                loginBtn.textContent = '重新登录 GitHub';
+                loginMsg.textContent = '✓ 已登录 GitHub Copilot';
+                loginMsg.className = 'ob-test ok';
+                devBox.classList.add('hidden');
+                toast('GitHub Copilot 授权成功');
+                return;
+              }
+              if (r.status === 'pending') {
+                interval = Math.max(2, Number(r.interval) || interval);
+                obCopilotLogin.timer = setTimeout(tick, interval * 1000);
+                return;
+              }
+              throw new Error('GitHub 返回了未知的授权状态');
+            } catch (err) {
+              if (!obCopilotLogin.active || obCopilotLogin.code !== code) return;
+              stopObCopilotLogin();
+              loginBtn.disabled = false;
+              loginMsg.textContent = '✗ ' + String((err && err.message) || err).slice(0, 120);
+              loginMsg.className = 'ob-test err';
+            }
+          };
+          obCopilotLogin.timer = setTimeout(tick, interval * 1000);
+        } catch (err) {
+          stopObCopilotLogin();
+          loginBtn.disabled = false;
+          loginMsg.textContent = '✗ ' + String((err && err.message) || err).slice(0, 120);
+          loginMsg.className = 'ob-test err';
+        }
+      });
+    }
   }
 
   async function testProfile(p) {
     const out = $('obPfTestRes');
     if (!out || testing) return;
+    const isCopilot = p.type === 'copilot' || p.type === 'github-copilot';
+    if (isCopilot && !p.apiKey) {
+      out.textContent = '请先点击「使用 GitHub 账号登录」完成授权';
+      out.className = 'ob-test err';
+      return;
+    }
     const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
-    if (!local && !p.apiKey) {
+    if (!isCopilot && !local && !p.apiKey) {
       out.textContent = '请先填 API Key';
       out.className = 'ob-test err';
       return;
@@ -240,7 +341,7 @@
       );
       clearTimeout(timer);
       if (data && data.error) throw new Error(String(data.error));
-      const text = data && data.content ? String(data.content).trim() : 'OK';
+      const text = data && (data.text || data.content) ? String(data.text || data.content).trim() : 'OK';
       out.textContent = '✓ ' + (Date.now() - t0) + ' ms · ' + text.slice(0, 40);
       out.className = 'ob-test ok';
     } catch (e) {
@@ -504,18 +605,20 @@
         const ib = $('obInstallWhisper');
         if (ib) ib.addEventListener('click', installWhisperEngine);
       } else if (!binOk && st.platform !== 'darwin') {
-        warnBox.innerHTML = '<div class="ob-note ob-warn">Whisper 引擎目前只支持 macOS；Windows 请使用「Apple 本机识别」（系统自带语音识别）。</div>';
+        warnBox.innerHTML = '<div class="ob-note ob-warn">Whisper 引擎目前只支持 macOS；Windows 请使用「Windows 系统语音识别」（系统自带语音识别）。</div>';
       } else {
         warnBox.innerHTML = '';
       }
     }
 
-    const appleActive = st.engine !== 'whisper';
+    const isMac = st.platform === 'darwin';
+    const localEngineName = isMac ? 'Apple 本机识别' : 'Windows 系统语音识别';
+    const appleActive = isMac && st.engine !== 'whisper';
     let html = '';
-    // Apple 本机
+    // 系统本机识别
     html +=
       '<div class="ob-row ob-vrow" data-id="apple">' +
-      '  <div class="ob-row-main"><div class="ob-row-t">Apple 本机识别 <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">macOS 语音框架 · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
+      '  <div class="ob-row-main"><div class="ob-row-t">' + localEngineName + ' <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">' + (isMac ? 'macOS 语音框架' : 'Windows 语音识别') + ' · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
       '  <div class="ob-row-status">' + (appleActive ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已就绪</span>') + '</div>' +
       '  <div class="ob-row-btns">' + (appleActive ? '' : '<button class="btn ob-sm" data-use="apple">使用</button>') + '</div>' +
       '</div>';
@@ -534,7 +637,7 @@
         btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">使用</button>';
       } else {
         status = '<span class="ob-badge no">未下载</span>';
-        const dis = !binOk || downloadingAny || vsBusy ? ' disabled' : '';
+        const dis = !isMac || !binOk || downloadingAny || vsBusy ? ' disabled' : '';
         btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>下载 ' + esc(m.sizeLabel) + '</button>';
       }
       html +=
@@ -565,7 +668,7 @@
       const r = await d.voiceSet(patch);
       if (r && r.status) vsState = r.status;
       if (r && !r.ok) toast((r && r.error) || '切换失败');
-      else toast(patch.engine === 'whisper' ? '语音引擎：Whisper' : '语音引擎：Apple 本机识别');
+      else toast(patch.engine === 'whisper' ? '语音引擎：Whisper' : '语音引擎：系统本机识别');
       if (cur === 3) renderVoiceRows();
     } finally {
       vsBusy = false;

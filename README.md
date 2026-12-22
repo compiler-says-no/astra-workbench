@@ -77,7 +77,7 @@ node server.js
 
 | 预设 | 接口类型 | 默认 Base URL | 默认模型 | 默认图片输入 |
 | --- | --- | --- | --- | --- |
-| GitHub Copilot | OpenAI 兼容（本地代理） | `http://localhost:4141/v1` | `gpt-6.3-astra` | 开 |
+| GitHub Copilot | GitHub Copilot（官方账号授权） | 官方接口（自动获取） | `gpt-6.3-astra` | 开 |
 | DeepSeek | OpenAI 兼容 | `https://api.deepseek.com/v1` | `deepseek-flash` | 开 |
 | 通义千问 | OpenAI 兼容 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen4-max` | 开 |
 | Kimi | OpenAI 兼容 | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro` | 开 |
@@ -89,26 +89,20 @@ node server.js
 
 模型名称、Base URL、最大输出 Tokens 都可以在设置里随时改，方便跟上各家新版本的迭代；旧版本保存的旧模型名（如 `deepseek-chat`、`qwen-plus`、`claude-sonnet-4-5`）打开新版本时会自动升级成上表的新名字。
 
-### 接入 GitHub Copilot（使用公司/个人的 GPT-6.3 Astra）
+### 接入 GitHub Copilot（GitHub 账号授权，无需本地代理）
 
-GitHub Copilot 本身没有对外的 OpenAI 兼容 API，需要用本地代理 `copilot-api` 把 Copilot 订阅转成本机接口（默认 `http://localhost:4141/v1`）：
+GitHub Copilot 属于需要账号授权的云端服务（不是本地模型）：Astra 工作台内置 GitHub OAuth 设备授权流程，直接用你的 GitHub 账号登录，换取短效 Copilot Token 后访问官方 `api.githubcopilot.com` 接口，**不再需要安装 `copilot-api`、也不用启动 `localhost:4141` 本地代理**。
 
 1. **订阅要求**：GPT-6.3 Astra 仅对 Copilot **Pro+ / Max / Business / Enterprise** 开放（Pro、Free、Student 选不到）；公司 Business / Enterprise 账号需要管理员在 Copilot 模型策略里启用该模型。若看不到这个模型，可先用 `gpt-6.2-astra` 或 Claude Sonnet 试。
-2. **安装 Node.js**（仅公司 Windows 电脑需要；本机 Mac 已装好）：到 https://nodejs.org/ 下载 LTS 安装包，或在 PowerShell 执行 `winget install OpenJS.NodeJS.LTS`，装完新开一个窗口，用 `node -v`、`npm -v` 确认。
-3. **启动代理并登录**（会自动安装 `copilot-api`，首次需联网几十秒）：
-   - **Windows**：双击 `start-copilot.bat`；公司 Business 账号在命令行执行 `start-copilot.bat business`，Enterprise 执行 `start-copilot.bat enterprise`。
-   - **macOS**：双击 `start-copilot.command`（或 `./start-copilot.command business`）。
-   首次会显示设备码，用浏览器打开 https://github.com/login/device 输入设备码，用公司 GitHub 账号授权。这个窗口要一直开着。
-4. **在工作台里选择模型**：打开 ⚙ 模型与设置，点「GitHub Copilot」配置页（或从「按预设添加」里加），API Key 随意填 `dummy`，点「测试连接」→ 看到 pong 后点「保存配置」，顶栏切换到 GitHub Copilot 即可。
-5. 模型名可改成 `gpt-6.3-astra`、`gpt-6.2-astra` 或 Copilot 里可用的其他模型（如 `claude-sonnet-4-6`）。
+2. **登录授权**：打开 ⚙「模型与设置 → 模型配置 → GitHub Copilot」（首次向导的模型页也支持），接口类型选 **GitHub Copilot（GitHub 账号授权）**，点「使用 GitHub 账号登录」，页面会显示 8 位验证码和「打开 GitHub 验证页面」按钮；在 GitHub 输入验证码并授权后，工作台会自动填入 GitHub 授权令牌并保存（令牌只保存在本机）。
+3. **拉取模型并测试**：点「拉取模型列表」会从 Copilot 官方接口拉取你账号可用的模型（如 `gpt-6.3-astra`、`gpt-6.2-astra`、`claude-sonnet-4-6` 等），在下拉框选择或手动填写模型名，点「测试连接」看到 pong 后保存配置，顶部模型菜单即可切换使用。
+4. 也可以手动粘贴已有的 GitHub Token（`ghu_…` / `ghp_…`）到「GitHub 授权令牌」输入框；如果令牌过期或切换账号，重新点「使用 GitHub 账号登录」即可。旧版本保存的 `localhost:4141` Copilot 配置打开新版本时会自动迁移为官方授权配置，继续使用旧本地代理的用户可以自行按「自定义接口」新建 OpenAI 兼容配置。
 
-> Windows 常见问题：
-> - `npm install -g copilot-api` 很慢或报错：公司网络需要代理时，先在命令行设置 `set HTTPS_PROXY=http://代理地址:端口` 和 `set HTTP_PROXY=http://代理地址:端口`，再运行脚本；能访问 GitHub 的机器也可以先在别处装好。
-> - 提示 `copilot-api 不是内部或外部命令`：关掉窗口重新打开再试，脚本会自动把 `%APPDATA%\npm` 加入 PATH。
-> - 首次启动 Windows 防火墙弹窗时选择「允许」；设备码授权要在浏览器里登录被公司分配了 Copilot 席位的那个 GitHub 账号。
-> - 命令提示符里如果直接敲 `start-copilot.bat` 提示找不到，就在资源管理器里双击，或在项目文件夹地址栏输入 `cmd` 回车后再执行。
-
-> 注意：`copilot-api` 是社区第三方反向代理，不是 GitHub 官方 API；使用前请确认公司对 Copilot 凭据和第三方客户端的安全合规要求，不要在共享电脑上保留登录状态。若遇到「模型不支持 / 404」错误，优先切回 Copilot 里明确支持的模型名，或在终端加 `--verbose` 查看代理日志。
+> 常见问题：
+> - 提示「当前 GitHub 账号没有可用的 Copilot 权限（HTTP 403）」或「未开通 GitHub Copilot」：请确认浏览器登录的是已被分配 Copilot 席位的 GitHub 账号，并且该账号的 Copilot 订阅仍有效。
+> - 提示「GitHub 授权已失效」：令牌过期或被撤销，重新点击「使用 GitHub 账号登录」。
+> - 公司网络访问 GitHub 需要代理时，请确保系统/应用代理已配置；设备授权和 Copilot 官方接口都走 HTTPS。
+> - `start-copilot.bat` / `start-copilot.command` 仅保留给仍想使用社区 `copilot-api` 本地代理的用户，官方授权接入不需要运行它们。
 
 > **关于「图片输入」开关**：屏幕控制依赖模型「看图」。预置的最新模型（`gpt-6.3-astra`、`deepseek-flash`、`qwen4-max`、`kimi-k3.1-pro`、`glm-5.4`、`claude-sonnet-5-5`、`gemini-4-carbon` 等）都原生支持图片输入，保持勾选即可；如果换成不支持视觉的模型（如本地小模型），在设置里取消勾选该开关，截图只会以文字说明传给模型（能执行点击等操作，但模型看不到画面）。
 
@@ -145,15 +139,15 @@ GitHub Copilot 本身没有对外的 OpenAI 兼容 API，需要用本地代理 `
 
 | 安装包 | 适用系统 | 用法 |
 | --- | --- | --- |
-| `dist/Astra-Workbench-0.10.0-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
-| `dist/Astra-Workbench-0.10.0-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
-| `dist/Astra-Workbench-0.10.0-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+| `dist/Astra-Workbench-0.11.0-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
+| `dist/Astra-Workbench-0.11.0-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `dist/Astra-Workbench-0.11.0-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
 
 使用说明：
 
 - 桌面版用内置窗口打开 `http://127.0.0.1:3210`；如果这个端口上已经有 Astra 服务在跑（例如浏览器版），会直接复用它。
 - 桌面版的数据（对话、API Key、`AGENTS.md`、操作日志、文件备份）放在 Electron 用户目录：macOS 为 `~/Library/Application Support/Astra 工作台/data`（界面 localStorage 也在该目录下），Windows 为 `%APPDATA%\Astra 工作台\data`。**浏览器版和桌面版的 localStorage 不互通**，第一次用桌面版需要重新填一次 API Key。
-- 桌面版本地服务仍只监听 `127.0.0.1`；GitHub Copilot 依然需要按上文先用 `start-copilot` 启动 `copilot-api` 本地代理（代理本身依赖 Node）。
+- 桌面版本地服务仍只监听 `127.0.0.1`；GitHub Copilot 已改为应用内 GitHub 账号授权（官方接口），无需再单独启动 `copilot-api` 本地代理。
 - 自己重新构建：
   ```bash
   npm install          # 安装 Electron 构建依赖；国内网络可前置 ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
@@ -372,7 +366,13 @@ npm test
 
 补充更新（v0.7.0）：新增首次启动设置向导（参照 Freefall 的首启引导）。第一次打开应用时不再直接进入待命模式，而是显示主窗口走一遍向导：① 欢迎 → ② 选择模型（内置各模型档案，可在线填 Key 并「测试连接」；自动检测本机 Ollama 已拉取的模型，一键启用「Ollama 本机」离线档案）→ ③ 权限（辅助功能 / 屏幕录制 / 麦克风实时状态，可直接请求权限、打开设置、重启应用）→ ④ 语音（本机 Apple 识别、可现场试录；开关「启动后语音待命」「语音播报结果」）→ ⑤ 屏幕范围（整个屏幕 / 仅当前窗口私有模式，并说明截图发给哪个模型）→ ⑥ 安全地试一试（内置练习窗口演示点击流程，不碰真实屏幕；也可在自己的屏幕上发起一次「只观察」任务；可选「先预览再执行」「登录时自动打开」）→ 完成。向导完成后才进入「顶部小图标 + 语音聆听」待命模式；之后可在「模型与设置 → 首次设置向导」里重新运行。
 
-补充更新（v0.10.0 · 同一连接多模型切换）：模型配置里新增「拉取模型列表」按钮，会按当前 Base URL / API Key / 接口类型请求 `/models`（兼容 OpenAI 兼容接口、Anthropic、Gemini，以及本机 GitHub Copilot 代理），拉取同一连接下所有可用模型并显示在下拉框中，可直接选择或继续手动填写模型名称；保存后会把模型列表缓存在该配置下，顶部模型下拉菜单按连接分组展示这些模型，点击即可在同一连接的不同模型之间切换。新增后端接口 `POST /api/provider/models`，`/api/info` 增加 `provider-model-list` 特性标记。
+补充更新（v0.10.0 · 同一连接多模型切换）：模型配置里新增「拉取模型列表」按钮，会按当前 Base URL / API Key / 接口类型请求 `/models`（兼容 OpenAI 兼容接口、Anthropic、Gemini，以及 GitHub Copilot 官方接口），拉取同一连接下所有可用模型并显示在下拉框中，可直接选择或继续手动填写模型名称；保存后会把模型列表缓存在该配置下，顶部模型下拉菜单按连接分组展示这些模型，点击即可在同一连接的不同模型之间切换。新增后端接口 `POST /api/provider/models`，`/api/info` 增加 `provider-model-list` 特性标记。
+
+补充更新（v0.11.0 · Windows 实测修复 + Copilot 官方授权）：
+- **修复 Windows 中文乱码**：所有 Windows PowerShell 调用（终端命令、截图/鼠标键盘/OCR、语音识别、剪贴板）统一设置 UTF-8 输出编码；终端命令同时设置 `PYTHONIOENCODING=utf-8` / `PYTHONUTF8=1`，并对仍按 GBK 输出的旧工具增加自动解码兜底；语音识别脚本改用 `-EncodedCommand`（UTF-16LE）传参，避免中文脚本和中文错误提示乱码。
+- **GitHub Copilot 改为 GitHub 账号官方授权接入**：新增 `copilot` 接口类型，内置 OAuth Device Flow 登录（设置页和首次向导均可一键登录）、自动换取/缓存短效 Copilot Token、官方模型列表拉取和聊天 SSE/工具调用，不再依赖 `localhost:4141` 本地代理；旧版本 `pf_copilot` 本地代理配置会自动迁移（清空无效的 `dummy` Key）并提示重新登录。
+- **修复 Windows 语音识别不可用**：`transcribeWindows` 会先枚举 `System.Speech` 已安装的语音识别器（匹配 `zh-CN` 或中文语言），找不到/失败时自动回退到 Windows 10/11 自带的 WinRT `SpeechRecognizer`（Dictation 约束），并统一 UTF-8 输出；若仍不可用，会明确提示是麦克风隐私权限问题还是缺少中文「语音识别」语言包，并给出对应设置路径。
+- `/api/info` 新增 `copilot-oauth` 功能标记，新增后端接口 `POST /api/copilot/device` 与 `POST /api/copilot/poll`。
 
 补充更新（v0.9.0 · 实验性全双工）：Skydive 面板「高级选项」新增 **「实验性全双工」** 开关（默认关闭，关闭时完全保持原有半双工 `loop()` 行为）。开启后 Planner（规划）、Executor（执行）、Perception（感知）拆成三个并发角色，通过内部事件总线与状态版本协调器（`public/skydive-duplex.js`）协作：
 - **Planner**：持续读取流式动作并写入有界预规划队列（最多提前 3 个动作，队列满自动反压），上一动作仍在执行时可提前生成下一轮预规划。

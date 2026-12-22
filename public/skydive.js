@@ -280,18 +280,21 @@ function setBtnIco(btn, name, label) {
     const tip = els().voiceStatus;
     if (!sel || !st) return;
     const models = Array.isArray(st.models) ? st.models : [];
+    const isMac = st.platform === 'darwin';
     const curVal = st.engine === 'whisper' ? 'whisper:' + st.whisperModel : 'apple';
     sel.innerHTML =
-      '<option value="apple">Apple 本机识别</option>' +
-      models
-        .map((m) => '<option value="whisper:' + m.id + '">' + esc(m.name) + (m.installed ? '（已下载）' : '（需下载 ' + esc(m.sizeLabel) + '）') + '</option>')
-        .join('');
-    sel.value = curVal;
+      '<option value="apple">' + (isMac ? 'Apple 本机识别' : 'Windows 系统语音识别') + '</option>' +
+      (isMac
+        ? models
+            .map((m) => '<option value="whisper:' + m.id + '">' + esc(m.name) + (m.installed ? '（已下载）' : '（需下载 ' + esc(m.sizeLabel) + '）') + '</option>')
+            .join('')
+        : '');
+    sel.value = isMac ? curVal : 'apple';
     if (tip) {
       const m = models.find((x) => x.id === st.whisperModel);
-      if (st.engine === 'whisper') tip.textContent = 'Whisper · ' + (m ? m.name.replace('Whisper ', '') : st.whisperModel);
-      else if (!st.bin.ok && st.platform === 'darwin') tip.textContent = '可选 Whisper：需先装 whisper-cli';
-      else if (st.platform !== 'darwin') tip.textContent = 'Whisper 仅 macOS 可用';
+      if (st.engine === 'whisper' && isMac) tip.textContent = 'Whisper · ' + (m ? m.name.replace('Whisper ', '') : st.whisperModel);
+      else if (!st.bin.ok && isMac) tip.textContent = '可选 Whisper：需先装 whisper-cli';
+      else if (!isMac) tip.textContent = '使用 Windows 系统语音识别（zh-CN）';
       else tip.textContent = '';
     }
   }
@@ -315,7 +318,7 @@ function setBtnIco(btn, name, label) {
     try {
       let r = await d.skydive.voiceSet(patch);
       if (r && r.ok) {
-        toast(val === 'apple' ? '语音引擎：Apple 本机识别' : '语音引擎：Whisper');
+        toast(val === 'apple' ? '语音引擎：系统本机识别' : '语音引擎：Whisper');
         applyVoiceStatus(r.status);
         return;
       }

@@ -14,6 +14,8 @@
  *   { role: 'tool', toolCallId, name, content: string, images?: [{ mime, data(base64) }] }
  */
 
+const crypto = require('crypto');
+
 let seq = 0;
 function genId(prefix) {
   seq += 1;
@@ -155,6 +157,194 @@ async function streamRequest(url, options, timeoutMs, onLine, signal) {
   }
 }
 
+/* ------------------------------ GitHub Copilot ------------------------------ */
+
+// GitHub Copilot 不是本地模型：通过 GitHub OAuth Device Flow 获取 GitHub 用户令牌，
+// 再用它换取短效 Copilot API Token，直接请求官方 Copilot 接口（api.githubcopilot.com）。
+// 不再依赖本地 copilot-api 代理（localhost:4141）。
+const COPILOT_CLIENT_ID = 'Iv1.b507a08c87ecfe98';
+const COPILOT_SCOPES = 'read:user';
+const COPILOT_EDITOR_VERSION = 'vscode/1.104.3';
+const COPILOT_PLUGIN_VERSION = 'copilot-chat/0.26.7';
+const COPILOT_USER_AGENT = 'GitHubCopilotChat/0.26.7';
+const COPILOT_API_VERSION = '2025-04-01';
+const copilotTokenCache = new Map();
+
+function copilotEditorHeaders() {
+  return {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'editor-version': COPILOT_EDITOR_VERSION,
+    'editor-plugin-version': COPILOT_PLUGIN_VERSION,
+    'user-agent': COPILOT_USER_AGENT,
+    'x-github-api-version': COPILOT_API_VERSION,
+    'x-vscode-user-agent-library-version': 'electron-fetch',
+  };
+}
+
+function copilotBaseFromTokenPayload(data, token) {
+  const fromEndpoints = data && data.endpoints && (data.endpoints.api || data.endpoints.chat);
+  if (fromEndpoints && /^https?:\/\//i.test(String(fromEndpoints))) return normalizeBase(fromEndpoints);
+  // token 里带 proxy-ep=proxy.individual.githubcopilot.com，转成 api.individual.githubcopilot.com
+  try {
+    const seg = String(token || '').split(';').map((x) => x.trim()).find((x) => x.startsWith('proxy-ep='));
+    const host = seg ? seg.slice('proxy-ep='.length).trim() : '';
+    if (host) return 'https://' + host.replace(/^proxy\./i, 'api.');
+  } catch (_) {}
+  return 'https://api.githubcopilot.com';
+}
+
+async function fetchCopilotJson(url, options, timeoutMs, ctx) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
+  let resp;
+  let raw = '';
+  try {
+    resp = await fetch(url, { ...options, signal: controller.signal });
+    raw = await resp.text();
+  } catch (err) {
+    clearTimeout(timer);
+    if (err && err.name === 'AbortError') throw new Error((ctx || 'GitHub Copilot') + '请求超时，请检查网络');
+    throw new Error((ctx || 'GitHub Copilot') + '网络请求失败：' + (err && err.message ? err.message : String(err)));
+  }
+  clearTimeout(timer);
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch (_) {}
+  if (!resp.ok) {
+    const detail = extractErrorMessage(raw, resp.status);
+    if (resp.status === 401) {
+      throw new Error((ctx === 'GitHub 授权' ? 'GitHub 授权已失效，请重新登录 GitHub Copilot' : 'GitHub Copilot 令牌已失效，请到「模型与设置」重新登录 GitHub'));
+    }
+    if (resp.status === 403) {
+      throw new Error('当前 GitHub 账号没有可用的 Copilot 权限或请求被限制（HTTP 403）：' + detail);
+    }
+    if (resp.status === 404) {
+      throw new Error('当前 GitHub 账号未开通 GitHub Copilot，或所在组织未分配 Copilot 席位：' + detail);
+    }
+    throw new Error((ctx || 'GitHub Copilot') + '接口返回 HTTP ' + resp.status + '：' + detail);
+  }
+  if (!data) throw new Error((ctx || 'GitHub Copilot') + '返回了无法解析的内容');
+  return data;
+}
+
+async function startCopilotDeviceFlow() {
+  const data = await fetchCopilotJson(
+    'https://github.com/login/device/code',
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'Astra-Workbench' },
+      body: JSON.stringify({ client_id: COPILOT_CLIENT_ID, scope: COPILOT_SCOPES }),
+    },
+    15000,
+    'GitHub 登录'
+  );
+  if (!data || !data.device_code || !data.user_code) throw new Error('GitHub 没有返回设备登录码，请稍后重试');
+  return {
+    device_code: String(data.device_code),
+    user_code: String(data.user_code),
+    verification_uri: String(data.verification_uri || 'https://github.com/login/device'),
+    verification_uri_complete: data.verification_uri_complete ? String(data.verification_uri_complete) : '',
+    expires_in: Number(data.expires_in) || 900,
+    interval: Number(data.interval) || 5,
+  };
+}
+
+async function pollCopilotDeviceFlow(deviceCode) {
+  const code = String(deviceCode || '').trim();
+  if (!code) throw new Error('缺少 device_code');
+  const data = await fetchCopilotJson(
+    'https://github.com/login/oauth/access_token',
+    {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'Astra-Workbench' },
+      body: JSON.stringify({ client_id: COPILOT_CLIENT_ID, device_code: code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }),
+    },
+    15000,
+    'GitHub 授权'
+  );
+  if (data && data.access_token) {
+    return { status: 'authorized', token: String(data.access_token), token_type: String(data.token_type || 'bearer'), scope: String(data.scope || '') };
+  }
+  const err = String((data && data.error) || '');
+  if (err === 'authorization_pending') return { status: 'pending', interval: Number(data.interval) || 5 };
+  if (err === 'slow_down') return { status: 'pending', interval: (Number(data.interval) || 5) + 5 };
+  if (err === 'expired_token') throw new Error('GitHub 登录验证码已过期，请重新点击登录');
+  if (err === 'access_denied') throw new Error('已取消 GitHub 授权');
+  if (err === 'device_flow_disabled') throw new Error('当前 GitHub 应用未启用设备授权流程');
+  throw new Error('GitHub 授权失败：' + String((data && data.error_description) || err || '未知错误'));
+}
+
+async function getCopilotAuth(provider) {
+  const githubToken = String((provider && provider.apiKey) || '').trim();
+  if (!githubToken) {
+    throw new Error('GitHub Copilot 需要先登录 GitHub 账号授权（设置 → 模型配置 → GitHub Copilot → 使用 GitHub 账号登录），或粘贴 GitHub 授权令牌');
+  }
+  const now = Date.now();
+  const cached = copilotTokenCache.get(githubToken);
+  if (cached && cached.expiresAt - 60000 > now) return cached;
+  const data = await fetchCopilotJson(
+    'https://api.github.com/copilot_internal/v2/token',
+    {
+      method: 'GET',
+      headers: { ...copilotEditorHeaders(), authorization: 'token ' + githubToken },
+    },
+    20000,
+    'GitHub 授权'
+  );
+  const token = String((data && data.token) || '').trim();
+  if (!token) throw new Error('GitHub 没有返回 Copilot Token（请确认账号已开通 Copilot）');
+  let expiresAt = now + 25 * 60 * 1000;
+  if (data.expires_at) {
+    const sec = Number(data.expires_at);
+    if (sec > 0) expiresAt = sec * 1000;
+  } else if (data.refresh_in) {
+    const sec = Number(data.refresh_in);
+    if (sec > 0) expiresAt = now + sec * 1000;
+  }
+  const auth = { token, base: copilotBaseFromTokenPayload(data, token), expiresAt };
+  if (copilotTokenCache.size > 30) copilotTokenCache.clear();
+  copilotTokenCache.set(githubToken, auth);
+  return auth;
+}
+
+function copilotRequestHeaders(auth, opts) {
+  const headers = {
+    ...copilotEditorHeaders(),
+    Authorization: 'Bearer ' + auth.token,
+    'copilot-integration-id': 'vscode-chat',
+    'openai-intent': 'conversation-panel',
+    'x-request-id': crypto.randomUUID(),
+  };
+  if (opts && opts.vision) headers['copilot-vision-request'] = 'true';
+  if (opts && opts.acceptOnly) {
+    delete headers['Content-Type'];
+    headers.Accept = 'application/json';
+  }
+  return headers;
+}
+
+async function listCopilotModels(provider) {
+  const auth = await getCopilotAuth(provider);
+  const data = await fetchCopilotJson(
+    `${auth.base}/models`,
+    { method: 'GET', headers: copilotRequestHeaders(auth, { acceptOnly: true }) },
+    20000,
+    'GitHub Copilot'
+  );
+  const raw = Array.isArray(data) ? data : Array.isArray(data && data.data) ? data.data : Array.isArray(data && data.models) ? data.models : [];
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const id = String(item && typeof item === 'object' ? item.id || item.name || '' : item || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /* ------------------------------ OpenAI 兼容 ------------------------------ */
 
 function toOpenAIMessages(system, messages, withImages) {
@@ -225,7 +415,7 @@ function openAIToolDefs(tools) {
   }));
 }
 
-function openAICommonBody(provider, base, messages, tools, stream) {
+async function openAICommonBody(provider, base, messages, tools, stream) {
   const body = {
     model: provider.model,
     messages,
@@ -239,14 +429,24 @@ function openAICommonBody(provider, base, messages, tools, stream) {
   if (provider.temperature !== undefined && provider.temperature !== null && provider.temperature !== '') {
     body.temperature = Number(provider.temperature);
   }
+  // GitHub Copilot：使用 GitHub 授权换取的短效 Copilot Token 直接访问官方端点
+  if (providerType(provider) === 'copilot' || providerType(provider) === 'github-copilot') {
+    const auth = await getCopilotAuth(provider);
+    return {
+      url: `${auth.base}/chat/completions`,
+      headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }),
+      body,
+    };
+  }
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
   return { url: `${base}/chat/completions`, headers, body };
 }
 
 async function chatOpenAI(provider, system, messages, tools) {
-  const base = normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
-  const req = openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, false);
+  const isCopilot = providerType(provider) === 'copilot' || providerType(provider) === 'github-copilot';
+  const base = isCopilot ? '' : normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, false);
   const data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
   const choice = data.choices && data.choices[0];
   const msg = (choice && choice.message) || {};
@@ -264,8 +464,9 @@ async function chatOpenAI(provider, system, messages, tools) {
 }
 
 async function streamOpenAI(provider, system, messages, tools, onDelta, signal) {
-  const base = normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
-  const req = openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, true);
+  const isCopilot = providerType(provider) === 'copilot' || providerType(provider) === 'github-copilot';
+  const base = isCopilot ? '' : normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, true);
   let text = '';
   const acc = {};
   let stopReason = null;
@@ -694,11 +895,18 @@ async function chatStream(provider, system, messages, tools, onDelta, signal) {
 module.exports = {
   chat,
   chatStream,
+  copilot: {
+    startDeviceFlow: startCopilotDeviceFlow,
+    pollDeviceFlow: pollCopilotDeviceFlow,
+    getAuth: getCopilotAuth,
+    listModels: listCopilotModels,
+  },
   // 导出内部转换函数便于测试
   _internal: {
     toOpenAIMessages,
     toAnthropicMessages,
     toGeminiContents,
     cleanGeminiSchema,
+    copilotBaseFromTokenPayload,
   },
 };

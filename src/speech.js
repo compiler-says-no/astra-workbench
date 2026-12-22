@@ -28,52 +28,129 @@ function pickResultLine(out) {
 function transcribeWindows(opts = {}) {
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   const timeoutSec = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  // Windows 语音识别按以下顺序尝试：
+  // 1) System.Speech 桌面识别器（先枚举已安装语言，避免中文系统没装 zh-CN 桌面识别器时直接报错）
+  // 2) WinRT SpeechRecognizer（Windows 10/11 自带，支持从系统语言设置下载的语音识别语言包）
+  // 所有输出统一为 UTF-8，避免中文错误提示/识别结果乱码。
   const ps = `
 $ErrorActionPreference = 'Stop'
 try {
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+  $OutputEncoding = [Console]::OutputEncoding
+} catch {}
+$locale = '${locale}'
+$timeoutSec = ${timeoutSec}
+$installed = @()
+$sysErr = ''
+$winrtErr = ''
+$obj = $null
+# ---- 1) System.Speech 桌面识别器 ----
+try {
   Add-Type -AssemblyName System.Speech
-  $culture = [System.Globalization.CultureInfo]::new('${locale}')
-  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
-  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-  $engine.SetInputToDefaultAudioDevice()
-  $result = $engine.Recognize([TimeSpan]::FromSeconds(${timeoutSec}))
-  if ($result -and $result.Text) {
-    $obj = @{ text = $result.Text; error = '' }
+  $installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | ForEach-Object { $_.Culture.Name })
+} catch { $sysErr = $_.Exception.Message }
+$desktop = $installed | Where-Object { $_ -ieq $locale } | Select-Object -First 1
+if (-not $desktop) {
+  $langPrefix = $locale.Split('-')[0]
+  $desktop = $installed | Where-Object { $_.Split('-')[0] -ieq $langPrefix } | Select-Object -First 1
+}
+if ($desktop) {
+  try {
+    $culture = [System.Globalization.CultureInfo]::new($desktop)
+    $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
+    $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+    $engine.SetInputToDefaultAudioDevice()
+    $result = $engine.Recognize([TimeSpan]::FromSeconds($timeoutSec))
+    $engine.Dispose()
+    if ($result -and $result.Text) {
+      $obj = @{ text = $result.Text; error = ''; engine = 'system.speech' }
+    } else {
+      $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'system.speech' }
+    }
+  } catch { $sysErr = $_.Exception.Message }
+}
+# ---- 2) WinRT SpeechRecognizer 兜底 ----
+if (-not $obj) {
+  try {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognizer, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognitionTopicConstraint, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognitionScenario, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognitionResult, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $null = [Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus, Windows.Media.SpeechRecognition, ContentType = WindowsRuntime]
+    $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation\`1' })[0]
+    function Await($op, $type) {
+      $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+      $t.Wait(-1) | Out-Null
+      $t.Result
+    }
+    $winLang = [Windows.Globalization.Language]::new($locale)
+    $rec = [Windows.Media.SpeechRecognition.SpeechRecognizer]::new($winLang)
+    $constraint = [Windows.Media.SpeechRecognition.SpeechRecognitionTopicConstraint]::new([Windows.Media.SpeechRecognition.SpeechRecognitionScenario]::Dictation, 'dictation')
+    $rec.Constraints.Add($constraint)
+    $comp = Await ($rec.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
+    if ($comp.Status -ne [Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus]::Success) {
+      throw ('语音识别语言包不可用：' + $comp.Status)
+    }
+    $task = $asTask.MakeGenericMethod([Windows.Media.SpeechRecognition.SpeechRecognitionResult]).Invoke($null, @($rec.RecognizeAsync()))
+    if ($task.Wait([int]($timeoutSec * 1000))) {
+      $res = $task.Result
+      if ($res -and $res.Text) {
+        $obj = @{ text = $res.Text; error = ''; engine = 'winrt' }
+      } else {
+        $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'winrt' }
+      }
+    } else {
+      $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'winrt' }
+    }
+  } catch { $winrtErr = $_.Exception.Message }
+}
+if (-not $obj) {
+  $detail = @()
+  if ($installed.Count -gt 0) { $detail += ('已安装桌面识别器：' + ($installed -join ', ')) } else { $detail += '未安装任何桌面语音识别器' }
+  if ($sysErr) { $detail += ('System.Speech：' + $sysErr) }
+  if ($winrtErr) { $detail += ('WinRT：' + $winrtErr) }
+  $joined = ($sysErr + ' ' + $winrtErr)
+  if ($joined -match 'microphone|audio|麦克风|音频|0x80070005|Access is denied|拒绝访问') {
+    $hint = '请检查麦克风是否已连接，并到「设置 → 隐私和安全性 → 麦克风」打开「麦克风访问」和「允许桌面应用访问麦克风」。'
   } else {
-    $obj = @{ text = ''; error = '没有听到说话声（Windows 本地语音识别为兜底方案，可在设置中换用系统听写）。' }
+    $hint = '请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。'
   }
-} catch {
-  $obj = @{ text = ''; error = ('Windows 本地语音识别不可用：' + $_.Exception.Message) }
+  $msg = 'Windows 语音识别不可用：没有找到可用的 ' + $locale + ' 语音识别引擎。' + $hint + '（' + ($detail -join '；') + '）'
+  $obj = @{ text = ''; error = $msg; engine = '' }
 }
 Write-Output ($obj | ConvertTo-Json -Compress)
 `;
   return new Promise((resolve) => {
     let out = '';
+    let err = '';
     let done = false;
-    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
     let child;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
     try {
-      child = spawn('powershell.exe', ['-NoProfile', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      // 用 -EncodedCommand（UTF-16LE Base64）避免中文脚本经命令行代码页传参时乱码；脚本约 5KB，远小于 32KB 限制
+      const encoded = Buffer.from(ps, 'utf16le').toString('base64');
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
       return finish({ error: 'Windows 语音识别不可用：' + e.message });
     }
-    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (timeoutSec + 20) * 1000);
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (timeoutSec + 25) * 1000);
     child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
     child.on('error', (e) => finish({ error: 'Windows 语音识别不可用：' + e.message }));
     child.on('close', () => {
-      const lines = out.trim().split(/\r?\n/).filter(Boolean);
-      const last = lines.length ? lines[lines.length - 1] : '';
-      try {
-        const j = JSON.parse(last);
-        if (j.error) finish({ error: String(j.error) });
-        else finish({ text: String(j.text || '').trim() });
-      } catch (_) {
-        finish({ error: 'Windows 语音识别没有返回结果（可能缺少中文语音识别语言包）' });
+      const j = parseJsonLine(out);
+      if (j) {
+        if (j.error) return finish({ error: String(j.error) });
+        return finish({ text: String(j.text || '').trim() });
       }
+      const detail = String(err || out || '').trim().slice(0, 300);
+      finish({ error: 'Windows 语音识别没有返回结果（可能缺少语音识别语言包）' + (detail ? '：' + detail : '') });
     });
   });
 }
-
 
 function parseJsonLine(out) {
   const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean);
@@ -210,7 +287,7 @@ async function transcribeWhisper(opts = {}) {
 async function transcribe(opts = {}) {
   const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
-  if (opts.engine === 'whisper') return await transcribeWhisper({ seconds, locale, whisperModel: opts.whisperModel });
+  if (opts.engine === 'whisper' && process.platform === 'darwin') return await transcribeWhisper({ seconds, locale, whisperModel: opts.whisperModel });
 
   if (process.platform === 'win32') return await transcribeWindows({ seconds, locale });
   if (process.platform !== 'darwin') {
@@ -264,7 +341,7 @@ async function transcribe(opts = {}) {
 // P0：流式识别（macOS 逐行读取 partial；其他平台或非 macOS 退化为一次性识别）
 async function transcribeStream(opts = {}) {
   const onPartial = typeof opts.onPartial === 'function' ? opts.onPartial : () => {};
-  if (opts.engine === 'whisper') {
+  if (opts.engine === 'whisper' && process.platform === 'darwin') {
     const r = await transcribeWhisper(opts);
     if (!r.error && r.text) {
       try { onPartial(r.text); } catch (_) {}
