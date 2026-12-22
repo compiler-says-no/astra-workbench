@@ -4,7 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { analyzeProject, projectMarkdown } = require('../src/project-insight');
-const { executeTool } = require('../src/tools');
+const { executeTool, listTools } = require('../src/tools');
+const systemControl = require('../src/system-control');
 const contract = require('../src/tool-contract');
 const policy = require('../src/tool-policy');
 const diagnostics = require('../src/diagnostics');
@@ -70,6 +71,22 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
 
   ok(contract.normalizeToolName('analyze_project') === 'project_analyze' && contract.normalizeToolName('shell') === 'run_command' && contract.fail('X', 'bad').code === 'X', 'P2-⑪ 统一名称、别名、结果与错误码');
   ok(bridgeProtocol.TOOLS.every((t) => t.schemaVersion === 1 && t.resultContract) && bridgeProtocol.normalizeResult({ error: 'x' })._meta.code, 'P2-⑪ Bridge MCP 使用同一契约版本与错误元数据');
+  const sc1 = systemControl.parseSystemControl('在系统设置里面关闭蓝牙');
+  const sc2 = systemControl.parseSystemControl('打开Wi-Fi');
+  const sc3 = systemControl.parseSystemControl('切换蓝牙');
+  const sc4 = systemControl.parseSystemControl('关闭无线局域网');
+  ok(sc1 && sc1.target === 'bluetooth' && sc1.action === 'off', '系统设置：关闭蓝牙解析为 bluetooth/off');
+  ok(sc2 && sc2.target === 'wifi' && sc2.action === 'on' && sc3 && sc3.target === 'bluetooth' && sc3.action === 'toggle' && sc4 && sc4.target === 'wifi' && sc4.action === 'off', '系统设置：Wi-Fi/切换/无线局域网解析正确');
+  const toolNames = listTools().map((t) => t.name);
+  ok(toolNames.includes('system_control') && contract.normalizeToolName('bluetooth') === 'system_control' && contract.riskLevel('system_control') === 'confirm' && policy.semanticRisk('system_control', {}).level === 'confirm', '系统开关工具已注册并按确认级风险管控');
+  const settingsTree = [
+    { role: 'Button', title: '', desc: '蓝牙', y: 325, x: 44, w: 55, h: 24 },
+    { role: 'CheckBox', title: '', desc: '', value: '1', y: 205, x: 693, w: 44, h: 20 },
+    { role: 'StaticText', title: '', desc: '', value: '蓝牙', y: 206, x: 327, w: 26, h: 16 },
+  ];
+  const matchedSwitch = systemControl.findSwitch(settingsTree, 'bluetooth');
+  ok(matchedSwitch && matchedSwitch.role === 'CheckBox' && matchedSwitch.value === '1', '系统设置：右侧真实开关优先于侧边栏导航按钮配对');
+  ok(/system_control', \{ target: sysTarget, action: sysAction/.test(sky) && /直达设置面板 \+ 辅助功能复核/.test(sky), 'Skydive 快速通道直达系统设置开关，不依赖模型视觉找控件');
   const diag = await diagnostics.diagnostics(true);
   const needsRealScreenshot = process.platform === 'darwin' || process.platform === 'win32';
   ok(diag.ok && diag.resources.rssMb > 0 && diag.checks && diag.checks.screenshot && (!needsRealScreenshot || (diag.checks.screenshot.ok && diag.checks.screenshot.bytes > 0)) && (needsRealScreenshot || diag.checks.screenshot.skipped === true) && diag.checks.screenSize, 'P2-⑫ 桌面诊断确认真实截图非空，Linux CI 明确跳过桌面截图');

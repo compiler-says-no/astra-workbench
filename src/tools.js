@@ -8,6 +8,7 @@ const docs = require('./docs');
 const browser = require('./browser');
 const mcp = require('./mcp');
 const projectInsight = require('./project-insight');
+const systemControl = require('./system-control');
 const contract = require('./tool-contract');
 
 const MAX_OUTPUT = 24000;
@@ -415,6 +416,19 @@ const TOOLS = [
         name: { type: 'string', description: '应用名称或别名，例如「文本编辑器」「计算器」「Safari」「notepad」' },
       },
       required: ['name'],
+    },
+  },
+  {
+    name: 'system_control',
+    description: '确定性控制系统设置里的常见开关：蓝牙（bluetooth）、Wi-Fi（wifi）。action=open 只打开面板，on 开启，off 关闭，toggle 切换；通过辅助功能读取并复核开关状态，不依赖视觉找按钮。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        target: { type: 'string', enum: ['bluetooth', 'wifi'], description: '要控制的开关' },
+        action: { type: 'string', enum: ['open', 'on', 'off', 'toggle'], description: 'open=仅打开面板，on=开启，off=关闭，toggle=切换' },
+        text: { type: 'string', description: '自然语言指令，可直接由工具解析目标与动作' },
+      },
     },
   },
   {
@@ -1086,6 +1100,9 @@ async function executeTool(name, args, workspace) {
       }
       case 'open_app': {
         return await screen.openApp(a.name || a.app || '');
+      }
+      case 'system_control': {
+        return await systemControl.runSystemControl(a);
       }
       case 'delegate_agent': {
         const agent = String(a.agent || '').trim().toLowerCase();

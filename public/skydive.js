@@ -2695,6 +2695,22 @@ function setBtnIco(btn, name, label) {
       }
     }
 
+    // 0.8) 系统设置开关：蓝牙 / Wi-Fi 直达面板并复核状态，不让小模型看图找开关
+    const sysM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:在|进入|打开)?(?:系统设置|设置|控制面板|偏好设置)?(?:里面|里面|中|里)?\s*(关闭|关掉|断开|打开|开启|切换|toggle|on|off)?\s*(蓝牙|bluetooth|wi-?fi|wifi|无线局域网|无线网络)/i);
+    if (sysM) {
+      const sysTarget = /蓝牙|bluetooth/i.test(sysM[2]) ? 'bluetooth' : 'wifi';
+      const sysActionRaw = String(sysM[1] || '').toLowerCase();
+      const sysAction = /关闭|关掉|断开|off/.test(sysActionRaw) ? 'off' : /打开|开启|on/.test(sysActionRaw) ? 'on' : /切换|toggle/.test(sysActionRaw) ? 'toggle' : 'open';
+      pushBar('running', `快速通道 · 控制${sysTarget === 'bluetooth' ? '蓝牙' : 'Wi-Fi'}`);
+      log('快速通道', `识别到系统开关指令：${g}（直达设置面板 + 辅助功能复核，跳过模型视觉找控件）`, 'info');
+      const sr = await callTool('system_control', { target: sysTarget, action: sysAction, text: g });
+      if (sr && !sr.error) {
+        state.runFrames.push({ step: 0, desc: `快速通道：${sr.result || '系统开关已处理'}`, ok: true, ms: 0, at: 0, image: '' });
+        return { done: true, summary: sr.result || '系统开关已处理' };
+      }
+      log('快速通道', `系统开关直接控制未成功，继续交给模型：${(sr && sr.error) || '未知错误'}`, 'warn');
+    }
+
     // 1) 打开应用（可选跟一个「输入/键入 XXX」）
     const openM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|启动|开启|launch|open)\s*(?:一下)?\s*([A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5 .]{0,14}?)(?=\s*(?:然后|并且|并|再|随意|随便|输入|键入|打字|，|,|。|$))/i);
     if (openM && openM[1]) {
