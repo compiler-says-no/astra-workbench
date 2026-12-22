@@ -1291,6 +1291,70 @@ async function runSubagents(args, profile) {
   return { result: results.map((r, i) => `### 子任务 ${i + 1}：${r.title}\n${r.text}`).join('\n\n') };
 }
 
+/* ------------------------------ 本地直答：能力介绍 / 打开网站 ------------------------------ */
+
+const ASTRA_CAPABILITY_REPLY = `我能帮你做这些：
+1. 日常问答、写作、翻译、总结，以及读文档、表格、PDF；
+2. 读写本机文件、改代码、执行终端命令；
+3. 联网搜索、抓取网页内容；
+4. 桌面操控（Skydive）：看屏幕、点鼠标、打字、开应用、管理浏览器标签页、窗口和剪贴板；
+5. 语音输入、实时语音播报，以及全双工边思考边执行；
+6. 录制并回放操作流程，重复流程会自动提示保存为自动化；
+7. 接入本机模型、GitHub Copilot、MCP 工具，并支持子任务并行。`;
+
+const ASTRA_SITE_ALIASES = {
+  '百度': 'https://www.baidu.com', 'baidu': 'https://www.baidu.com', '百度一下': 'https://www.baidu.com',
+  '淘宝': 'https://www.taobao.com', '天猫': 'https://www.tmall.com', '京东': 'https://www.jd.com',
+  '拼多多': 'https://www.pinduoduo.com', '微博': 'https://weibo.com', '知乎': 'https://www.zhihu.com',
+  'b站': 'https://www.bilibili.com', '哔哩哔哩': 'https://www.bilibili.com', '小红书': 'https://www.xiaohongshu.com',
+  '抖音': 'https://www.douyin.com', '豆瓣': 'https://www.douban.com', '腾讯视频': 'https://v.qq.com',
+  '爱奇艺': 'https://www.iqiyi.com', '优酷': 'https://www.youku.com', '美团': 'https://www.meituan.com',
+  '携程': 'https://www.ctrip.com', '12306': 'https://www.12306.cn', 'github': 'https://github.com',
+  '谷歌': 'https://www.google.com', 'google': 'https://www.google.com', '必应': 'https://www.bing.com',
+  'bing': 'https://www.bing.com', '网易': 'https://www.163.com', 'qq邮箱': 'https://mail.qq.com',
+  '阿里云': 'https://www.aliyun.com', '腾讯云': 'https://cloud.tencent.com', '百度地图': 'https://map.baidu.com',
+  '高德地图': 'https://www.amap.com', '支付宝': 'https://www.alipay.com',
+};
+
+function resolveOpenSiteUrl(text) {
+  const g = String(text || '').trim().replace(/^[，。！？\s]+|[。！？\s]+$/g, '');
+  const m = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|访问|浏览|进入|open)\s*(?:一下)?\s*(?:网站|网页)?\s*([^\s，,。]+?)\s*(?:网站|网页|首页)?$/i);
+  if (!m || !m[1]) return null;
+  let target = m[1].trim().replace(/^["'“”‘’「」]+|["'“”‘’「」]+$/g, '').replace(/^(?:https?:\/\/)/i, '').replace(/^www\./i, '').replace(/[\/。]+$/g, '').trim();
+  const lower = target.toLowerCase();
+  let url = ASTRA_SITE_ALIASES[target] || ASTRA_SITE_ALIASES[lower] || '';
+  if (!url && /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/.*)?$/i.test(target)) url = 'https://' + target;
+  if (!url) return null;
+  return { target, url };
+}
+
+async function tryLocalDirect(conv, ws) {
+  const messages = conv.messages || [];
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'user') return false;
+  if (Array.isArray(last.images) && last.images.length) return false;
+  const text = String(last.content || '').trim().replace(/^[，。！？\s]+|[。！？\s]+$/g, '');
+  if (!text || text.length > 80) return false;
+  const isCapability = /^(?:你|astra|工作台)?\s*(?:到底|都|还|现在)?\s*(?:能|会|可以)\s*(?:干|做)\s*(?:什么|啥|哪些|点什么)|^(?:你|astra|工作台)\s*(?:有|支持)?\s*(?:哪些|什么|啥)\s*功能|^(?:介绍|说说|讲讲)(?:一下)?(?:你自己|你的功能|你的能力)|^(?:你|astra)\s*是谁|^what\s+can\s+you\s+do/i.test(text);
+  if (isCapability) {
+    conv.messages.push({ id: uid('m'), role: 'assistant', content: ASTRA_CAPABILITY_REPLY });
+    return true;
+  }
+  const site = resolveOpenSiteUrl(text);
+  if (site) {
+    let r = null;
+    try {
+      r = await postJson('/api/tool', { name: 'open_url', args: { url: site.url }, workspace: ws });
+    } catch (err) {
+      r = { error: err.message };
+    }
+    const content = r && !r.error ? `已用默认浏览器打开${site.target}：${site.url}` : `打开${site.target}失败：${(r && r.error) || '未知错误'}`;
+    conv.messages.push({ id: uid('m'), role: 'assistant', content });
+    return true;
+  }
+  return false;
+}
+
 /* ------------------------------ Agent 主循环 ------------------------------ */
 
 async function runAgent(conv) {
@@ -1299,6 +1363,12 @@ async function runAgent(conv) {
   const ws = workspace();
   await loadMemory();
   try {
+    if (await tryLocalDirect(conv, ws)) {
+      conv.updatedAt = Date.now();
+      save();
+      if (conv.id === state.activeConversationId) renderAll();
+      return;
+    }
     for (let round = 0; round < maxRounds; round++) {
       if (conv.aborted) break;
       conv.phase = round === 0 ? '正在思考…' : `第 ${round + 1} 轮 · 正在思考…`;

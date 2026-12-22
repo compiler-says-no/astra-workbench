@@ -2535,6 +2535,43 @@ function setBtnIco(btn, name, label) {
     if (!g) return { done: false };
     const stripQuote = (t) => String(t || '').trim().replace(/^["'“”‘’「」]+|["'“”‘’「」]+$/g, '');
 
+    // 0) 能力问答：直接本地回答，避免模型不熟悉自身功能而兜圈子
+    if (/^(?:你|astra|工作台)?\s*(?:到底|都|还|现在)?\s*(?:能|会|可以)\s*(?:干|做)\s*(?:什么|啥|哪些|点什么)|^(?:你|astra|工作台)\s*(?:有|支持)?\s*(?:哪些|什么|啥)\s*功能|^(?:介绍|说说|讲讲)(?:一下)?(?:你自己|你的功能|你的能力)|^(?:你|astra)\s*是谁|^what\s+can\s+you\s+do/i.test(g)) {
+      return { done: true, summary: 'Astra 工作台能帮你做这些：① 日常问答与写作、翻译、总结；② 读写本机文件、文档与表格，执行终端命令和代码；③ 联网搜索、抓取网页；④ Skydive 桌面操控（看屏幕、鼠标键盘、点按界面）；⑤ 语音输入、实时播报与全双工边思考边执行；⑥ 浏览器标签页、窗口、剪贴板与应用启动；⑦ 录制/回放流程、重复流程自动建议；⑧ 接入本机模型、GitHub Copilot、MCP 与子任务并行。' };
+    }
+
+    // 0.5) 打开网站：识别常见站点与域名，直接用默认浏览器打开并结束，避免被当成应用名反复尝试
+    const siteAliases = {
+      '百度': 'https://www.baidu.com', 'baidu': 'https://www.baidu.com', '百度一下': 'https://www.baidu.com',
+      '淘宝': 'https://www.taobao.com', '天猫': 'https://www.tmall.com', '京东': 'https://www.jd.com',
+      '拼多多': 'https://www.pinduoduo.com', '微博': 'https://weibo.com', '知乎': 'https://www.zhihu.com',
+      'b站': 'https://www.bilibili.com', '哔哩哔哩': 'https://www.bilibili.com', '小红书': 'https://www.xiaohongshu.com',
+      '抖音': 'https://www.douyin.com', '豆瓣': 'https://www.douban.com', '腾讯视频': 'https://v.qq.com',
+      '爱奇艺': 'https://www.iqiyi.com', '优酷': 'https://www.youku.com', '美团': 'https://www.meituan.com',
+      '携程': 'https://www.ctrip.com', '12306': 'https://www.12306.cn', 'github': 'https://github.com',
+      '谷歌': 'https://www.google.com', 'google': 'https://www.google.com', '必应': 'https://www.bing.com',
+      'bing': 'https://www.bing.com', '网易': 'https://www.163.com', 'qq邮箱': 'https://mail.qq.com',
+      '阿里云': 'https://www.aliyun.com', '腾讯云': 'https://cloud.tencent.com', '百度地图': 'https://map.baidu.com',
+      '高德地图': 'https://www.amap.com', '支付宝': 'https://www.alipay.com',
+    };
+    const siteM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|访问|浏览|进入|open)\s*(?:一下)?\s*(?:网站|网页)?\s*([^\s，,。]+?)\s*(?:网站|网页|首页)?$/i);
+    if (siteM && siteM[1]) {
+      let target = stripQuote(siteM[1]).replace(/^(?:https?:\/\/)/i, '').replace(/^www\./i, '').replace(/[\/。]+$/g, '').trim();
+      const lower = target.toLowerCase();
+      let url = siteAliases[target] || siteAliases[lower] || '';
+      if (!url && /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/.*)?$/i.test(target)) url = 'https://' + target;
+      if (url) {
+        pushBar('running', `快速通道 · 打开 ${target || url}`);
+        const r = await callTool('open_url', { url });
+        if (r && !r.error) {
+          log('快速通道', `识别到打开网站指令：直接用默认浏览器打开 ${url}（跳过模型）`, 'info');
+          await sleep(700);
+          return { done: true, summary: `已打开${target || '网站'}：${url}` };
+        }
+        log('快速通道', `打开网站失败，继续交给模型：${(r && r.error) || '未知错误'}`, 'warn');
+      }
+    }
+
     // 1) 打开应用（可选跟一个「输入/键入 XXX」）
     const openM = g.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|启动|开启|launch|open)\s*(?:一下)?\s*([A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5 .]{0,14}?)(?=\s*(?:然后|并且|并|再|随意|随便|输入|键入|打字|，|,|。|$))/i);
     if (openM && openM[1]) {
@@ -2571,6 +2608,7 @@ function setBtnIco(btn, name, label) {
           return { done: false };
         }
         log('快速通道', `直接打开「${app}」失败（${(r && r.error) || '未知错误'}），继续交给模型处理`, 'warn');
+        state.history.push(`快速通道：直接打开「${app}」失败（${(r && r.error) || '未知错误'}）；不要反复尝试 open_app「${app}」。如果它是网站，改用浏览器打开对应网址；确实无法打开就输出 done 说明原因。`);
       }
     }
 

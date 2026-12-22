@@ -1,6 +1,6 @@
 {
   "name": "astra-workbench",
-  "version": "0.14.1",
+  "version": "0.14.2",
   "description": "Astra 工作台 - 本地运行的全能 AI Agent 工作台（多模型：Claude / Gemini / DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）",
   "main": "electron/main.js",
   "scripts": {

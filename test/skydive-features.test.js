@@ -114,9 +114,15 @@ ok(/ttsStreamStart/.test(sky) && /feedStreamSayTts/.test(sky) && /endStreamSayTt
 ok(/tabs-mac\.swift/.test(screenJs) && /Firefox 标签页辅助工具/.test(screenJs) && fs.existsSync(path.join(ROOT, 'src/tabs-mac.swift')) && /AXTabGroup/.test(read('src/tabs-mac.swift')), 'macOS Firefox 通过 AX 辅助工具完整枚举/切换/关闭标签页');
 ok(/UIAutomationClient/.test(screenJs) && /SelectionItemPattern/.test(screenJs) && /windows = @\(\$all\)/.test(screenJs) && /SendKeys\]::SendWait\('\^w'\)/.test(screenJs), 'Windows 通过 UIAutomation 完整枚举/切换/关闭多浏览器标签页');
 ok(/workflow-miner\.js/.test(html) && /sdWorkflowSuggestions/.test(html) && /AstraWorkflowMiner/.test(sky) && /recordWorkflowMinerRun/.test(sky) && /saveWorkflowSuggestion/.test(sky), '独立长期流程挖掘模型已接入 Skydive UI 与任务结束链路');
-ok(/\/workflow-miner\.js/.test(read('public/sw.js')) && /astra-shell-v32/.test(read('public/sw.js')), 'Service Worker 预缓存并升级到 v32');
+ok(/\/workflow-miner\.js/.test(read('public/sw.js')) && /astra-shell-v3[2-9]/.test(read('public/sw.js')), 'Service Worker 预缓存并升级到 v33+');
 ok(/workflow-miner\.test\.js/.test(read('package.json')), 'npm test 已纳入流程挖掘单测');
 ok(/workflow-miner/.test(server), '服务端 features 声明 workflow-miner');
+
+
+// v0.14.2：能力问答与打开网站本地直答，避免反复空转
+ok(/ASTRA_CAPABILITY_REPLY/.test(app) && /tryLocalDirect/.test(app) && /resolveOpenSiteUrl/.test(app) && /ASTRA_SITE_ALIASES/.test(app) && /'百度': 'https:\/\/www\.baidu\.com'/.test(app), '主对话：能力问答本地直答、打开常见网站/域名直接调用 open_url');
+ok(/能力问答：直接本地回答/.test(sky) && /打开网站：识别常见站点与域名/.test(sky) && /siteAliases/.test(sky) && /callTool\('open_url', \{ url \}\)/.test(sky), 'Skydive 快速通道：能力问答与打开网站直出，不再走模型空转');
+ok(/不要反复尝试 open_app/.test(sky), 'Skydive 快速通道打开应用失败时写入禁止重试提示');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);
