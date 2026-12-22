@@ -97,7 +97,12 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 - 先 screenshot 看清屏幕，再决定点哪里；每一步关键操作后重新 screenshot 确认结果，不要盲点。
 - 点击前核对坐标，尽量点控件的中心位置。
 - 涉及付款、删除、发送隐私信息、关闭未保存文档等高风险操作前，先向用户说明并等待用户确认。
-- 如果截图失败（例如缺少权限），把报错原因告诉用户并给出解决步骤，不要反复重试。`;
+- 如果截图失败（例如缺少权限），把报错原因告诉用户并给出解决步骤，不要反复重试。
+
+## 项目分析与停滞处理
+- 分析项目/目录/仓库时，第一轮只调用一次 project_analyze，直接使用其技术栈、入口、模块关系、测试和 Git 结果；确需深入时再读最多 2 个关键文件。禁止反复 working_context、list_dir 或重读相同文件。
+- 工具连续无新信息时，先总结证据与阻塞原因，让用户选择下一步；不得用重复调用凑步骤。
+- 达到时间、成本或轮数预算时，必须保留阶段总结和可继续的上下文。`;
 
 /* ------------------------------ 全局状态 ------------------------------ */
 
@@ -214,6 +219,10 @@ const el = {
   pfPriceIn: $('pfPriceIn'),
   pfPriceOut: $('pfPriceOut'),
   setLightProfile: $('setLightProfile'),
+  setAutoModelRouting: $('setAutoModelRouting'),
+  setTaskTimeLimit: $('setTaskTimeLimit'),
+  setTaskCostLimit: $('setTaskCostLimit'),
+  taskNextActions: $('taskNextActions'),
   browserStatus: $('browserStatus'),
   scrollBottomBtn: $('scrollBottomBtn'),
 };
@@ -841,6 +850,10 @@ function updateComposer() {
     const showContinue = Boolean(conv && conv.paused && !running && conv.messages && conv.messages.length);
     el.continueBtn.classList.toggle('hidden', !showContinue);
   }
+  if (el.taskNextActions) {
+    const actions = conv && !running && Array.isArray(conv.nextActions) ? conv.nextActions : [];
+    el.taskNextActions.innerHTML = actions.slice(0, 3).map((a) => `<button class="btn" data-next-goal="${esc(a.goal || a)}">${esc(a.label || a)}</button>`).join('');
+  }
   const p = activeProfile();
   if (p && !p.apiKey) {
     el.composerHint.textContent = `提示：当前模型「${p.name}」还没有填写 API Key，点左下角「模型与设置」配置后即可开始。`;
@@ -921,6 +934,7 @@ function buildSystemPrompt() {
     BASE_SYSTEM_PROMPT +
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
+    (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
   );
 }
@@ -1240,12 +1254,17 @@ function isSimpleRequest(conv) {
 function pickTurnProfile(conv) {
   const main = activeProfile();
   const lightId = state.settings.lightProfileId;
-  if (!lightId || !main) return main;
-  const light = state.profiles.find((p) => p.id === lightId);
-  if (!light || light.id === main.id) return main;
-  if (!(light.apiKey || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(light.baseUrl || ''))) return main;
-  if (!isSimpleRequest(conv)) return main;
-  return light;
+  if (lightId && main) {
+    const light = state.profiles.find((p) => p.id === lightId);
+    if (light && light.id !== main.id && (light.apiKey || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(light.baseUrl || '')) && isSimpleRequest(conv)) return light;
+  }
+  if (!main || state.settings.autoModelRouting === false || !window.AstraModelRouter) return main;
+  const last = [...(conv.messages || [])].reverse().find((m) => m.role === 'user');
+  const task = window.AstraModelRouter.taskFromText(last && last.content || '', { vision: Boolean(last && last.images && last.images.length), tools: true });
+  const current = window.AstraModelRouter.capabilities(main);
+  if ((!task.vision || current.vision) && current.tools && !task.longContext) return main;
+  const chosen = window.AstraModelRouter.select(state.profiles, task, main);
+  return chosen && chosen.score > 0 ? chosen.p : main;
 }
 
 const SUBAGENT_READONLY = ['read_file', 'list_dir', 'web_fetch', 'web_search', 'read_document'];
@@ -1335,46 +1354,23 @@ function extractLocalPath(text) {
 }
 
 async function buildLocalProjectOverview(targetPath, ws) {
-  const call = async (name, args) => {
-    try { return await postJson('/api/tool', { name, args, workspace: ws }); } catch (err) { return { error: err.message }; }
-  };
-  const root = targetPath || '.';
-  const top = await call('list_dir', { path: root });
-  if (!top || top.error) return null;
-  const lines = [];
-  let pkg = null;
-  const pkgR = await call('read_file', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + 'package.json' });
-  if (pkgR && !pkgR.error && pkgR.result) {
+  let r;
+  try { r = await postJson('/api/tool', { name: 'project_analyze', args: { path: targetPath || '.', format: 'markdown', maxFiles: 900 }, workspace: ws }); }
+  catch (err) { return null; }
+  if (!r || r.error || !r.result) return null;
+  const evidence = String(r.result);
+  const prof = activeProfile();
+  if (prof && (prof.apiKey || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(prof.baseUrl || '') || prof.type === 'copilot')) {
     try {
-      const txt = String(pkgR.result);
-      const brace = txt.indexOf('{');
-      const end = txt.lastIndexOf('}');
-      if (brace >= 0 && end > brace) pkg = JSON.parse(txt.slice(brace, end + 1));
-    } catch (_) {}
+      const data = await postJson('/api/llm', {
+        provider: prof,
+        system: '你是资深代码架构师。只根据扫描证据生成简洁中文项目分析：项目做什么、技术栈、真实入口、核心模块及依赖/调用关系、测试与 CI、Git 当前变更。不得编造未读到的实现；证据不足写“未展开”。控制在 1200 字内，不调用工具。',
+        messages: [{ role: 'user', content: evidence.slice(0, 30000) }], tools: [],
+      });
+      if (data.text && String(data.text).trim()) return String(data.text).trim() + '\n\n> 本次由 project_analyze 一次扫描完成，未重复轮询目录。';
+    } catch (_) { /* 模型失败时使用确定性结果 */ }
   }
-  if (pkg) {
-    lines.push(`**项目名称**：${pkg.name || '未命名'}　**版本**：${pkg.version || '未知'}`);
-    if (pkg.description) lines.push(`**定位**：${pkg.description}`);
-    if (pkg.scripts && Object.keys(pkg.scripts).length) lines.push(`**常用脚本**：${Object.keys(pkg.scripts).slice(0, 10).map((k) => '`' + k + '`').join('、')}`);
-  }
-  const dirs = String(top.result || '').split('\n').slice(1).map((x) => x.trim()).filter(Boolean);
-  if (dirs.length) lines.push(`**顶层内容（${dirs.length} 项）**：\n${dirs.slice(0, 30).map((d) => '- ' + d).join('\n')}`);
-  for (const sub of ['electron', 'src', 'public', 'bridge', 'scripts', 'test']) {
-    const r = await call('list_dir', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + sub });
-    if (r && !r.error) {
-      const items = String(r.result || '').split('\n').slice(1).map((x) => x.trim()).filter(Boolean);
-      if (items.length) lines.push(`**${sub}/（${items.length} 项）**：${items.slice(0, 14).join('、')}${items.length > 14 ? ' …' : ''}`);
-    }
-  }
-  for (const rf of ['README.md', 'bridge/README.md']) {
-    const r = await call('read_file', { path: (targetPath ? targetPath.replace(/\/+$/, '') + '/' : '') + rf, limit: 60 });
-    if (r && !r.error && r.result) {
-      const excerpt = String(r.result).split('\n').slice(0, 35).join('\n').trim().slice(0, 1400);
-      if (excerpt) { lines.push(`**${rf} 摘要**：\n${excerpt}`); break; }
-    }
-  }
-  if (!lines.length) return null;
-  return `我本地读取了这个目录，整理如下：\n\n${lines.join('\n\n')}`;
+  return evidence;
 }
 
 async function tryLocalDirect(conv, ws) {
@@ -1415,10 +1411,43 @@ async function tryLocalDirect(conv, ws) {
 
 /* ------------------------------ Agent 主循环 ------------------------------ */
 
+function newRunStats() {
+  return { startedAt: Date.now(), tools: [], calls: new Map(), times: new Map(), lastResultSig: '', noInfoStreak: 0, stopReason: '', summaryAdded: false };
+}
+function pauseForBudget(conv, stats) {
+  const elapsed = Date.now() - stats.startedAt;
+  const limit = Math.max(30, Number(state.settings.taskTimeLimitSec) || 600) * 1000;
+  if (elapsed >= limit) return `已达到任务时间预算 ${Math.round(limit / 1000)} 秒`;
+  const costLimit = Number(state.settings.taskCostLimit) || 0;
+  const cost = conv.usage && Number(conv.usage.cost) || 0;
+  if (costLimit > 0 && cost >= costLimit) return `已达到任务成本预算 ${costLimit} 元（当前约 ${cost.toFixed(3)} 元）`;
+  return '';
+}
+function phaseSummaryText(conv, stats, reason) {
+  const ok = stats.tools.filter((t) => t.ok).length;
+  const bad = stats.tools.length - ok;
+  const tools = stats.tools.slice(-12).map((t) => `- ${t.ok ? '✅' : '❌'} ${t.name}${t.detail ? '：' + t.detail.slice(0, 120) : ''}`).join('\n') || '- 尚未执行工具';
+  const cost = conv.usage && Number(conv.usage.cost) || 0;
+  return `## 阶段总结\n\n**暂停原因**：${reason || '任务已暂停'}\n\n- 已耗时：${Math.round((Date.now() - stats.startedAt) / 1000)} 秒\n- 工具调用：${stats.tools.length} 次（成功 ${ok}，失败 ${bad}）\n- 累计估算成本：${cost ? cost.toFixed(3) + ' 元' : '未配置价格/未产生计费'}\n\n### 已执行步骤\n${tools}\n\n可点击「继续上次任务」带着当前上下文接着做，也可以选择下面的下一步。`;
+}
+function appendPhaseSummary(conv, stats, reason) {
+  if (stats.summaryAdded) return;
+  stats.summaryAdded = true;
+  conv.paused = true;
+  conv.nextActions = [
+    { label: '总结已有信息', goal: '不要再调用工具，基于当前上下文总结已完成内容、证据和剩余事项。' },
+    { label: '换一种方法继续', goal: '继续上次任务，但先检查已有工具结果，换一种方法，禁止重复相同调用。' },
+  ];
+  conv.messages.push({ id: uid('m'), role: 'assistant', content: phaseSummaryText(conv, stats, reason) });
+}
+
 async function runAgent(conv) {
   const profile = pickTurnProfile(conv);
   const maxRounds = Math.max(1, Number(state.settings.maxRounds) || 25);
   const toolSigCounts = new Map();
+  const runStats = newRunStats();
+  const lastUser = [...(conv.messages || [])].reverse().find((m) => m.role === 'user');
+  const sharedTask = window.AstraTaskContext ? window.AstraTaskContext.begin({ goal: lastUser && lastUser.content || conv.title, mode: 'main' }) : null;
   let lastToolSig = '';
   let sameToolStreak = 0;
   let loopStopped = false;
@@ -1433,6 +1462,8 @@ async function runAgent(conv) {
     }
     for (let round = 0; round < maxRounds; round++) {
       if (conv.aborted) break;
+      const budgetReason = pauseForBudget(conv, runStats);
+      if (budgetReason) { runStats.stopReason = budgetReason; loopStopped = true; break; }
       conv.phase = round === 0 ? '正在思考…' : `第 ${round + 1} 轮 · 正在思考…`;
       if (conv.id === state.activeConversationId) renderChat();
       try {
@@ -1553,16 +1584,21 @@ async function runAgent(conv) {
         toolSigCounts.set(sig, sigCount);
         if (sameToolStreak >= 3) {
           conv.messages.push({
-            id: uid('t'), role: 'tool', toolCallId: tc.id, name: tc.name, args, content: '', status: 'error',
+            id: uid('t'), role: 'tool', toolCallId: tc.id, name: tc.name, args, content: `已自动拦截：连续 ${sameToolStreak} 次完全相同的工具调用。`, status: 'error',
           });
-          conv.messages[conv.messages.length - 1].content = `已自动拦截：连续 ${sameToolStreak} 次完全相同的工具调用（${tc.name}），任务已停止。请换一种方法或直接基于已有信息回答。`;
-          conv.messages.push({
-            id: uid('m'), role: 'assistant',
-            content: `⚠️ 检测到连续 ${sameToolStreak} 次完全相同的工具调用（${tc.name}），已自动停止，避免空转到轮数上限。可以换个说法或补充更明确的目标再试。`,
-          });
+          runStats.stopReason = `连续 ${sameToolStreak} 次完全相同的工具调用（${tc.name}），已停止空转`;
           conv.paused = true;
           loopStopped = true;
           break;
+        }
+        const now = Date.now();
+        const recent = (runStats.times.get(tc.name) || []).filter((t) => now - t < 30000);
+        recent.push(now); runStats.times.set(tc.name, recent);
+        const rateLimit = { working_context: 2, list_dir: 8, screenshot: 8, mouse_position: 8, read_clipboard: 4 }[tc.name] || 30;
+        if (recent.length > rateLimit) {
+          conv.messages.push({ id: uid('t'), role: 'tool', toolCallId: tc.id, name: tc.name, args, content: `30 秒内 ${tc.name} 已调用 ${recent.length} 次，超过频率预算。`, status: 'error' });
+          runStats.stopReason = `${tc.name} 在 30 秒内高频调用 ${recent.length} 次，已暂停`;
+          conv.paused = true; loopStopped = true; break;
         }
         const risky = Boolean(TOOL_RISKY[tc.name]);
         const allowedTools = Array.isArray(conv.allowedTools) ? conv.allowedTools : [];
@@ -1619,10 +1655,16 @@ async function runAgent(conv) {
         if (conv.id === state.activeConversationId) renderChat();
 
         try {
-          const r =
+          let r =
             toolMsg.name === 'spawn_subagents'
               ? await runSubagents(toolMsg.args, activeProfile())
-              : await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws });
+              : await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: decision === true });
+          if (r.code === 'CONFIRMATION_REQUIRED') {
+            const reason = r.details && r.details.confirmation && r.details.confirmation.reason || '该操作具有高风险语义';
+            if (window.confirm(`${reason}\n\n工具：${toolMsg.name}\n确定继续执行吗？`)) {
+              r = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: true });
+            } else r = { error: '用户拒绝了高风险语义操作' };
+          }
           if (r.error) {
             toolMsg.status = 'error';
             toolMsg.content = '工具返回错误：' + r.error;
@@ -1638,8 +1680,20 @@ async function runAgent(conv) {
           toolMsg.content = '工具请求失败：' + err.message;
         }
         conv.updatedAt = Date.now();
+        const statEntry = { name: toolMsg.name, ok: toolMsg.status === 'done', detail: String(toolMsg.content || '').slice(0, 180) };
+        runStats.tools.push(statEntry);
+        if (sharedTask) window.AstraTaskContext.action(sharedTask.id, statEntry);
+        const resultSig = toolMsg.status + '|' + String(toolMsg.content || '').length + '|' + String(toolMsg.content || '').slice(0, 700);
+        if (toolMsg.status === 'done' && resultSig === runStats.lastResultSig) runStats.noInfoStreak += 1;
+        else runStats.noInfoStreak = 0;
+        runStats.lastResultSig = resultSig;
+        if (runStats.noInfoStreak >= 3) {
+          runStats.stopReason = '连续多个工具步骤没有产生新信息，请先基于已有结果总结';
+          conv.paused = true; loopStopped = true;
+        }
         save();
         if (conv.id === state.activeConversationId) renderChat();
+        if (loopStopped) break;
       }
 
       if (conv.aborted) break;
@@ -1648,17 +1702,18 @@ async function runAgent(conv) {
     // 达到最大轮数仍有待办
     const last = conv.messages[conv.messages.length - 1];
     if (!conv.aborted && last && last.role === 'assistant' && last.toolCalls && last.toolCalls.length) {
-      conv.messages.push({
-        id: uid('m'),
-        role: 'assistant',
-        content: `⚠️ 已达到单次任务最大工具轮数（${maxRounds} 轮），任务自动暂停。可以点「继续上次任务」或发消息让它接着做，或到设置里调大轮数。`,
-      });
+      runStats.stopReason = `已达到单次任务最大工具轮数（${maxRounds} 轮）`;
       conv.paused = true;
     }
   } catch (err) {
     conv.paused = true;
+    runStats.stopReason = '异常：' + (err.message || err);
     conv.messages.push({ id: uid('m'), role: 'assistant', content: '⚠️ 请求失败：' + (err.message || err), error: true });
   } finally {
+    if (conv.aborted && !runStats.stopReason) runStats.stopReason = '用户手动停止';
+    if (conv.paused && (runStats.stopReason || runStats.tools.length)) appendPhaseSummary(conv, runStats, runStats.stopReason || '模型请求失败或用户停止');
+    const finalAssistant = [...conv.messages].reverse().find((m) => m.role === 'assistant');
+    if (sharedTask) window.AstraTaskContext.finish(sharedTask.id, { status: conv.paused ? 'paused' : 'done', summary: finalAssistant && String(finalAssistant.content || '').slice(0, 2500) || '' });
     conv.running = false;
     conv.aborted = false;
     conv.phase = '';
@@ -2240,6 +2295,9 @@ function openSettings() {
   el.setWorkspace.value = workspace();
   el.setSystemExtra.value = state.settings.systemExtra || '';
   el.setMaxRounds.value = state.settings.maxRounds || 25;
+  if (el.setTaskTimeLimit) el.setTaskTimeLimit.value = state.settings.taskTimeLimitSec || 600;
+  if (el.setTaskCostLimit) el.setTaskCostLimit.value = state.settings.taskCostLimit == null ? 0 : state.settings.taskCostLimit;
+  if (el.setAutoModelRouting) el.setAutoModelRouting.checked = state.settings.autoModelRouting !== false;
   el.setCmdBlacklist.value = state.settings.cmdBlacklist || '';
   el.setCmdWhitelist.value = state.settings.cmdWhitelist || '';
   el.setCompressChars.value = state.settings.compressChars || 60000;
@@ -2570,6 +2628,23 @@ function bindEvents() {
     renderAttachList();
   });
   el.continueBtn.addEventListener('click', continueTask);
+  async function showDiagnostics(deep) {
+    const out = $('diagnosticsOut');
+    if (out) out.textContent = deep ? '正在运行真实截图、权限和控件检查…' : '正在读取持续自检…';
+    try {
+      const r = await fetch('/api/diagnostics' + (deep ? '?deep=1' : ''), { cache: 'no-store' });
+      const d = await r.json();
+      if (out) out.textContent = JSON.stringify(d, null, 2);
+    } catch (err) { if (out) out.textContent = '诊断读取失败：' + err.message; }
+  }
+  if ($('runDiagnostics')) $('runDiagnostics').addEventListener('click', () => showDiagnostics(false));
+  if ($('deepDiagnostics')) $('deepDiagnostics').addEventListener('click', () => showDiagnostics(true));
+  if (el.taskNextActions) el.taskNextActions.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-next-goal]');
+    if (!btn || (activeConv() && activeConv().running)) return;
+    el.input.value = btn.getAttribute('data-next-goal') || '';
+    el.sendBtn.click();
+  });
 
   el.saveMemory.addEventListener('click', async () => {
     el.memoryStatus.className = 'test-result';
@@ -2765,6 +2840,9 @@ function bindEvents() {
     state.settings.workspace = el.setWorkspace.value.trim();
     state.settings.systemExtra = el.setSystemExtra.value.trim();
     state.settings.maxRounds = Math.min(60, Math.max(1, Number(el.setMaxRounds.value) || 25));
+    state.settings.taskTimeLimitSec = Math.min(7200, Math.max(30, Number(el.setTaskTimeLimit && el.setTaskTimeLimit.value) || 600));
+    state.settings.taskCostLimit = Math.max(0, Number(el.setTaskCostLimit && el.setTaskCostLimit.value) || 0);
+    state.settings.autoModelRouting = el.setAutoModelRouting ? el.setAutoModelRouting.checked : true;
     state.settings.compressChars = Math.min(500000, Math.max(8000, Number(el.setCompressChars.value) || 60000));
     state.settings.cmdBlacklist = el.setCmdBlacklist.value;
     state.settings.cmdWhitelist = el.setCmdWhitelist.value;
@@ -2815,6 +2893,7 @@ async function init() {
   save();
   applyPlatformTexts();
   renderAll();
+  if (window.AstraRuntimeMonitor) window.AstraRuntimeMonitor.start(15000);
   el.input.focus();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});

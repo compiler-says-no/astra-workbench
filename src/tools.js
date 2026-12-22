@@ -7,6 +7,8 @@ const screen = require('./screen');
 const docs = require('./docs');
 const browser = require('./browser');
 const mcp = require('./mcp');
+const projectInsight = require('./project-insight');
+const contract = require('./tool-contract');
 
 const MAX_OUTPUT = 24000;
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
@@ -575,11 +577,16 @@ const TOOLS = [
   },
 ];
 
+TOOLS.push({
+  name: 'project_analyze',
+  description: '一次完成项目语义分析：识别 Node/Python/Java/Flutter/Rust/Go 等技术栈、依赖、入口、模块引用、测试、CI 与 Git 变更。分析目录或仓库时优先调用本工具，不要反复 list_dir。',
+  parameters: { type: 'object', properties: { path: { type: 'string', description: '项目目录，默认工作区' }, maxFiles: { type: 'number', description: '最大扫描文件数，默认 700' }, format: { type: 'string', enum: ['json', 'markdown'], description: '默认 json；markdown 返回确定性摘要' } }, required: [] },
+});
 function listTools() {
   const extra = [];
   for (const t of mcp.getToolDefs()) extra.push({ ...t, risky: true });
   for (const t of browser.getToolDefs()) extra.push({ ...t, risky: Boolean(t.risky) });
-  return [...TOOLS, ...extra];
+  return [...TOOLS, ...extra].map(contract.decorateSchema);
 }
 
 /* ------------------------------ 各工具实现 ------------------------------ */
@@ -890,9 +897,17 @@ async function listRunningApps() {
 }
 
 async function executeTool(name, args, workspace) {
+  name = contract.normalizeToolName(name);
   const a = args && typeof args === 'object' ? args : {};
   try {
     switch (name) {
+      case 'project_analyze': {
+        const root = a.path ? resolvePath(workspace, a.path) : path.resolve(workspace || process.cwd());
+        const report = projectInsight.analyzeProject(root, { maxFiles: a.maxFiles });
+        if (report.error) return { error: report.error, code: report.code };
+        if (a.format === 'markdown') return { result: projectInsight.projectMarkdown(report), report };
+        return { result: report };
+      }
       case 'run_command': {
         if (!a.command || typeof a.command !== 'string') return { error: '缺少 command 参数' };
         const cwd = a.cwd ? resolvePath(workspace, a.cwd) : workspace || process.cwd();

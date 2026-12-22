@@ -130,8 +130,8 @@ ok(!/mainWindow\.setContentProtection\(true\);\s*\}\s*catch \(_\) \{\}\s*\n\s*ma
 
 
 // v0.14.4：主对话防重复工具空转，并支持项目概览本地直答
-ok(/sameToolStreak >= 3/.test(app) && /检测到连续.*次完全相同的工具调用/.test(app) && /toolSigCounts/.test(app), '主对话：连续相同工具调用第 3 次自动停止，避免 30 步空转');
-ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /list_dir/.test(app) && /项目概览/.test(app) || /本地读取了这个目录/.test(app), '主对话：分析目录/项目时本地读取 package.json、README 与子目录直接给出概览');
+ok(/sameToolStreak >= 3/.test(app) && /连续.*完全相同的工具调用/.test(app) && /toolSigCounts/.test(app), '主对话：连续相同工具调用第 3 次自动停止，避免 30 步空转');
+ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /project_analyze/.test(app) && /项目语义概览/.test(read('src/project-insight.js')), '主对话：分析目录/项目时使用一次语义扫描并给出概览');
 
 
 // v0.14.4：Skydive 模式顶部 Switch 开关

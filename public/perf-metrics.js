@@ -16,6 +16,11 @@
     { key: 'firstai', label: '首次 AI 响应', metric: 'p95_ms', limit: 5000, unit: 'ms', note: '文档目标 首次响应 <5s（理想 <1s）' },
     { key: 'voicefirst', label: '语音首响', metric: 'p95_ms', limit: 1500, unit: 'ms', note: '语音输入到开始识别/响应' },
     { key: 'capturefps', label: '采集 FPS', metric: 'avg_value', limit: 15, higher: true, unit: 'fps', note: '自适应持续采集目标 15–30 FPS' },
+    { key: 'memory', label: '主服务内存', metric: 'avg_value', limit: 768, unit: 'MB', note: '持续采样；超过 768 MB 告警' },
+    { key: 'cpu', label: '主服务 CPU', metric: 'avg_value', limit: 85, unit: '%', note: '持续采样；超过 85% 告警' },
+    { key: 'queue', label: '模型队列堆积', metric: 'avg_value', limit: 3, unit: '个', note: '超过 3 个等待请求告警' },
+    { key: 'modeltimeout', label: '模型超时次数', metric: 'count', limit: 0, unit: '次', note: '模型请求超时累计次数' },
+    { key: 'servicedown', label: '本地服务失败', metric: 'count', limit: 0, unit: '次', note: '连续读取诊断服务失败' },
     { key: 'realtask', label: '真实任务数', metric: 'count', limit: 1, higher: true, unit: '个', note: '真实运行的 Skydive 任务样本' },
   ];
 
@@ -91,7 +96,7 @@
 
   function formatValue(v, unit) {
     if (v === null || v === undefined) return '—';
-    if (unit === '%' || unit === 'fps' || unit === '个') return v + unit;
+    if (unit === '%' || unit === 'fps' || unit === '个' || unit === 'MB' || unit === '次') return v + unit;
     return v >= 1000 ? (v / 1000).toFixed(2) + 's' : v + 'ms';
   }
 

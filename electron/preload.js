@@ -70,6 +70,12 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     completeOnboarding: () => ipcRenderer.invoke('skydive:onboarded'),
     resetOnboarding: () => ipcRenderer.invoke('skydive:reset-onboarding'),
     setVoiceStandby: (on) => ipcRenderer.send('skydive:set-voice-standby', Boolean(on)),
+    voiceMode: (mode) => ipcRenderer.invoke('skydive:voice-mode', { mode }),
+    onVoiceState: (cb) => {
+      const listener = (_event, payload) => cb(payload || {});
+      ipcRenderer.on('skydive:voice-state', listener);
+      return () => ipcRenderer.removeListener('skydive:voice-state', listener);
+    },
     loginItem: (on) => ipcRenderer.invoke('skydive:login-item', typeof on === 'boolean' ? on : null),
     // 语音引擎（Apple 本机 / Whisper）
     voiceStatus: () => ipcRenderer.invoke('skydive:voice-status'),

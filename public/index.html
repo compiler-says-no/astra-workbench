@@ -107,6 +107,7 @@
         </div>
         <div class="composer-foot">
           <button id="continueBtn" class="btn hidden"><svg class="ui-ico"><use href="#i-play"/></svg> 继续上次任务</button>
+          <div id="taskNextActions" class="form-actions" style="padding:0;border:0;margin:0"></div>
           <div class="composer-hint" id="composerHint">模型会调用本机工具完成任务；写文件、执行命令和操作屏幕前会先征求你的同意。</div>
         </div>
       </footer>
@@ -216,6 +217,13 @@
               <label>轻量任务模型（可选，简单问题自动路由到它省钱）
                 <select id="setLightProfile"></select>
               </label>
+              <label>任务时间预算（秒，超时暂停并总结）
+                <input id="setTaskTimeLimit" type="number" min="30" max="7200" step="30" />
+              </label>
+              <label>任务成本预算（元，0 表示不限）
+                <input id="setTaskCostLimit" type="number" min="0" step="0.01" />
+              </label>
+              <label class="check full"><input id="setAutoModelRouting" type="checkbox" /><span>按视觉、工具调用、代码、长上下文、成本与延迟自动选择合适模型；当前模型不支持任务能力时自动切换</span></label>
             </div>
             <div class="form-grid" style="margin-top: 12px">
               <label class="full">命令黑名单（每行一条，命令里包含该片段就拒绝执行）
@@ -330,6 +338,14 @@
                   <button id="runOnboardBtn" class="btn">重新运行首次设置向导</button>
                 </div>
               </div>
+              <div>
+                <div class="sec-title">统一运行诊断 <span class="sec-sub">屏幕 · 多屏/窗口 · 权限 · 语音 · 截图/OCR · 本地服务</span></div>
+                <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
+                  <button id="runDiagnostics" class="btn">读取持续自检</button>
+                  <button id="deepDiagnostics" class="btn primary">运行真实截图/权限检查</button>
+                </div>
+                <pre id="diagnosticsOut" class="audit-pre">尚未读取</pre>
+              </div>
             </div>
           </section>
         </div>
@@ -396,6 +412,14 @@
                 <option value="apple">系统本机识别</option>
               </select>
               <span id="sdVoiceStatus" class="sd-voice-status"></span>
+            </label>
+            <label class="sd-chk" title="唤醒词：说“Astra/阿斯特拉/小A”后开始任务；按住说话：只响应 PTT；连续对话：识别完自动进入下一轮"><span id="sdVoiceModeText">语音对话模式</span>
+              <select id="sdVoiceConversationMode" class="sd-mode-select">
+                <option value="wake" selected>唤醒词</option>
+                <option value="ptt">按住说话</option>
+                <option value="continuous">连续对话</option>
+              </select>
+              <span id="sdVoiceListenState" class="sd-voice-status">未收音</span>
             </label>
             <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
             <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
@@ -488,6 +512,7 @@
               <span id="sdPerfSummary" class="sd-perf-sum">尚无采样 · 点击右侧运行本地基准</span>
               <button id="sdPerfRun" class="btn sd-btn-mini" title="实测 3 轮本地感知与截图耗时，并与需求文档目标对比">运行基准</button>
             </div>
+            <div id="sdPerfAlerts" class="sd-perf-alerts"></div>
             <div id="sdPerfTable" class="sd-perf-table"></div>
           </div>
           <div class="sd-log-tools">
@@ -553,6 +578,9 @@
     <button id="undoToastBtn" class="undo-btn" type="button"></button>
   </div>
   <div id="toast" class="toast hidden"></div>
+  <script src="/task-context.js"></script>
+  <script src="/model-router.js"></script>
+  <script src="/runtime-monitor.js"></script>
   <script src="/perf-metrics.js"></script>
   <script src="/workflow-miner.js"></script>
   <script src="/app.js"></script>

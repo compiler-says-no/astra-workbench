@@ -15,13 +15,18 @@ const speech = require('./src/speech');
 const bridgeSettings = require('./bridge/lib/settings');
 const bridgeClientConfig = require('./bridge/lib/config');
 const bridgeProtocol = require('./bridge/lib/protocol');
+const toolContract = require('./src/tool-contract');
+const toolPolicy = require('./src/tool-policy');
+const diagnosticsService = require('./src/diagnostics');
+global.__astraRuntimeMetrics = global.__astraRuntimeMetrics || { active: 0, queued: 0, timeouts: 0, total: 0 };
+function noteModelError(err) { if (/timeout|timed out|超时/i.test(String(err && err.message || err))) global.__astraRuntimeMetrics.timeouts += 1; }
 
 const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
-const VERSION = '0.14.4';
+const VERSION = '0.15.0';
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
 
@@ -426,6 +431,12 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, meta);
     }
 
+    if (req.method === 'POST' && (pathname === '/api/llm' || pathname === '/api/llm/stream')) {
+      const metrics = global.__astraRuntimeMetrics;
+      metrics.total += 1; metrics.active += 1; metrics.queued = Math.max(0, metrics.active - 1);
+      res.once('close', () => { metrics.active = Math.max(0, metrics.active - 1); metrics.queued = Math.max(0, metrics.active - 1); });
+    }
+
     if (req.method === 'GET' && pathname === '/api/info') {
       return sendJson(res, 200, {
         name: 'Astra 工作台',
@@ -435,12 +446,15 @@ const server = http.createServer(async (req, res) => {
         home: os.homedir(),
         cwd: process.cwd(),
         node: process.version,
-        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'copilot-oauth', 'doctor', 'skydive-watch', 'skydive-guide-act', 'overlay-annotations', 'voice-push-to-talk', 'voice-barge-in', 'voice-reference-context', 'session-safety', 'learn-by-demonstration', 'mcp-semantic-tools', 'perf-metrics', 'skydive-hold-to-talk', 'voice-semantic-stop', 'share-picker', 'multi-display-overlay', 'window-tracking-overlay', 'mcp-fine-grained-tools', 'perf-dashboard', 'runtime-shared-lock', 'screenshot-no-disk', 'focus-revalidation', 'action-confirmation', 'computer-slash-commands', 'mcp-aliases', 'voice-vad', 'voice-waveform', 'screen-adaptive-watch', 'mouse-natural-trajectory', 'clipboard-tools', 'browser-tabs', 'window-layout', 'mode-recommendation', 'system-tray', 'custom-shortcuts', 'full-duplex-default', 'voice-streaming-tts', 'animated-overlay', 'workflow-suggestion', 'workflow-miner', 'perf-full-metrics', 'cross-app-transfer', 'working-context', 'opencode-skill'],
+        features: ['copilot', 'screen', 'stream', 'mcp', 'audit', 'backup', 'todos', 'memory', 'usage', 'routing', 'cost', 'subagents', 'ocr', 'docs', 'pwa', 'skydive-fastpath', 'skydive-approval', 'skydive-ask', 'skydive-replay', 'skydive-verify', 'stt-stream', 'mcp-server', 'agent-delegate', 'open-app', 'skydive-stream-actions', 'skydive-decider', 'skydive-frame-watch', 'skydive-background', 'skydive-dry-run', 'skydive-guide', 'skydive-private', 'skydive-instant-cmds', 'skydive-full-duplex', 'provider-model-list', 'copilot-oauth', 'doctor', 'skydive-watch', 'skydive-guide-act', 'overlay-annotations', 'voice-push-to-talk', 'voice-barge-in', 'voice-reference-context', 'session-safety', 'learn-by-demonstration', 'mcp-semantic-tools', 'perf-metrics', 'skydive-hold-to-talk', 'voice-semantic-stop', 'share-picker', 'multi-display-overlay', 'window-tracking-overlay', 'mcp-fine-grained-tools', 'perf-dashboard', 'runtime-shared-lock', 'screenshot-no-disk', 'focus-revalidation', 'action-confirmation', 'computer-slash-commands', 'mcp-aliases', 'voice-vad', 'voice-waveform', 'screen-adaptive-watch', 'mouse-natural-trajectory', 'clipboard-tools', 'browser-tabs', 'window-layout', 'mode-recommendation', 'system-tray', 'custom-shortcuts', 'full-duplex-default', 'voice-streaming-tts', 'animated-overlay', 'workflow-suggestion', 'workflow-miner', 'perf-full-metrics', 'cross-app-transfer', 'working-context', 'opencode-skill', 'project-insight', 'tool-contract-v1', 'task-budget', 'cross-mode-context', 'capability-model-router', 'voice-conversation-modes', 'workflow-parameter-mining', 'runtime-diagnostics', 'resource-performance-alerts', 'windows-real-smoke'],
       });
     }
 
     if (req.method === 'GET' && pathname === '/api/runtime/status') {
       return sendJson(res, 200, { ok: true, ...runtimeLock.status() });
+    }
+    if (req.method === 'GET' && pathname === '/api/diagnostics') {
+      return sendJson(res, 200, await diagnosticsService.diagnostics(url.searchParams.get('deep') === '1'));
     }
     if (req.method === 'POST' && pathname === '/api/runtime/lock') {
       const body = await readJsonBody(req);
@@ -453,18 +467,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, id: lock.id, owner: lock.owner, label: lock.label });
     }
     if (req.method === 'GET' && pathname === '/api/tools') {
-      return sendJson(
-        res,
-        200,
-        {
-          tools: listTools().map((t) => ({
-            name: t.name,
-            description: t.description,
-            parameters: t.parameters,
-            risky: Boolean(t.risky),
-          })),
-        }
-      );
+      return sendJson(res, 200, { schemaVersion: 1, tools: listTools() });
     }
 
     if (req.method === 'GET' && pathname === '/api/audit') {
@@ -709,6 +712,7 @@ const server = http.createServer(async (req, res) => {
         const out = await chat(provider, system, messages, tools);
         return sendJson(res, 200, out);
       } catch (err) {
+        noteModelError(err);
         return sendJson(res, 502, { error: err.message || String(err) });
       }
     }
@@ -752,6 +756,7 @@ const server = http.createServer(async (req, res) => {
           stopReason: out.stopReason || null,
         });
       } catch (err) {
+        noteModelError(err);
         send({ type: 'error', error: err.message || String(err) });
       }
       if (!closed) {
@@ -840,6 +845,11 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/tool') {
       const body = await readJsonBody(req);
       const workspace = body.workspace || process.cwd();
+      body.name = toolContract.normalizeToolName(body.name);
+      const semantic = toolPolicy.semanticRisk(body.name, body.args, body.context);
+      if (semantic.level === 'high' && body.confirmed !== true) {
+        return sendJson(res, 200, toolContract.fail(toolContract.ERROR_CODES.CONFIRMATION_REQUIRED, '该操作具有高风险语义，需要用户明确确认后才能执行', { confirmation: { tool: body.name, reason: semantic.reason, args: body.args || {} } }));
+      }
       const t0 = Date.now();
       const MUTATING_RUNTIME_TOOLS = new Set([
         'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll', 'open_app',
@@ -872,7 +882,7 @@ const server = http.createServer(async (req, res) => {
         workspace,
         ms: Date.now() - t0,
       });
-      return sendJson(res, 200, out);
+      return sendJson(res, 200, toolContract.normalizeResult(out));
     }
 
     if (pathname.startsWith('/api/')) {
@@ -1002,6 +1012,7 @@ server.listen(PORT, HOST, () => {
   startAstraBridge().catch((err) => console.warn('[bridge] 自动启动异常：' + ((err && err.message) || err)));
   // 加载已保存的 MCP Server 配置（没有配置时为空操作）
   mcp.initFromDisk().catch(() => {});
+  diagnosticsService.start();
   if (process.env.ASTRA_NO_OPEN !== '1') {
     try {
       if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();

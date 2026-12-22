@@ -84,6 +84,8 @@ function enterStandbyMode() {
 const voiceStandby = {
   started: false,
   enabled: true,
+  conversationMode: 'wake',
+  wakeUntil: 0,
   panelOpen: false,
   running: false,
   blocked: false,
@@ -101,6 +103,12 @@ const voiceStandby = {
   lastSpokenAt: 0,
   ttsTimer: null,
 };
+
+function emitVoiceState(listening) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    mainWindow.webContents.send('skydive:voice-state', { ok: true, listening: Boolean(listening), mode: voiceStandby.conversationMode, wakeWord: 'Astra / 阿斯特拉 / 小A' });
+  }
+}
 
 // 语音诊断日志：写入数据目录 voice.log，方便排查“呼吸灯在但识别不到”等问题
 function voiceLog(event, detail) {
@@ -1435,6 +1443,7 @@ function voiceStandbyEligible() {
   return (
     voiceStandby.started &&
     voiceStandby.enabled &&
+    voiceStandby.conversationMode !== 'ptt' &&
     !voiceStandby.panelOpen &&
     !voiceStandby.running &&
     !voiceStandby.blocked &&
@@ -1521,11 +1530,13 @@ function stopVoiceLoop() {
 function refreshVoiceStandby() {
   if (!voiceStandby.started || voiceQuitting) return;
   if (!voiceStandbyEligible()) {
+    emitVoiceState(false);
     stopVoiceLoop();
     if (voiceStandby.running) setIconState('running', '正在执行任务（点击小图标可打开面板查看）');
     else if (voiceStandby.ttsSpeaking) setIconState('paused', '正在播报回复，暂不聆听…');
     else if (voiceStandby.blocked) setIconState('blocked', voiceStandby.blockedReason || '语音不可用');
     else if (!voiceStandby.enabled) setIconState('paused', '语音聆听已暂停（右键小图标可恢复）');
+    else if (voiceStandby.conversationMode === 'ptt') setIconState('paused', '按住说话模式：按 PTT 快捷键收音');
     else if (voiceStandby.panelOpen) setIconState('paused', '面板打开中');
     return;
   }
@@ -1543,6 +1554,7 @@ async function voiceLoop(gen) {
     while (alive()) {
       // 新一轮聆听开始：清空上一轮识别内容，输入框重新展示本轮语音识别结果
       setIconState('listening', '正在聆听，请直接说出你的任务（例如：打开系统设置）', '');
+      emitVoiceState(true);
       const t0 = Date.now();
       let lastPart = '';
       voiceLog('listen_start', { seconds: 15 });
@@ -1571,7 +1583,8 @@ async function voiceLoop(gen) {
       }
       if (text) {
         voiceStandby.loopActive = false;
-        handleVoiceUtterance(text, { fromInput: false });
+        const accepted = handleVoiceUtterance(text, { fromInput: false });
+        if (!accepted) scheduleVoiceResume(150);
         return;
       }
       const silent = !err || /没有听到|没有听清|未检测到语音|NO_SPEECH/i.test(err);
@@ -1602,8 +1615,43 @@ async function voiceLoop(gen) {
   }
 }
 
+function isRepeatedVoiceNoise(text) {
+  const compact = String(text || '').replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
+  if (compact.length < 8) return false;
+  for (let size = 1; size <= 4; size += 1) {
+    if (compact.length % size) continue;
+    const count = compact.length / size;
+    const unit = compact.slice(0, size);
+    if (count >= 4 && unit.repeat(count) === compact) return true;
+  }
+  return false;
+}
+
 function handleVoiceUtterance(text, opts) {
   const fromInput = !!(opts && opts.fromInput);
+  if (!fromInput && isRepeatedVoiceNoise(text)) {
+    voiceLog('noise_ignored', { text: String(text || '').slice(0, 120) });
+    setIconState('listening', '已过滤重复识别噪声，未启动任务', '');
+    return false;
+  }
+  if (!fromInput && voiceStandby.conversationMode === 'wake') {
+    const raw = String(text || '').trim();
+    const wake = raw.match(/^(?:astra|阿斯特拉|小a|小A)[，,：:\s]*/i);
+    const awake = Date.now() < voiceStandby.wakeUntil;
+    if (!awake && !wake) {
+      voiceLog('wake_ignored', { text: raw.slice(0, 120) });
+      return false;
+    }
+    if (wake) {
+      text = raw.slice(wake[0].length).trim();
+      voiceStandby.wakeUntil = Date.now() + 20000;
+    }
+    if (!text) {
+      setIconState('listening', '已唤醒，请说任务（20 秒内有效）', '');
+      voiceLog('wake_ready', { seconds: 20 });
+      return false;
+    }
+  }
   // 语音来源：最终识别文本继续保留在输入框；手动输入来源：输入框已在提交时清空
   if (fromInput) setIconState('processing', '收到指令：' + text);
   else setIconState('processing', '收到指令：' + text, text);
@@ -1630,6 +1678,7 @@ function handleVoiceUtterance(text, opts) {
     voiceStandby.processingTimer = null;
     if (!voiceStandby.running) scheduleVoiceResume(600);
   }, 12000);
+  return true;
 }
 
 function onSkydiveActiveChanged(active) {
@@ -1758,6 +1807,17 @@ function setupSkydiveIpc() {
   ipcMain.on('skydive:bar-cmd', (_e, cmd) => {
     if (cmd && cmd.type === 'open-settings') showMainPanel();
     sendSkydiveCommand(cmd || {});
+  });
+  ipcMain.handle('skydive:voice-mode', (_e, payload) => {
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const mode = ['wake', 'ptt', 'continuous'].includes(p.mode) ? p.mode : 'wake';
+    voiceStandby.conversationMode = mode;
+    voiceStandby.wakeUntil = 0;
+    voiceStandby.blocked = false;
+    refreshVoiceStandby();
+    const state = { ok: true, mode, listening: voiceStandbyEligible(), wakeWord: 'Astra / 阿斯特拉 / 小A' };
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:voice-state', state);
+    return state;
   });
   ipcMain.handle('skydive:set-active', (_e, active) => {
     const on = Boolean(active);

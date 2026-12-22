@@ -2,6 +2,7 @@
 
 const engineApi = require('./engine');
 const { VERSION } = engineApi;
+const toolContract = require('../../src/tool-contract');
 
 const VERIFY_SCHEMA = {
   type: 'object',
@@ -591,7 +592,7 @@ function normalizeResult(res) {
     if (res.hint) extra.push(`提示：${res.hint}`);
     if (res.needs_approval) extra.push('需要审批：确认后传 approve:true 重新调用');
     if (res.dangerous_steps) extra.push('危险步骤：' + res.dangerous_steps.map((d) => `#${d.i + 1} ${d.why}`).join('；'));
-    return textResult('错误：' + res.error + (extra.length ? '\n' + extra.join('\n') : ''), true);
+    return { ...textResult('错误：' + res.error + (extra.length ? '\n' + extra.join('\n') : ''), true), _meta: { schemaVersion: 1, ok: false, code: res.code || toolContract.ERROR_CODES.EXECUTION_FAILED } };
   }
   let text = res.text;
   if (text === undefined || text === null) {
@@ -603,10 +604,15 @@ function normalizeResult(res) {
       if (im && im.data) content.push({ type: 'image', data: im.data, mimeType: im.mime || 'image/jpeg' });
     }
   }
-  return { content, isError: Boolean(res.isError) };
+  return { content, isError: Boolean(res.isError), _meta: { schemaVersion: 1, ok: !res.isError, code: res.code || null } };
 }
 
 
+for (const tool of TOOLS) {
+  tool.schemaVersion = 1;
+  tool.riskLevel = toolContract.riskLevel(tool.name);
+  tool.resultContract = { ok: 'boolean', result: 'text/image content', error: 'string', code: Object.values(toolContract.ERROR_CODES) };
+}
 const TOOL_NAMES = TOOLS.map((t) => t.name);
 
 const WAIT_KEYS = ['element_exists', 'element_gone', 'not_element_exists', 'contains', 'not_contains', 'app', 'window_changed', 'min_elements', 'ocr_contains', 'ocr_not_contains', 'screenshot_changed', 'pixel_diff', 'focused_title', 'element_attr', 'timeout_ms', 'interval_ms'];
@@ -888,7 +894,7 @@ async function handleRpc(engine, msg, ctx = {}) {
         const res = await callTool(engine, name, args);
         return reply(normalizeResult(res));
       } catch (err) {
-        return reply(textResult('执行异常：' + ((err && err.stack) || err), true));
+        return reply({ ...textResult('执行异常：' + ((err && err.stack) || err), true), _meta: { schemaVersion: 1, ok: false, code: toolContract.ERROR_CODES.EXECUTION_FAILED } });
       }
     }
     return fail(-32601, `未知方法：${method}`);

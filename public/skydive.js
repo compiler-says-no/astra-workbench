@@ -45,6 +45,9 @@ function setBtnIco(btn, name, label) {
 {"action":"ask","question":"需要用户确认或补充的问题","options":["选项1","选项2"]}  向用户提问（options 可省略）；系统会暂停并把问题朗读出来，等用户用语音或输入回答后，把回答放进下一步提示里继续执行
 {"action":"done","summary":"任务完成情况或无法完成的原因"}  执行后结束任务，summary 会被语音播报
 {"action":"see"}  请求查看当前屏幕截图：当本次提示里没有截图、只有控件树/DOM/OCR，而文字信息不足以判断界面时输出它；系统下一步会截图发给你（不会执行鼠标键盘操作）
+{"action":"project_analyze","path":"项目目录"}  一次扫描技术栈、入口、模块关系、测试和 Git 变更；项目分析优先用它，不要截图或反复读目录
+{"action":"list_dir","path":"目录"} / {"action":"read_file","path":"文件"} / {"action":"search_files","path":"目录","pattern":"关键词"}
+{"action":"run_command","command":"只读或任务明确要求的命令"}  代码与文件任务优先使用共享文件/命令工具，不必操作终端界面
 
 【操作规则（非常重要）】
 - 截图坐标：x、y 必须是当前截图的像素坐标（左上角为 0,0，右下角约为 宽-1, 高-1），不是归一化坐标。若提示说明截图是“活动窗口区域”，坐标就是窗口内局部坐标，系统会自动换算到整屏，直接按图中坐标写即可。
@@ -981,6 +984,35 @@ function setBtnIco(btn, name, label) {
     return state.voiceSnapshot;
   }
 
+  function bindVoiceConversationMode() {
+    const sel = $('sdVoiceConversationMode');
+    if (!sel) return;
+    const modeWasExplicit = localStorage.getItem('astra.voice_conversation_mode_user_set') === '1';
+    const savedMode = localStorage.getItem('astra.voice_conversation_mode');
+    sel.value = modeWasExplicit && ['wake', 'ptt', 'continuous'].includes(savedMode) ? savedMode : 'wake';
+    localStorage.setItem('astra.voice_conversation_mode', sel.value);
+    const badge = $('sdVoiceListenState');
+    const labels = { wake: '等待唤醒词', ptt: '等待按住说话', continuous: '连续收音待命' };
+    if (badge) badge.textContent = labels[sel.value] || '未收音';
+    sel.addEventListener('change', async () => {
+      localStorage.setItem('astra.voice_conversation_mode', sel.value);
+      localStorage.setItem('astra.voice_conversation_mode_user_set', '1');
+      if (badge) badge.textContent = labels[sel.value] || '未收音';
+      const d = desktop();
+      if (d && d.skydive && typeof d.skydive.voiceMode === 'function') {
+        const r = await d.skydive.voiceMode(sel.value);
+        if (badge && r) badge.textContent = r.listening ? '收音中' : labels[sel.value];
+      }
+    });
+    const d = desktop();
+    if (d && d.skydive) {
+      if (typeof d.skydive.voiceMode === 'function') d.skydive.voiceMode(sel.value).catch(() => {});
+      if (typeof d.skydive.onVoiceState === 'function') d.skydive.onVoiceState((r) => {
+        if (badge) badge.textContent = r.listening ? '收音中' : labels[r.mode || sel.value] || '未收音';
+      });
+    }
+  }
+
   async function voiceInput(mode, autoStart, opts) {
     const holdToTalk = Boolean(opts && opts.holdToTalk);
     if (state.voiceBusy) { stopSpeak(); toast(holdToTalk ? '正在聆听中…' : '已打断播报'); return; }
@@ -996,7 +1028,8 @@ function setBtnIco(btn, name, label) {
       btn.textContent = holdToTalk ? '● 按住说话中…' : '● 聆听中…';
     }
     updateControls();
-    // 开始新一轮语音聆听：先清空任务输入框里的旧内容
+    const listenBadge = $('sdVoiceListenState');
+    if (listenBadge) listenBadge.textContent = '收音中…';
     if (targetInput) targetInput.value = '';
     let lastPartial = '';
     setStatus(holdToTalk ? '正在聆听（按住说话，松开结束）…' : '正在聆听，请说话（约 15 秒内说完会自动停止）…', 'paused');
@@ -1080,6 +1113,9 @@ function setBtnIco(btn, name, label) {
         setBtnIco(btn, 'mic', mode === 'goal' ? '语音输入目标' : '语音插话');
       }
       updateControls();
+      const listenBadge = $('sdVoiceListenState');
+      const modeSel = $('sdVoiceConversationMode');
+      if (listenBadge) listenBadge.textContent = modeSel && modeSel.value === 'ptt' ? '等待按住说话' : '未收音';
     }
   }
 
@@ -1474,7 +1510,7 @@ function setBtnIco(btn, name, label) {
 
   async function callTool(name, args, signal) {
     const t0 = Date.now();
-    const r = await postJson('/api/tool', { name, args, workspace: workspace() }, signal);
+    const r = await postJson('/api/tool', { name, args, workspace: workspace(), owner: 'skydive', confirmed: true }, signal);
     const ms = Date.now() - t0;
     if (name === 'screenshot') recordPerf('screenshot', ms);
     else if (['mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll', 'open_app'].includes(name)) recordPerf('act', ms);
@@ -1485,6 +1521,7 @@ function setBtnIco(btn, name, label) {
   /* ============ v0.13.0 · 性能基准与需求目标看板 ============ */
   function perfTracker() {
     if (!state.perf && typeof AstraPerf !== 'undefined') state.perf = AstraPerf.createTracker();
+    if (state.perf && typeof AstraPerf !== 'undefined') AstraPerf.tracker = state.perf;
     return state.perf;
   }
 
@@ -1506,8 +1543,11 @@ function setBtnIco(btn, name, label) {
     if (!table || typeof AstraPerf === 'undefined') return;
     const t = perfTracker();
     const rows = AstraPerf.evaluateTargets(t);
+    const alerts = $('sdPerfAlerts');
+    const currentAlerts = window.AstraRuntimeMonitor && window.AstraRuntimeMonitor.state.alerts || [];
+    if (alerts) alerts.innerHTML = currentAlerts.length ? currentAlerts.map((a) => `<div class="sd-perf-row fail"><span>⚠ ${esc(a.code)}</span><b>${esc(a.text)}</b></div>`).join('') : '<span class="sd-meta">内存 / CPU / 模型队列 / 本地服务持续采样中</span>';
     table.innerHTML = rows.map((r) => {
-      const target = r.metric === 'success_rate' ? `≥${r.limit}%` : (r.higher || r.metric === 'count' ? `≥${r.limit}${r.unit || ''}` : `<${r.limit}ms`);
+      const target = r.metric === 'success_rate' ? `≥${r.limit}%` : (r.higher ? `≥${r.limit}${r.unit || ''}` : r.metric === 'count' ? `≤${r.limit}${r.unit || ''}` : `<${r.limit}${r.unit || 'ms'}`);
       const label = r.status === 'pass' ? '达标' : r.status === 'fail' ? '未达标' : '无数据';
       return `<div class="sd-perf-row ${r.status}" title="${esc(r.note || '')}">
         <span>${esc(r.label)}</span>
@@ -1563,6 +1603,19 @@ function setBtnIco(btn, name, label) {
   function pointInBounds(x, y, imgW, imgH, label) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return `坐标不是数字：${label}`;
     if (x < 0 || y < 0 || x > imgW || y > imgH) return `坐标 (${x}, ${y}) 超出截图范围 ${imgW}x${imgH}`;
+    return '';
+  }
+
+  function coordinateActionError(a, imgW, imgH) {
+    if (!Number.isFinite(Number(imgW)) || !Number.isFinite(Number(imgH)) || Number(imgW) <= 0 || Number(imgH) <= 0) return '截图尺寸无效，已取消动作并重新观察';
+    const kind = String(a && a.action || '');
+    if (/^(click|double_click|right_click)$/.test(kind)) return pointInBounds(Math.round(num(a.x)), Math.round(num(a.y)), imgW, imgH, kind);
+    if (kind === 'drag') {
+      for (const [x, y, label] of [[a.from_x, a.from_y, 'from'], [a.to_x, a.to_y, 'to']]) {
+        const bad = pointInBounds(Math.round(num(x)), Math.round(num(y)), imgW, imgH, label);
+        if (bad) return bad;
+      }
+    }
     return '';
   }
 
@@ -1846,7 +1899,47 @@ function setBtnIco(btn, name, label) {
     return `目标应用「${app}」不在本次会话授权范围（允许：${state.allowedApps.join('、')}）`;
   }
 
+  async function revalidateActionTarget(a, imgW, imgH) {
+    if (!/^(click|double_click|right_click|click_text)$/.test(String(a && a.action || ''))) return { action: a };
+    try {
+      const p = await postJson('/api/perception', { withAx: true, withOcr: false, withScreen: false });
+      const previous = state.lastAx && Array.isArray(state.lastAx.elements) ? state.lastAx.elements : [];
+      const ax = p && p.ax;
+      if (!ax || !Array.isArray(ax.elements) || !ax.elements.length) return { action: a, note: '点击前复核：当前无可用控件树，保留原坐标' };
+      state.lastAx = ax;
+      const off = state.captureOffset || { x: 0, y: 0 };
+      const ox = Number(off.x) || 0, oy = Number(off.y) || 0;
+      const candidates = ax.elements.filter((el) => el && Number.isFinite(Number(el.x)) && Number.isFinite(Number(el.y)));
+      if (a.action === 'click_text') {
+        const q = String(a.text || a.query || '').trim().toLowerCase();
+        const hit = candidates.find((el) => String(el.title || el.value || el.desc || '').toLowerCase().includes(q));
+        if (!hit) {
+          if (!(state.lastOcr || []).length && !(state.lastDom || []).length) return { error: `点击前重新感知后找不到「${a.text || a.query || ''}」，已取消旧坐标点击` };
+          return { action: a, note: '控件树未命中，继续使用 OCR / DOM 重新解析文字坐标' };
+        }
+        return { action: { ...a, action: 'click', x: Math.round(Number(hit.x) + Number(hit.w) / 2 - ox), y: Math.round(Number(hit.y) + Number(hit.h) / 2 - oy), _revalidated: true }, note: '点击前已重新定位文字控件' };
+      }
+      const oldX = num(a.x), oldY = num(a.y);
+      const globalX = oldX + ox, globalY = oldY + oy;
+      const oldHit = previous.map((el) => ({ el, d: Math.hypot(Number(el.x) + Number(el.w) / 2 - globalX, Number(el.y) + Number(el.h) / 2 - globalY) })).sort((x, y) => x.d - y.d)[0];
+      const label = oldHit && oldHit.d < 80 ? String(oldHit.el.title || oldHit.el.value || oldHit.el.desc || '') : '';
+      let next = label ? candidates.find((el) => String(el.title || el.value || el.desc || '') === label) : null;
+      if (!next) next = candidates.map((el) => ({ el, d: Math.hypot(Number(el.x) + Number(el.w) / 2 - globalX, Number(el.y) + Number(el.h) / 2 - globalY) })).sort((x, y) => x.d - y.d)[0];
+      if (next && next.el && next.d < 160) {
+        const el = next.el;
+        const nx = Math.round(Number(el.x) + Number(el.w) / 2 - ox), ny = Math.round(Number(el.y) + Number(el.h) / 2 - oy);
+        if (Math.hypot(nx - oldX, ny - oldY) > 24) return { action: { ...a, x: nx, y: ny, _revalidated: true }, note: `目标已移动，点击前坐标更新为 (${nx}, ${ny})` };
+      }
+      state.stats.coordRevalidated = (state.stats.coordRevalidated || 0) + 1;
+      return { action: a };
+    } catch (_) { return { action: a }; }
+  }
+
   async function executeAction(a, imgW, imgH, signal, ocrBoxes, offsetOverride) {
+    const revalidated = await revalidateActionTarget(a, imgW, imgH);
+    if (revalidated.error) return { error: revalidated.error };
+    if (revalidated.action) a = revalidated.action;
+    if (revalidated.note) state.history.push(revalidated.note);
     // 截图若是活动窗口区域，模型给出的坐标是窗口内局部坐标，执行时统一加回整屏偏移
     const off = offsetOverride || state.captureOffset || { x: 0, y: 0 };
     const ox = Number(off.x) || 0;
@@ -1982,6 +2075,24 @@ function setBtnIco(btn, name, label) {
       case 'working_context': {
         return callTool('working_context', {}, signal);
       }
+      case 'project_analyze': {
+        return callTool('project_analyze', { path: a.path || a.root || workspace(), format: 'markdown', maxFiles: a.maxFiles || 900 }, signal);
+      }
+      case 'list_dir': {
+        return callTool('list_dir', { path: a.path || workspace() }, signal);
+      }
+      case 'read_file': {
+        return callTool('read_file', { path: a.path, offset: a.offset, limit: a.limit || 500 }, signal);
+      }
+      case 'search_files': {
+        return callTool('search_files', { path: a.path || workspace(), pattern: a.pattern || a.query || '', limit: a.limit || 80 }, signal);
+      }
+      case 'run_command': {
+        return callTool('run_command', { command: a.command || '', cwd: a.cwd || workspace() }, signal);
+      }
+      case 'write_file': {
+        return callTool('write_file', { path: a.path, content: a.content == null ? '' : String(a.content) }, signal);
+      }
       default:
         return { error: `不支持的 action：${a.action}` };
     }
@@ -2079,6 +2190,7 @@ function setBtnIco(btn, name, label) {
   function buildPrompt(goal, imgW, imgH, history, interjections, perception) {
     const parts = [];
     parts.push('用户目标：' + goal);
+    if (state.sharedContextHint) parts.push('\n【主对话共享的上一阶段上下文】\n' + state.sharedContextHint);
     let nowText = '';
     try {
       nowText = new Date().toLocaleString('zh-CN', { hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', weekday: 'short', hour: '2-digit', minute: '2-digit' });
@@ -2396,6 +2508,10 @@ function setBtnIco(btn, name, label) {
   const RISKY_RE = /发送|提交|支付|付款|购买|下单|删除|移除|清空|转账|发布|上传|注销|解绑|格式化|覆盖保存|退出登录|退出账号|卸载|永久删除|立即支付|\bsend\b|\bsubmit\b|\bpay\b|\bbuy\b|\bdelete\b|\bremove\b|\bpublish\b|\bupload\b|\blogout\b|\bcheckout\b|\bpurchase\b/i;
 
   function detectRiskReason(a, desc, say, imgW, imgH, snap) {
+    if (state.pendingPopup && ['click', 'double_click', 'right_click', 'click_text', 'key'].includes(a.action)) return '当前存在系统确认弹窗，必须人工确认';
+    if (a.action === 'key' && /(?:ctrl|cmd|command|meta)\s*\+\s*(?:d|delete|backspace)|shift\s*\+\s*delete|^(?:delete|backspace)$/i.test(String(a.keys || a.key || '').trim())) return '快捷键可能删除文件或内容';
+    if (a.action === 'run_command' && /rm\s+-[a-z]*r[a-z]*|remove-item|move-item|\bmv\s+|git\s+push|npm\s+publish|gh\s+release|shutdown|reboot|format\s+/i.test(String(a.command || ''))) return '命令包含删除、移动、推送、发布或系统级高风险操作';
+    if (['transfer_data', 'write_file', 'delete_file'].includes(a.action) || /^mcp__/.test(String(a.action || ''))) return '文件写入/移动或外部 MCP 数据操作需要确认';
     if (!['click', 'double_click', 'right_click', 'click_text', 'key'].includes(a.action)) return '';
     const ocrList = snap && Array.isArray(snap.ocr) ? snap.ocr : state.lastOcr || [];
     const domList = snap && Array.isArray(snap.dom) ? snap.dom : state.lastDom || [];
@@ -2772,8 +2888,10 @@ function setBtnIco(btn, name, label) {
 
   async function runMacro(goal) {
     const list = loadMacros();
-    const m = list.find((x) => normalizeGoalText(x.goal) === normalizeGoalText(goal));
-    if (!m || !actions.length) return { done: false };
+    const lib = workflowMinerLib();
+    const paramGoal = lib && lib.normalizeParameters ? lib.normalizeParameters(goal) : goal;
+    const m = list.find((x) => normalizeGoalText(x.goal) === normalizeGoalText(goal) || (lib && lib.normalizeParameters && normalizeGoalText(x.goal) === normalizeGoalText(paramGoal)));
+    if (!m || !Array.isArray(m.actions) || !m.actions.length) return { done: false };
     let actions = JSON.parse(JSON.stringify(m.actions));
     // 参数化 Workflow：回放前让用户填写演示时抽取的参数
     if (Array.isArray(m.params) && m.params.length) {
@@ -2820,6 +2938,14 @@ function setBtnIco(btn, name, label) {
       const action = actions[i];
       state.step = i + 1;
       state.stats.macro = (state.stats.macro || 0) + 1;
+      const coordError = coordinateActionError(action, fullW, fullH);
+      if (coordError) {
+        log('宏', `${String(action.action || '动作')}：${coordError}，已取消且不会进入风险审批`, 'error');
+        state.history.push(`宏 ${i + 1}. 无效坐标（未执行）：${coordError}`);
+        state.needVisualNext = true;
+        state.macroInvalid = true;
+        return { done: false };
+      }
       const desc = describeAction(action, fullW, fullH, []);
       const risk = detectRiskReason(action, desc, '', fullW, fullH);
       if (risk) {
@@ -4306,6 +4432,19 @@ function setBtnIco(btn, name, label) {
       return;
     }
 
+    const coordError = coordinateActionError(action, imgW, imgH);
+    if (coordError) {
+      const blockedDesc = `${String(action.action || '动作')}：${coordError}`;
+      log(`#${step}`, `${blockedDesc}，已取消且不会进入风险审批`, 'error');
+      state.history.push(`${step}. ${blockedDesc}（未执行）`);
+      frame.ok = false;
+      frame.desc = frame.desc ? `${frame.desc} → ${blockedDesc}` : blockedDesc;
+      state.needVisualNext = true;
+      state.macroInvalid = true;
+      duplexPreempt(rt, '无效坐标已拦截', 'high', coordError);
+      return;
+    }
+
     let desc = describeAction(action, imgW, imgH, ocr, dom);
     // 坐标复核 + 吸附（使用动作所属快照）
     const ver = verifyClickTarget(action, imgW, imgH, desc, snap);
@@ -5067,6 +5206,18 @@ function setBtnIco(btn, name, label) {
             break; // 让下一步模型带着回答重新规划
           }
 
+          const coordError = coordinateActionError(action, imgW, imgH);
+          if (coordError) {
+            const blockedDesc = `${String(action.action || '动作')}：${coordError}`;
+            log(`#${step}`, `${blockedDesc}，已取消且不会进入风险审批`, 'error');
+            state.history.push(`${step}. ${blockedDesc}（未执行）`);
+            frame.ok = false;
+            frame.desc = frame.desc ? `${frame.desc} → ${blockedDesc}` : blockedDesc;
+            state.needVisualNext = true;
+            state.macroInvalid = true;
+            break;
+          }
+
           const batchTag = batchTotal > 1 ? `批处理 ${i + 1}/${batchTotal} · ` : '';
           let desc = describeAction(action, imgW, imgH, state.lastOcr);
           const subSay = i === 0 ? say : '';
@@ -5238,12 +5389,24 @@ function setBtnIco(btn, name, label) {
       toast('Skydive 模式需要在桌面应用里使用（浏览器版缺少叠加层和全局急停）');
       return;
     }
-    const profile = activeProfile();
+    let profile = activeProfile();
     if (!profile) {
       toast('请先在「模型与设置」里配置一个支持图片输入的模型');
       return;
     }
     const shotMode = els().shotMode ? els().shotMode.value : 'auto';
+    const requestedGoal = els().goal.value.trim();
+    if (window.AstraModelRouter) {
+      const task = window.AstraModelRouter.taskFromText(requestedGoal, { vision: shotMode !== 'text' && profile && profile.vision !== false, tools: true, lowCost: true });
+      const chosen = window.AstraModelRouter.select(typeof allProfiles === 'function' ? allProfiles() : [profile], task, profile);
+      if (chosen && chosen.p && chosen.p.id !== (profile && profile.id) && chosen.score > 0) {
+        const currentCaps = window.AstraModelRouter.capabilities(profile || {});
+        if ((task.vision && !currentCaps.vision) || !currentCaps.tools || task.longContext) {
+          profile = chosen.p;
+          toast(`已按任务能力切换模型：${profile.name} · ${profile.model}`);
+        }
+      }
+    }
     if (d && d.skydive && typeof d.skydive.barPref === 'function') {
       try { d.skydive.barPref(barEnabled()); } catch (_) {}
     }
@@ -5264,7 +5427,7 @@ function setBtnIco(btn, name, label) {
       toast('当前模型还没有填写 API Key，请先在设置里配置');
       return;
     }
-    const goal = els().goal.value.trim();
+    const goal = requestedGoal;
     if (!goal) {
       toast('请先填写任务目标（或点「语音输入目标」）');
       els().goal.focus();
@@ -5334,6 +5497,8 @@ function setBtnIco(btn, name, label) {
     state.seeCount = 0;
     state.lastDom = [];
     state.runId = 'run-' + Date.now();
+    state.sharedContextHint = window.AstraTaskContext ? window.AstraTaskContext.hint() : '';
+    state.sharedTask = window.AstraTaskContext ? window.AstraTaskContext.begin({ goal, mode: 'skydive' }) : null;
     state.runStart = Date.now();
     state.taskStartAt = Date.now();
     state.firstAiRecorded = false;
@@ -5423,6 +5588,13 @@ function setBtnIco(btn, name, label) {
     if (!voiceText) speak('Skydive 开始');
 
     try {
+      if (/(?:分析|总结|介绍|看看).{0,12}(?:项目|目录|仓库|代码库)/.test(goal) && !/(?:点击|屏幕|窗口|界面|鼠标)/.test(goal)) {
+        const pathMatch = goal.match(/(?:^|\s)(\/[^\s，。；]+|[A-Za-z]:\\[^\s，。；]+)/);
+        const r = await callTool('project_analyze', { path: pathMatch ? pathMatch[1] : workspace(), format: 'markdown', maxFiles: 900 });
+        if (r.error) finish('error', '项目分析失败：' + r.error);
+        else { log('项目分析', String(r.result || '').slice(0, 8000), 'ok'); finish('done', String(r.result || '项目分析完成').slice(0, 6000)); }
+        return;
+      }
       const keys = await d.skydive.setActive(true);
       if (keys && keys.pttMode) state.pttMode = keys.pttMode === 'toggle' ? 'toggle' : 'hold';
       if (!keys || !keys.stop) {
@@ -5576,10 +5748,16 @@ function setBtnIco(btn, name, label) {
     const store = loadWorkflowMinerStore();
     const cluster = store && store.clusters ? store.clusters.find((c) => c.id === id) : null;
     if (!cluster) return;
-    const actions = Array.isArray(cluster.macroActions) ? cluster.macroActions : [];
+    const parameterized = lib.parameterizeMacro(cluster);
+    const actions = parameterized.actions;
     if (!actions.length) { toast('该流程缺少可回放动作记录，无法保存为宏'); return; }
-    const list = loadMacros().filter((m) => normalizeGoalText(m.goal) !== normalizeGoalText(cluster.goal));
-    list.unshift({ goal: String(cluster.goal).trim(), actions: actions.slice(0, 40), savedAt: Date.now(), source: 'workflow-miner' });
+    for (const p of parameterized.params) {
+      const value = window.prompt(`编辑自动化参数「${p.label}」（${p.name}）`, p.default || '');
+      if (value === null) { toast('已取消保存参数化流程'); return; }
+      p.default = value;
+    }
+    const list = loadMacros().filter((m) => normalizeGoalText(m.goal) !== normalizeGoalText(parameterized.goal));
+    list.unshift({ goal: String(parameterized.goal).trim(), actions: actions.slice(0, 40), params: parameterized.params, savedAt: Date.now(), source: 'workflow-miner' });
     persistMacros(list.slice(0, 30));
     saveWorkflowMinerStore(lib.markSaved(store, id));
     renderWorkflowSuggestions();
@@ -5646,6 +5824,10 @@ function setBtnIco(btn, name, label) {
     stopDuplexRuntime();
     if (state.maxDurationTimer) { clearTimeout(state.maxDurationTimer); state.maxDurationTimer = null; }
     if (!state.running && state.lastDone) return;
+    if (status !== 'done' || /已达到最大步数|超过最长运行时间|异常|失败/.test(String(message || ''))) {
+      const history = (state.history || []).slice(-12).map((h) => '- ' + String(h).slice(0, 180)).join('\n') || '- 尚未执行动作';
+      message = `${message || '任务暂停'}\n\n### 阶段总结\n- 已执行 ${state.step || 0} 步，耗时 ${Math.round((Date.now() - Number(state.runStart || Date.now())) / 1000)} 秒\n- 成功/失败详情：\n${history}\n\n可在主对话或 Skydive 中继续，最近动作与结果已共享。`;
+    }
     state.lastDone = true;
     recordPerfTask(status === 'done');
     recordPerf('realtask', 1);
@@ -5692,6 +5874,10 @@ function setBtnIco(btn, name, label) {
       /* ignore */
     }
     state.controller = null;
+    if (state.sharedTask) {
+      window.AstraTaskContext.update(state.sharedTask.id, { actions: (state.history || []).slice(-40).map((h) => ({ name: 'skydive_step', ok: !/失败|取消/.test(h), detail: String(h).slice(0, 300), at: Date.now() })) });
+      window.AstraTaskContext.finish(state.sharedTask.id, { status: status === 'done' ? 'done' : status === 'error' ? 'error' : 'paused', summary: String(message || '').slice(0, 2500) });
+    }
     saveRun(status, message).catch(() => {});
     updateControls();
     const kind = status === 'done' ? 'done' : status === 'error' ? 'error' : 'stopped';
@@ -6209,6 +6395,7 @@ function setBtnIco(btn, name, label) {
 
   function bind() {
     applyPlatformCopy();
+    bindVoiceConversationMode();
     const btn = $('skydiveBtn');
     if (!btn) return;
     btn.addEventListener('click', () => openModal());

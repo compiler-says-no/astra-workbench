@@ -9,6 +9,27 @@
   const DEFAULTS = { goalThreshold: 0.5, seqThreshold: 0.7, minCount: 2, maxClusters: 60 };
   const STOP = new Set(['这个', '那个', '一下', '帮我', '请', '把', '的', '了', '在', '里', '中', '到', '和', '与', '然后', '接着', '一个', '电脑', '屏幕', '当前']);
 
+  function normalizeParameters(text, collected) {
+    let s = String(text == null ? '' : text);
+    const values = collected || {};
+    const replace = (re, type) => {
+      s = s.replace(re, (match) => {
+        if (!values[type]) values[type] = [];
+        if (!values[type].includes(match)) values[type].push(match);
+        return '{{' + type + '}}';
+      });
+    };
+    replace(/https?:\/\/[^\s，。；]+/gi, 'url');
+    replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, 'email');
+    replace(/(?:[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\?)+|\/(?:[^\s/]+\/?)+)/g, 'path');
+    replace(/\b[\w\u4e00-\u9fff.-]+\.(?:xlsx|xls|csv|docx?|pptx?|pdf|txt|json|png|jpe?g|zip)\b/gi, 'filename');
+    replace(/(?:今天|昨日|昨天|前天|明天|后天|本周|上周|下周|本周[一二三四五六日天]|周[一二三四五六日天])/g, 'date');
+    replace(/\b\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\b/g, 'date');
+    replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, 'time');
+    replace(/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g, 'number');
+    return s;
+  }
+
   function normText(v) {
     return String(v == null ? '' : v).toLowerCase().replace(/[\s\u3000]+/g, ' ').replace(/[，。,.!！?？;；:："'“”‘’()（）\[\]【】{}<>《》]/g, ' ').replace(/\s+/g, ' ').trim();
   }
@@ -38,12 +59,12 @@
 
   function normalizeAction(a) {
     if (a == null) return '';
-    if (typeof a === 'string') return normText(a).slice(0, 60);
+    if (typeof a === 'string') return normText(normalizeParameters(a)).slice(0, 60);
     if (typeof a !== 'object') return String(a);
     const name = normText(a.action || a.type || a.name || a.kind || '');
     const bits = [];
     for (const k of ['text', 'title', 'target', 'target_text', 'name', 'app', 'keys', 'key', 'direction', 'query', 'summary']) {
-      if (a[k] != null && String(a[k]).trim()) bits.push(normText(a[k]).slice(0, 30));
+      if (a[k] != null && String(a[k]).trim()) bits.push(normText(normalizeParameters(a[k])).slice(0, 30));
     }
     return (name + (bits.length ? ':' + bits.join('|') : '')).slice(0, 72);
   }
@@ -101,14 +122,20 @@
     const st = normalizeStore(store);
     const now = Number(rawRun && rawRun.at) || Date.now();
     const goal = String((rawRun && rawRun.goal) || '').trim();
+    const parameterValues = {};
+    const canonicalGoal = normalizeParameters(goal, parameterValues);
     const seq = actionSeq(rawRun && rawRun.actions);
+    const macroActions = Array.isArray(rawRun && rawRun.macroActions) ? rawRun.macroActions.slice(0, 40) : [];
+    normalizeParameters(JSON.stringify(macroActions), parameterValues);
     const run = {
       goal,
-      goalText: normText(goal),
-      goalTokens: tokens(goal),
+      canonicalGoal,
+      parameterValues,
+      goalText: normText(canonicalGoal),
+      goalTokens: tokens(canonicalGoal),
       seq,
       apps: Array.isArray(rawRun && rawRun.apps) ? rawRun.apps.slice(0, 8) : [],
-      macroActions: Array.isArray(rawRun && rawRun.macroActions) ? rawRun.macroActions.slice(0, 40) : [],
+      macroActions,
       ok: rawRun && rawRun.ok !== false,
       at: now,
     };
@@ -130,6 +157,9 @@
       bestCluster.samples.push({ goal: goal.slice(0, 120), at: now, ok: run.ok });
       if (bestCluster.samples.length > 12) bestCluster.samples.shift();
       if (goal) bestCluster.goal = goal.slice(0, 120);
+      bestCluster.canonicalGoal = canonicalGoal.slice(0, 120);
+      bestCluster.parameterValues = bestCluster.parameterValues || {};
+      for (const [type, vals] of Object.entries(parameterValues)) bestCluster.parameterValues[type] = [...new Set([...(bestCluster.parameterValues[type] || []), ...vals])].slice(-12);
       if (run.macroActions.length) {
         bestCluster.macroActions = run.macroActions;
         bestCluster.actionCount = run.macroActions.length;
@@ -146,6 +176,8 @@
     const cluster = {
       id: 'wf_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 7),
       goal: goal.slice(0, 120),
+      canonicalGoal: canonicalGoal.slice(0, 120),
+      parameterValues,
       goalTokens: Array.from(run.goalTokens).slice(0, 80),
       seq: run.seq,
       apps: run.apps,
@@ -169,6 +201,32 @@
     return { store: st, cluster, matched: false, similarity: 0 };
   }
 
+  function parameterizeMacro(cluster) {
+    const actions = JSON.parse(JSON.stringify(cluster && cluster.macroActions || []));
+    const values = cluster && cluster.parameterValues || {};
+    const replacements = [];
+    const params = [];
+    for (const [type, vals] of Object.entries(values)) {
+      const unique = [...new Set(vals || [])].filter(Boolean).sort((a, b) => String(b).length - String(a).length).slice(0, 4);
+      unique.forEach((value, i) => {
+        const name = type + (unique.length > 1 ? '_' + (i + 1) : '');
+        replacements.push({ value: String(value), name });
+        params.push({ name, label: ({ date: '日期', time: '时间', number: '数字', path: '路径', filename: '文件名', url: '网址', email: '邮箱' })[type] || type, default: String(value), type });
+      });
+    }
+    const subst = (v) => {
+      if (typeof v === 'string') {
+        let s = v;
+        for (const r of replacements) s = s.split(r.value).join('{{' + r.name + '}}');
+        return s;
+      }
+      if (Array.isArray(v)) return v.map(subst);
+      if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = subst(v[k]); return o; }
+      return v;
+    };
+    return { goal: (cluster && (cluster.canonicalGoal || cluster.goal)) || '', actions: subst(actions), params };
+  }
+
   function suggestions(store, options) {
     const opts = { ...DEFAULTS, ...(options || {}) };
     const st = normalizeStore(store);
@@ -176,7 +234,8 @@
       .filter((c) => (c.count || 0) >= opts.minCount && !c.dismissed && !c.saved)
       .map((c) => ({
         id: c.id,
-        goal: c.goal,
+        goal: c.canonicalGoal || c.goal,
+        sourceGoal: c.goal,
         count: c.count || 0,
         okCount: c.ok || 0,
         actionCount: c.actionCount || (Array.isArray(c.macroActions) ? c.macroActions.length : 0),
@@ -222,7 +281,7 @@
   }
 
   return {
-    KEY, DEFAULTS, normText, tokens, jaccard, normalizeAction, actionSeq, seqSimilarity,
+    KEY, DEFAULTS, normText, normalizeParameters, parameterizeMacro, tokens, jaccard, normalizeAction, actionSeq, seqSimilarity,
     createStore: emptyStore, recordRun, suggestions, dismiss, markSaved, load, save,
   };
 });

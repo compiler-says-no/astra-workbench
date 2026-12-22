@@ -155,7 +155,7 @@ GitHub Copilot 属于需要账号授权的云端服务（不是本地模型）�
   npm run build:win    # 生成 Windows 便携 zip；本机有 makensis/NSIS 时同时生成 setup.exe
   npm run build:all    # macOS + Windows 都构建
   ```
-- Windows 的 `setup.exe` 与便携版是在 macOS 上交叉打包 / 用 NSIS 编译的，**尚未在 Windows 实机运行验证**；如遇问题可在 Windows 上运行 `scripts/build-windows-installer.bat` 重新构建，或先用浏览器版 / 便携版。
+- Windows 安装包提供 `scripts/windows-smoke.ps1` 真实环境检查：启动本地服务，验证中文、截图、UIA、语音入口与鼠标键盘接口；GitHub Actions 在 `windows-latest` 执行非交互检查并上传报告。ARM64 虚拟机的语音与键鼠仍需按 `docs/windows-smoke.md` 完成交互验收。
 - 当前 Windows 包为 x64，macOS 包为 arm64；Intel Mac 可在 Intel 机器上执行 `npm run build:mac` 生成 x64 包。
 
 ## 八、Skydive 模式（v0.5 桌面端 · 一期 + 二期 + 三期 + 感知优化）
@@ -296,12 +296,22 @@ astra-workbench/
 
 ## 十二、测试
 
+### v0.15.0：15 项可靠性与工程化升级
+
+- **语义项目分析**：`project_analyze` 一次扫描 Node / Python / Java / Flutter / Rust / Go 项目，输出技术栈、依赖、真实入口、模块引用、测试、CI 与 Git 变更；主对话和 Skydive 共用，不再反复轮询目录。
+- **可靠执行**：主对话增加相同调用拦截、同类工具频率限制、无新信息检测、时间/成本预算；暂停/超轮次/异常时输出阶段总结和可点击下一步。Skydive 与主对话共享任务目标、动作和结果。
+- **安全与视觉**：高风险命令、系统确认弹窗、删除快捷键、文件移动/发送/支付/发布及外部 MCP 操作进入语义审批；点击前重新读取控件位置，移动后使用新坐标。宏、全双工和半双工链路均在审批前拦截 NaN、非有限值和越界坐标。
+- **模型与语音**：按视觉、工具、代码、长上下文、成本选择模型；语音支持唤醒词、按住说话、连续对话三模式，并显示实时收音状态。默认使用唤醒词模式，连续模式仅在用户主动选择后保留；重复识别噪声不会启动任务。
+- **参数化流程挖掘**：日期、时间、数字、路径、文件名、URL、邮箱归一化，同一流程不同参数可聚类；保存自动化前可编辑参数。
+- **统一契约与诊断**：主工具、Skydive 动作和 Bridge MCP 使用统一 schema 版本、别名、风险与错误元数据；设置“日志与向导”提供统一诊断和真实截图检查；性能看板持续采样内存、CPU、模型队列、超时和本地服务。
+- **Windows 与发布**：新增 `scripts/windows-smoke.ps1`、`docs/windows-smoke.md`；main 只跑测试、tag/手动构建安装包，支持手动补发布，Release 已存在时覆盖同名附件。
+
 ```bash
 cd astra-workbench
 npm test
 ```
 
-用本地 Mock 服务模拟 OpenAI 兼容 / Anthropic / Gemini 三种协议的**流式与非流式**响应，以及工具执行，共 62 项检查：服务启动、22 个内置工具（含拖拽、待办、快照回滚、打开网址、OCR、文档读写、并行子 Agent）、三家协议的工具调用与结果回传、流式增量拼接、错误 Key 透传、截图 base64 与坐标尺寸、图片随工具结果发送与用户上传图片附件（`image_url` / `tool_result` image / `inlineData`）、项目记忆保存读取、操作日志、Origin 防跨站校验、MCP stdio 工具发现与调用、`vision=false` 时不发送图片，以及 docx / xlsx / pdf 的生成与读取、txt 读取、文档生成前的快照备份。
+用本地 Mock 服务模拟 OpenAI 兼容 / Anthropic / Gemini 三种协议的**流式与非流式**响应，并执行真实文件、截图、项目扫描和诊断检查。当前主测试链共 200 项：62 项服务与协议测试、8 项全双工、6 项 Copilot、79 项功能集成、12 项性能、8 项流程挖掘、25 项 15 类优化专项；Bridge 另有 75 项测试。
 
 > OCR、Light 路由、成本估算、PWA、浏览器端一键运行等已在 macOS 上手动验证；Windows 的 OCR PowerShell 脚本与快捷方式脚本按同一接口实现，但未在 Windows 实机测试，如遇问题请把报错发我。
 

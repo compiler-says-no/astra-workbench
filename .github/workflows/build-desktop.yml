@@ -5,16 +5,44 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: '要补发布的 Release 标签，例如 v0.15.0'
+        required: false
+        type: string
+      publish:
+        description: '构建完成后创建/更新 Release'
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+concurrency:
+  group: astra-desktop-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
 
 jobs:
+  test:
+    name: Main branch tests (no duplicate package build)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run bridge:test
+
   mac:
     name: macOS (${{ matrix.arch }}) DMG
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -43,7 +71,8 @@ jobs:
           if-no-files-found: error
 
   win:
-    name: Windows (x64) Setup + Portable
+    name: Windows (x64) Setup + Portable + Real Smoke
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +81,18 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm ci
+      - name: Run tests on Windows
+        run: npm test
+      - name: Real Windows service / UTF-8 / screenshot / UIA smoke
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/windows-smoke.ps1 -Ci
+      - name: Upload Windows smoke report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: astra-workbench-windows-smoke
+          path: dist/smoke/windows-smoke.json
+          if-no-files-found: warn
       - name: Ensure NSIS
         shell: pwsh
         run: |
@@ -82,20 +123,38 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Attach packages to GitHub Release
+    name: Create or update GitHub Release
     needs: [mac, win]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create release
+      - name: Resolve release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$INPUT_TAG" ]]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "workflow_dispatch 发布必须填写 tag" >&2
+            exit 1
+          fi
+      - name: Create release or replace attachments when it already exists
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" artifacts/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "Astra 工作台 ${GITHUB_REF_NAME}" \
-            --generate-notes
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" artifacts/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Astra 工作台 ${RELEASE_TAG}" \
+              --generate-notes
+          fi
