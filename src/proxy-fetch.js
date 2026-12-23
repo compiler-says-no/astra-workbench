@@ -144,7 +144,13 @@ function connectTunnel(proxy, host, port, timeoutMs) {
     let sock = null;
     let triedBasic = false;
     let ntlmStage = 0; // 0 未开始 1 已发 type1 2 已发 type3
-    const timer = setTimeout(() => fail(new Error('代理连接超时（' + (timeoutMs || 20000) + 'ms）')), timeoutMs || 20000);
+    let stage = '连接代理';
+    let lastAuth = null; // 最近一次 CONNECT 的认证头（断线重连后重发当前步骤）
+    let reopenCount = 0;
+    const timer = setTimeout(() => fail(new Error(
+      '代理连接超时（' + (timeoutMs || 20000) + 'ms，阶段：' + stage + '，代理 ' + proxy.hostname + ':' + proxy.port + '）。' +
+      '若卡在 NTLM 挑战/结果阶段，可能是公司代理仅支持 Kerberos 或不接受 NTLM 回退，请联系 IT 开通 NTLM 或提供免认证代理'
+    )), timeoutMs || 20000);
     function fail(e) {
       if (settled) return;
       settled = true; clearTimeout(timer);
@@ -201,7 +207,13 @@ function connectTunnel(proxy, host, port, timeoutMs) {
       }
     }
     function sendConnect(authHeader) {
+      lastAuth = authHeader;
+      if (!authHeader) stage = '匿名 CONNECT，等待代理响应';
+      else if (/^Basic /i.test(authHeader)) stage = 'Basic 认证，等待代理响应';
+      else if (ntlmStage === 1) stage = 'NTLM type1 已发送，等待 type2 挑战';
+      else if (ntlmStage === 2) stage = 'NTLM type3 已发送，等待认证结果';
       let req = 'CONNECT ' + host + ':' + port + ' HTTP/1.1\r\nHost: ' + host + ':' + port + '\r\n';
+      req += 'Proxy-Connection: keep-alive\r\n';
       if (authHeader) req += 'Proxy-Authorization: ' + authHeader + '\r\n';
       req += '\r\n';
       sock.write(req);
@@ -249,17 +261,42 @@ function connectTunnel(proxy, host, port, timeoutMs) {
       fail(noCredsError(proxy, schemes));
     }
 
-    // ---- 建立到代理的 TCP/TLS 连接 ----
-    if (proxy.protocol === 'https:') {
-      // 企业 HTTPS 代理常用内部 CA，这里放宽校验（代理跳板，非目标站点）
-      sock = tls.connect({ host: proxy.hostname, port: proxy.port, servername: proxy.hostname, rejectUnauthorized: false });
-      sock.on('secureConnect', () => sendConnect(null));
-    } else {
-      sock = net.connect(proxy.port, proxy.hostname);
-      sock.on('connect', () => sendConnect(null));
+    // ---- 建立到代理的 TCP/TLS 连接（代理中途关连接时可重连续传握手）----
+    function openConnection() {
+      buf = Buffer.alloc(0);
+      state = 'headers';
+      bodyNeed = 0;
+      if (proxy.protocol === 'https:') {
+        // 企业 HTTPS 代理常用内部 CA，这里放宽校验（代理跳板，非目标站点）
+        sock = tls.connect({ host: proxy.hostname, port: proxy.port, servername: proxy.hostname, rejectUnauthorized: false });
+        sock.on('secureConnect', () => sendConnect(lastAuth));
+      } else {
+        sock = net.connect(proxy.port, proxy.hostname);
+        sock.on('connect', () => sendConnect(lastAuth));
+      }
+      sock.on('data', onData);
+      const closedError = () => new Error('代理连接被反复关闭（代理 ' + proxy.hostname + ':' + proxy.port + '，阶段：' + stage + '）。请核对代理地址端口，或联系 IT 确认代理是否允许 CONNECT 隧道');
+      sock.on('error', (e) => {
+        if (settled) return;
+        const transient = e.code === 'ECONNRESET' || e.code === 'EPIPE';
+        if (transient && reopenCount < 3) return reopen();
+        if (transient) return fail(closedError());
+        fail(new Error('代理连接出错（' + ((e && e.message) || e) + '，阶段：' + stage + '）'));
+      });
+      // 部分企业代理（ISA/TMG 等）在 407 后直接关闭连接（Connection: close）：
+      // 重开连接并重发当前步骤的 CONNECT（NTLM type3 内嵌挑战响应，跨连接重发仍有效）
+      sock.on('close', () => {
+        if (settled) return;
+        if (reopenCount < 3) return reopen();
+        fail(closedError());
+      });
     }
-    sock.on('data', onData);
-    sock.on('error', fail);
+    function reopen() {
+      reopenCount++;
+      if (sock) { sock.removeAllListeners(); sock.destroy(); }
+      openConnection();
+    }
+    openConnection();
   });
 }
 
@@ -479,7 +516,7 @@ function applyProxyConfig(dataDir) {
 async function testProxyConnect(host, port, timeoutMs) {
   const proxy = resolveProxy();
   if (!proxy) return { ok: true, direct: true, detail: '未启用代理（直连模式或未检测到代理）' };
-  const socket = await connectTunnel(proxy, host || 'api.github.com', port || 443, timeoutMs || 12000);
+  const socket = await connectTunnel(proxy, host || 'api.github.com', port || 443, timeoutMs || 20000);
   socket.destroy();
   return { ok: true, direct: false, detail: '代理 CONNECT 成功：' + proxy.hostname + ':' + proxy.port + ' → ' + (host || 'api.github.com') + ':' + (port || 443) + (proxy.user ? '（已认证）' : '（匿名）') };
 }

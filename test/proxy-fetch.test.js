@@ -305,6 +305,78 @@ async function authTests() {
     }
     target.close();
     httpAuthProxy.close();
+
+    // 12) 代理在 407 后直接关闭连接（Connection: close，ISA/TMG 常见）→ 重连续传握手
+    let closeMode = 'basic';
+    let gNtlmStage = 0; // 连接被关后 type3 会到达新连接，NTLM 状态须全局保存
+    const closingProxy = net.createServer((sock) => {
+      let b = Buffer.alloc(0);
+      sock.on('error', () => {});
+      sock.on('data', (chunk) => {
+        b = Buffer.concat([b, chunk]);
+        const idx = b.indexOf('\r\n\r\n');
+        if (idx < 0) return;
+        const head = b.slice(0, idx).toString('latin1');
+        b = b.slice(idx + 4);
+        const headers = {};
+        for (const line of head.split('\r\n').slice(1)) {
+          const i = line.indexOf(':');
+          if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+        }
+        const auth = headers['proxy-authorization'] || '';
+        const denyClose = (extra) => {
+          sock.write('HTTP/1.1 407 Proxy Authentication Required\r\n' + (extra || '') + 'Connection: close\r\nContent-Length: 0\r\n\r\n', () => sock.destroy());
+        };
+        if (!auth) return denyClose(closeMode === 'basic' ? 'Proxy-Authenticate: Basic realm="corp"\r\n' : 'Proxy-Authenticate: NTLM\r\n');
+        if (closeMode === 'basic') {
+          if (/^Basic /i.test(auth) && Buffer.from(auth.slice(6), 'base64').toString() === GOOD_USER + ':' + PASSWORD) {
+            return sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          }
+          return denyClose('Proxy-Authenticate: Basic realm="corp"\r\n');
+        }
+        if (!/^NTLM /i.test(auth)) return denyClose('Proxy-Authenticate: NTLM\r\n');
+        const msg = Buffer.from(auth.slice(5).trim(), 'base64');
+        const type = msg.length >= 12 ? msg.readUInt32LE(8) : 0;
+        if (type === 1) { gNtlmStage = 1; return denyClose('Proxy-Authenticate: NTLM ' + makeType2().toString('base64') + '\r\n'); }
+        if (type === 3 && gNtlmStage === 1 && verifyType3(msg)) {
+          return sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        }
+        denyClose('Proxy-Authenticate: NTLM\r\n');
+      });
+    });
+    await new Promise((r) => closingProxy.listen(0, '127.0.0.1', r));
+    const clProxy = { hostname: '127.0.0.1', port: closingProxy.address().port, user: GOOD_USER, password: PASSWORD };
+
+    closeMode = 'basic';
+    const s3 = await pf3.connectTunnel(clProxy, 'api.github.com', 443, 5000);
+    ok(s3 && typeof s3.destroy === 'function', 'Basic：代理 407 后关连接 → 重连认证成功');
+    s3.destroy();
+
+    closeMode = 'ntlm'; gNtlmStage = 0;
+    const s4 = await pf3.connectTunnel(clProxy, 'api.github.com', 443, 5000);
+    ok(s4 && typeof s4.destroy === 'function', 'NTLM：代理每轮 407 后关连接 → 重连续传握手成功');
+    s4.destroy();
+    closingProxy.close();
+
+    // 13) 代理接受 TCP 后立即关闭且不响应 → 重试上限后明确报错（而非笼统超时）
+    const dropProxy = net.createServer((sock) => { sock.destroy(); });
+    await new Promise((r) => dropProxy.listen(0, '127.0.0.1', r));
+    await assert.rejects(
+      pf3.connectTunnel({ hostname: '127.0.0.1', port: dropProxy.address().port, user: '', password: '' }, 'api.github.com', 443, 5000),
+      /反复关闭/
+    );
+    passed++; console.log('✓ 代理反复关闭连接 → 明确报错（含阶段与代理地址）');
+    dropProxy.close();
+
+    // 14) 代理接受 TCP 但从不响应 → 超时错误带卡住阶段
+    const silentProxy = net.createServer(() => {});
+    await new Promise((r) => silentProxy.listen(0, '127.0.0.1', r));
+    await assert.rejects(
+      pf3.connectTunnel({ hostname: '127.0.0.1', port: silentProxy.address().port, user: '', password: '' }, 'api.github.com', 443, 600),
+      (e) => /超时/.test(e.message) && /阶段/.test(e.message) && /匿名 CONNECT/.test(e.message)
+    );
+    passed++; console.log('✓ 超时错误包含卡住阶段与代理地址');
+    silentProxy.close();
   } finally {
     pf3.configureProxy({ mode: 'direct', user: '', password: '' });
     globalThis.fetch = originalFetch;

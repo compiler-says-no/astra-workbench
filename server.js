@@ -778,7 +778,7 @@ const server = http.createServer(async (req, res) => {
       const pf = require('./src/proxy-fetch');
       try {
         const body = await readJsonBody(req).catch(() => ({}));
-        const out = await pf.testProxyConnect(body.host || 'api.github.com', Number(body.port) || 443, 12000);
+        const out = await pf.testProxyConnect(body.host || 'api.github.com', Number(body.port) || 443, 20000);
         return sendJson(res, 200, out);
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
