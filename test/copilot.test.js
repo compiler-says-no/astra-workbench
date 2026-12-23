@@ -60,6 +60,23 @@ global.fetch = async (url, options) => {
       // 模拟服务端：该模型仅支持 Responses API，拒绝 /chat/completions
       return jsonResponse({ error: { message: 'model "gpt-9-locked" is not accessible via the /chat/completions endpoint' } }, 400);
     }
+    if (body && body.model === 'gpt-6.3-novision') {
+      // 模拟企业 Copilot 策略：视觉被禁用，带 copilot-vision-request 头就拒绝
+      if (headers['copilot-vision-request'] === 'true') {
+        return jsonResponse({ error: { message: 'Vision has been disabled for your enterprise, organization, or user.' } }, 400);
+      }
+      if (body.stream) {
+        const sse =
+          'data: {"choices":[{"delta":{"content":"你"}}]}\n\n' +
+          'data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}\n\n' +
+          'data: [DONE]\n\n';
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return jsonResponse({
+        choices: [{ message: { role: 'assistant', content: 'pong-novision' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      });
+    }
     if (body && body.stream) {
       const sse =
         'data: {"choices":[{"delta":{"content":"你"}}]}\n\n' +
@@ -269,6 +286,35 @@ global.fetch = async (url, options) => {
   assert.strictEqual(sOut.toolCalls[0].name, 'list_dir');
   assert.strictEqual(sOut.usage.output_tokens, 3);
   console.log('  ✓ 流式 Responses API（文本增量 + function_call + usage）');
+
+  // 12) Vision 被企业策略禁用 → 自动剥图重试并缓存状态
+  const novisionCalls = () => calls.filter((c) => c.url.endsWith('/chat/completions') && c.body && c.body.model === 'gpt-6.3-novision');
+  const novision = { type: 'copilot', apiKey: 'ghu_test_token', model: 'gpt-6.3-novision', vision: true };
+  const nvOut = await providers.chat(
+    novision,
+    '',
+    [{ role: 'user', content: '看这张图', images: [{ mime: 'image/png', data: 'QUJD' }] }],
+    null
+  );
+  assert.strictEqual(nvOut.text, 'pong-novision', '剥图重试后应成功');
+  const nvReqs = novisionCalls();
+  assert.strictEqual(nvReqs.length, 2, '应恰好发起两次请求（带图失败 + 剥图成功），实际 ' + nvReqs.length);
+  assert.strictEqual(nvReqs[0].headers['copilot-vision-request'], 'true');
+  assert.ok(Array.isArray(nvReqs[0].body.messages[0].content), '第一次请求应包含图片内容');
+  assert.strictEqual(nvReqs[1].headers['copilot-vision-request'], undefined, '重试不应再带视觉请求头');
+  assert.strictEqual(nvReqs[1].body.messages[0].content, '看这张图', '重试应剥离图片');
+  console.log('  ✓ Vision 被禁用 → 自动剥图重试成功（请求头与图片内容均已剥离）');
+
+  // 13) 状态缓存后，后续流式请求直接不带图不发视觉头
+  let nvStream = '';
+  const nvStreamOut = await providers.chatStream(novision, '', [{ role: 'user', content: 'hi' }], null, (d) => (nvStream += d));
+  assert.strictEqual(nvStreamOut.text, '你好');
+  const nvLast = novisionCalls()[novisionCalls().length - 1];
+  assert.strictEqual(nvLast.body.stream, true);
+  assert.strictEqual(nvLast.headers['copilot-vision-request'], undefined);
+  assert.ok(providers._internal.isVisionDisabledError(new Error('Vision has been disabled for your enterprise, organization, or user.')));
+  assert.strictEqual(providers._internal.copilotVisionDisabled(novision), true);
+  console.log('  ✓ Vision 禁用状态已缓存（后续请求不再带图 / 发视觉头）');
 
   console.log('Copilot 官方授权测试全部通过');
 })().catch((err) => {

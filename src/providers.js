@@ -321,7 +321,7 @@ function copilotRequestHeaders(auth, opts) {
     'openai-intent': 'conversation-panel',
     'x-request-id': crypto.randomUUID(),
   };
-  if (opts && opts.vision) headers['copilot-vision-request'] = 'true';
+  if (opts && opts.vision && !(auth && auth.visionDisabled)) headers['copilot-vision-request'] = 'true';
   if (opts && opts.acceptOnly) {
     delete headers['Content-Type'];
     headers.Accept = 'application/json';
@@ -364,6 +364,24 @@ function usesCopilotResponsesApi(model) {
 
 function isResponsesEndpointError(err) {
   return /not accessible via the \/chat\/completions endpoint/i.test(String((err && err.message) || ''));
+}
+
+// Copilot 套餐/企业策略禁用视觉时的服务端报错
+function isVisionDisabledError(err) {
+  return /vision has been disabled/i.test(String((err && err.message) || ''));
+}
+
+// 按 GitHub 令牌缓存「该账号 Vision 已被禁用」，后续请求直接剥图、不发视觉请求头
+function copilotVisionDisabled(provider) {
+  const githubToken = String((provider && provider.apiKey) || '').trim();
+  const cached = githubToken && copilotTokenCache.get(githubToken);
+  return Boolean(cached && cached.visionDisabled);
+}
+
+function markCopilotVisionDisabled(provider) {
+  const githubToken = String((provider && provider.apiKey) || '').trim();
+  const cached = githubToken && copilotTokenCache.get(githubToken);
+  if (cached) cached.visionDisabled = true;
 }
 
 // 统一消息格式 → Responses API input 项。system 走 instructions 字段，不在这里处理。
@@ -434,7 +452,7 @@ function copilotResponsesToolDefs(tools) {
 function copilotResponsesBody(provider, system, messages, tools, stream) {
   const body = {
     model: provider.model,
-    input: toCopilotResponsesInput(messages, allowImages(provider)),
+    input: toCopilotResponsesInput(messages, allowImages(provider) && !copilotVisionDisabled(provider)),
     stream: Boolean(stream),
   };
   if (system) body.instructions = system;
@@ -472,11 +490,21 @@ function parseCopilotResponsesOutput(data) {
 async function chatCopilotResponses(provider, system, messages, tools) {
   const auth = await getCopilotAuth(provider);
   const body = copilotResponsesBody(provider, system, messages, tools, false);
-  const data = await requestJson(`${auth.base}/responses`, {
-    method: 'POST',
-    headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }),
-    body: JSON.stringify(body),
-  });
+  let data;
+  try {
+    data = await requestJson(`${auth.base}/responses`, {
+      method: 'POST',
+      headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }),
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    // 该账号 Vision 被禁用：剥图重试一次（状态已缓存，后续请求不再带图）
+    if (isVisionDisabledError(err) && !copilotVisionDisabled(provider)) {
+      markCopilotVisionDisabled(provider);
+      return chatCopilotResponses(provider, system, messages, tools);
+    }
+    throw err;
+  }
   const parsed = parseCopilotResponsesOutput(data);
   return {
     text: parsed.text,
@@ -510,24 +538,34 @@ async function streamCopilotResponses(provider, system, messages, tools, onDelta
     }
   };
 
-  const res = await streamRequest(
-    `${auth.base}/responses`,
-    { method: 'POST', headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }), body: JSON.stringify(body) },
-    300000,
-    (line) => {
-      if (!line.startsWith('data:')) return;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
-      let ev;
-      try {
-        ev = JSON.parse(payload);
-      } catch (_) {
-        return;
-      }
-      handleEvent(ev);
-    },
-    signal
-  );
+  let res;
+  try {
+    res = await streamRequest(
+      `${auth.base}/responses`,
+      { method: 'POST', headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }), body: JSON.stringify(body) },
+      300000,
+      (line) => {
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let ev;
+        try {
+          ev = JSON.parse(payload);
+        } catch (_) {
+          return;
+        }
+        handleEvent(ev);
+      },
+      signal
+    );
+  } catch (err) {
+    // 该账号 Vision 被禁用：剥图重试一次（此刻尚未输出任何增量，可安全重试）
+    if (isVisionDisabledError(err) && !copilotVisionDisabled(provider)) {
+      markCopilotVisionDisabled(provider);
+      return streamCopilotResponses(provider, system, messages, tools, onDelta, signal);
+    }
+    throw err;
+  }
 
   if (failMsg) throw new Error(failMsg);
 
@@ -659,7 +697,9 @@ async function chatOpenAI(provider, system, messages, tools) {
   if (isCopilot && usesCopilotResponsesApi(provider.model)) {
     return chatCopilotResponses(provider, system, messages, tools);
   }
-  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, false);
+  // Copilot 账号 Vision 已被禁用时不再带图（状态缓存于 Token 缓存）
+  const withImages = allowImages(provider) && !(isCopilot && copilotVisionDisabled(provider));
+  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, withImages), tools, false);
   let data;
   try {
     data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
@@ -667,6 +707,11 @@ async function chatOpenAI(provider, system, messages, tools) {
     // 服务端提示该模型不支持 /chat/completions 时自动改走 /responses
     if (isCopilot && isResponsesEndpointError(err)) {
       return chatCopilotResponses(provider, system, messages, tools);
+    }
+    // 该账号 Vision 被禁用：剥图重试一次
+    if (isCopilot && isVisionDisabledError(err) && !copilotVisionDisabled(provider)) {
+      markCopilotVisionDisabled(provider);
+      return chatOpenAI(provider, system, messages, tools);
     }
     throw err;
   }
@@ -692,7 +737,9 @@ async function streamOpenAI(provider, system, messages, tools, onDelta, signal) 
   if (isCopilot && usesCopilotResponsesApi(provider.model)) {
     return streamCopilotResponses(provider, system, messages, tools, onDelta, signal);
   }
-  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, true);
+  // Copilot 账号 Vision 已被禁用时不再带图（状态缓存于 Token 缓存）
+  const withImages = allowImages(provider) && !(isCopilot && copilotVisionDisabled(provider));
+  const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, withImages), tools, true);
   let text = '';
   const acc = {};
   let stopReason = null;
@@ -747,6 +794,11 @@ async function streamOpenAI(provider, system, messages, tools, onDelta, signal) 
     // 服务端提示该模型不支持 /chat/completions 时自动改走 /responses（此刻尚未输出任何增量，可安全重试）
     if (isCopilot && isResponsesEndpointError(err)) {
       return streamCopilotResponses(provider, system, messages, tools, onDelta, signal);
+    }
+    // 该账号 Vision 被禁用：剥图重试一次
+    if (isCopilot && isVisionDisabledError(err) && !copilotVisionDisabled(provider)) {
+      markCopilotVisionDisabled(provider);
+      return streamOpenAI(provider, system, messages, tools, onDelta, signal);
     }
     throw err;
   }
@@ -1145,6 +1197,9 @@ module.exports = {
     copilotBaseFromTokenPayload,
     usesCopilotResponsesApi,
     isResponsesEndpointError,
+    isVisionDisabledError,
+    copilotVisionDisabled,
+    markCopilotVisionDisabled,
     toCopilotResponsesInput,
     copilotResponsesBody,
     copilotResponsesToolDefs,

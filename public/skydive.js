@@ -2195,7 +2195,7 @@ function setBtnIco(btn, name, label) {
 
   function isImageUnsupportedError(msg) {
     const t = String(msg || '');
-    return /content\.type|取值范围\s*\[?\s*['"]?text['"]?\s*\]?|messages\.content|does not support (images?|vision|multimodal)|not support (images?|vision)|unsupported.*(image|vision)|(image|vision).*unsupported|invalid image|multimodal|not a vision|only supports? text|仅支持文本|不支持图片|不支持多模态/i.test(
+    return /content\.type|取值范围\s*\[?\s*['"]?text['"]?\s*\]?|messages\.content|does not support (images?|vision|multimodal)|not support (images?|vision)|unsupported.*(image|vision)|(image|vision).*unsupported|invalid image|multimodal|not a vision|only supports? text|仅支持文本|不支持图片|不支持多模态|vision has been disabled/i.test(
       t
     );
   }
