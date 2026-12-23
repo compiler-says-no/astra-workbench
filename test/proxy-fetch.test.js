@@ -75,7 +75,242 @@ async function main() {
     proxy.close();
   }
 
-  console.log('\n代理 fetch 测试全部通过（' + passed + ' 项）');
+  console.log('\n[基础代理转发] 通过（' + passed + ' 项）');
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().then(authTests).catch((e) => { console.error(e); process.exit(1); });
+
+/* ------------------------------ 407 认证端到端 ------------------------------ */
+
+async function authTests() {
+  const crypto = require('crypto');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const ntlm = require('../src/ntlm');
+
+  delete require.cache[require.resolve('../src/proxy-fetch')];
+  const pf3 = require('../src/proxy-fetch');
+  const originalFetch = globalThis.fetch;
+  delete process.env.HTTPS_PROXY; delete process.env.HTTP_PROXY; delete process.env.NO_PROXY;
+  delete process.env.ASTRA_PROXY_USER; delete process.env.ASTRA_PROXY_PASSWORD;
+
+  ok(pf3.parseAuthSchemes('NTLM, Negotiate').join(',') === 'ntlm,negotiate', 'parseAuthSchemes 多方案');
+  ok(pf3.parseAuthSchemes(['Basic realm="corp"']).join(',') === 'basic', 'parseAuthSchemes Basic 带 realm');
+
+  const PASSWORD = 'P@ssw0rd';
+  const GOOD_USER = 'CORP\\zhangsan';
+  const serverChallenge = crypto.randomBytes(8);
+  let authMode = 'basic'; // 'basic' | 'ntlm'
+  let ntlmVerified = false;
+
+  function makeType2() {
+    const tn = Buffer.from('CORP', 'utf16le');
+    const base = 48;
+    const buf = Buffer.alloc(base + tn.length);
+    buf.write('NTLMSSP\0', 0, 'binary');
+    buf.writeUInt32LE(2, 8);
+    buf.writeUInt16LE(tn.length, 12); buf.writeUInt16LE(tn.length, 14); buf.writeUInt32LE(base, 16);
+    buf.writeUInt32LE(ntlm.DEFAULT_FLAGS, 20);
+    serverChallenge.copy(buf, 24);
+    buf.writeUInt16LE(0, 40); buf.writeUInt16LE(0, 42); buf.writeUInt32LE(base + tn.length, 44);
+    tn.copy(buf, base);
+    return buf;
+  }
+  function verifyType3(buf) {
+    try {
+      const ntLen = buf.readUInt16LE(20), ntOff = buf.readUInt32LE(24);
+      const domLen = buf.readUInt16LE(28), domOff = buf.readUInt32LE(32);
+      const usrLen = buf.readUInt16LE(36), usrOff = buf.readUInt32LE(40);
+      const user = buf.slice(usrOff, usrOff + usrLen).toString('utf16le');
+      const domain = buf.slice(domOff, domOff + domLen).toString('utf16le');
+      const nt = buf.slice(ntOff, ntOff + ntLen);
+      const proof = nt.slice(0, 16), temp = nt.slice(16);
+      const key = crypto.createHmac('md5', ntlm.ntowfv1(PASSWORD)).update(Buffer.from(user.toUpperCase() + domain, 'utf16le')).digest();
+      const expect = crypto.createHmac('md5', key).update(Buffer.concat([serverChallenge, temp])).digest();
+      return user === 'zhangsan' && domain === 'CORP' && proof.equals(expect);
+    } catch (_) { return false; }
+  }
+  function challengeHeaders() {
+    return authMode === 'basic' ? { 'Proxy-Authenticate': 'Basic realm="corp"' } : { 'Proxy-Authenticate': 'NTLM' };
+  }
+  function checkAuth(auth, st) {
+    // 返回 'ok' | 'challenge'（需继续 NTLM）| 'bad'
+    if (/^Basic /i.test(auth)) {
+      return Buffer.from(auth.slice(6), 'base64').toString() === GOOD_USER + ':' + PASSWORD ? 'ok' : 'bad';
+    }
+    if (/^NTLM /i.test(auth)) {
+      const msg = Buffer.from(auth.slice(5).trim(), 'base64');
+      const type = msg.length >= 12 ? msg.readUInt32LE(8) : 0;
+      if (type === 1) { st.stage = 1; return 'challenge'; }
+      if (type === 3 && st.stage === 1) return verifyType3(msg) ? 'ok' : 'bad';
+    }
+    return 'bad';
+  }
+
+  // --- CONNECT 代理（Basic / NTLM 可切换）---
+  // 用裸 net.Server 手动解析 CONNECT：Node http.Server 在 'connect' 事件后会 detach
+  // 解析器，无法解析同一连接上的后续 CONNECT（真实代理可正常解析），故此处镜像真实代理行为。
+  const net = require('net');
+  const connectProxy = net.createServer((sock) => {
+    let buf = Buffer.alloc(0);
+    const st = { stage: 0 };
+    sock.on('error', () => {});
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      const idx = buf.indexOf('\r\n\r\n');
+      if (idx < 0) return;
+      const head = buf.slice(0, idx).toString('latin1');
+      buf = buf.slice(idx + 4);
+      const lines = head.split('\r\n');
+      const headers = {};
+      for (const line of lines.slice(1)) {
+        const i = line.indexOf(':');
+        if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+      }
+      const auth = headers['proxy-authorization'] || '';
+      const deny = (extra) => sock.write('HTTP/1.1 407 Proxy Authentication Required\r\n' + (extra || '') + 'Content-Length: 0\r\n\r\n');
+      if (!auth) return deny(authMode === 'basic' ? 'Proxy-Authenticate: Basic realm="corp"\r\n' : 'Proxy-Authenticate: NTLM\r\n');
+      const r = checkAuth(auth, st);
+      if (r === 'ok') {
+        if (authMode === 'ntlm') ntlmVerified = true;
+        return sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      }
+      if (r === 'challenge') return deny('Proxy-Authenticate: NTLM ' + makeType2().toString('base64') + '\r\n');
+      deny(authMode === 'basic' ? 'Proxy-Authenticate: Basic realm="corp"\r\n' : 'Proxy-Authenticate: NTLM\r\n');
+    });
+  });
+  await new Promise((r) => connectProxy.listen(0, '127.0.0.1', r));
+  const cpPort = connectProxy.address().port;
+  const cpUrl = 'http://127.0.0.1:' + cpPort;
+  const fakeProxy = { hostname: '127.0.0.1', port: cpPort, user: '', password: '' };
+
+  try {
+    // 1) 无凭据 407 → 可读错误含方案
+    pf3.configureProxy({ mode: 'manual', url: cpUrl, user: '', password: '' });
+    await assert.rejects(
+      pf3.connectTunnel(fakeProxy, 'api.github.com', 443, 5000),
+      (e) => /407/.test(e.message) && /身份验证/.test(e.message) && /basic/i.test(e.message)
+    );
+    passed++; console.log('✓ 无凭据 407 → 错误含认证方案与指引');
+
+    // 2) Basic 认证成功
+    authMode = 'basic';
+    pf3.configureProxy({ mode: 'manual', url: cpUrl, user: GOOD_USER, password: PASSWORD });
+    const s1 = await pf3.connectTunnel(pf3.resolveProxy(), 'api.github.com', 443, 5000);
+    ok(s1 && typeof s1.destroy === 'function', 'Basic 407 → 认证 CONNECT 成功');
+    s1.destroy();
+
+    // 3) Basic 密码错误
+    pf3.configureProxy({ mode: 'manual', url: cpUrl, user: GOOD_USER, password: 'wrong' });
+    await assert.rejects(
+      pf3.connectTunnel(pf3.resolveProxy(), 'api.github.com', 443, 5000),
+      /账号或密码错误/
+    );
+    passed++; console.log('✓ Basic 密码错误 → 明确提示');
+
+    // 4) NTLM 域认证成功（服务端独立复算 NTProofStr）
+    authMode = 'ntlm';
+    pf3.configureProxy({ mode: 'manual', url: cpUrl, user: GOOD_USER, password: PASSWORD });
+    const s2 = await pf3.connectTunnel(pf3.resolveProxy(), 'api.github.com', 443, 5000);
+    ok(ntlmVerified === true, 'NTLMv2 type3 通过服务端独立验证');
+    ok(s2 && typeof s2.destroy === 'function', 'NTLM 407 → 三步握手 CONNECT 成功');
+    s2.destroy();
+
+    // 5) NTLM 密码错误
+    pf3.configureProxy({ mode: 'manual', url: cpUrl, user: GOOD_USER, password: 'wrong' });
+    await assert.rejects(
+      pf3.connectTunnel(pf3.resolveProxy(), 'api.github.com', 443, 5000),
+      /域认证失败/
+    );
+    passed++; console.log('✓ NTLM 密码错误 → 域认证失败提示');
+
+    // 6) direct 模式无视 env 代理
+    process.env.HTTPS_PROXY = cpUrl;
+    pf3.configureProxy({ mode: 'direct' });
+    ok(pf3.resolveProxy() === null, 'direct 模式强制直连');
+    ok(globalThis.fetch === originalFetch, 'direct 模式还原原始 fetch');
+
+    // 7) manual + URL userinfo 凭据（清空显式配置，让 URL userinfo 生效）
+    pf3.configureProxy({ mode: 'manual', url: 'http://u:p@127.0.0.1:' + cpPort, user: '', password: '' });
+    const rp2 = pf3.resolveProxy();
+    ok(rp2 && rp2.user === 'u' && rp2.password === 'p', '代理 URL userinfo 解析为凭据');
+
+    // 8) env 凭据
+    pf3.configureProxy({ mode: 'auto', url: '', user: '', password: '' });
+    process.env.ASTRA_PROXY_USER = 'envuser';
+    process.env.ASTRA_PROXY_PASSWORD = 'envpass';
+    const rp3 = pf3.resolveProxy();
+    ok(rp3 && rp3.user === 'envuser' && rp3.password === 'envpass', 'ASTRA_PROXY_USER/PASSWORD 环境变量凭据');
+    delete process.env.ASTRA_PROXY_USER; delete process.env.ASTRA_PROXY_PASSWORD;
+
+    // 9) 热生效：安装后切 direct 立即还原
+    pf3.configureProxy({ mode: 'auto' });
+    ok(globalThis.fetch !== originalFetch, '有代理时 fetch 被包装');
+    pf3.configureProxy({ mode: 'direct' });
+    ok(globalThis.fetch === originalFetch, '热切 direct 立即还原 fetch');
+    delete process.env.HTTPS_PROXY;
+
+    // 10) 持久化 roundtrip
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-proxy-test-'));
+    pf3.writeProxyConfig(tmp, { mode: 'manual', url: 'http://proxy.corp:8080', user: 'CORP\\u', password: 's' });
+    const rc = pf3.readProxyConfig(tmp);
+    ok(rc.mode === 'manual' && rc.url === 'http://proxy.corp:8080' && rc.user === 'CORP\\u' && rc.password === 's', 'proxy.json 写入/读取 roundtrip');
+    pf3.applyProxyConfig(tmp);
+    ok(pf3.resolveProxy() && pf3.resolveProxy().hostname === 'proxy.corp', 'applyProxyConfig 从文件热生效');
+    pf3.writeProxyConfig(tmp, { mode: 'direct' });
+    pf3.applyProxyConfig(tmp);
+    ok(pf3.resolveProxy() === null, '文件改 direct 后热生效直连');
+    fs.rmSync(tmp, { recursive: true, force: true });
+
+    // 11) HTTP absolute-form 经认证代理（Basic + NTLM）
+    const target = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ via: 'auth-proxy', path: req.url }));
+    });
+    await new Promise((r) => target.listen(0, '127.0.0.1', r));
+    const tPort = target.address().port;
+    const httpState = new WeakMap();
+    const httpAuthProxy = http.createServer((req, res) => {
+      const auth = req.headers['proxy-authorization'] || '';
+      const st = httpState.get(req.socket) || { stage: 0 };
+      httpState.set(req.socket, st);
+      const deny = () => { res.writeHead(407, challengeHeaders()); res.end(); };
+      if (!auth) return deny();
+      const r = checkAuth(auth, st);
+      if (r === 'challenge') {
+        res.writeHead(407, { 'Proxy-Authenticate': 'NTLM ' + makeType2().toString('base64') });
+        return res.end();
+      }
+      if (r !== 'ok') return deny();
+      let u;
+      try { u = new URL(req.url); } catch (_) { res.writeHead(400); return res.end(); }
+      const fwd = http.request({ host: u.hostname, port: u.port, path: u.pathname + u.search, method: req.method, headers: req.headers }, (pr) => {
+        res.writeHead(pr.statusCode, pr.headers);
+        pr.pipe(res);
+      });
+      fwd.on('error', () => { res.writeHead(502); res.end(); });
+      req.pipe(fwd);
+    });
+    await new Promise((r) => httpAuthProxy.listen(0, '127.0.0.1', r));
+    const haPort = httpAuthProxy.address().port;
+    process.env.HTTP_PROXY = 'http://127.0.0.1:' + haPort;
+
+    for (const mode of ['basic', 'ntlm']) {
+      authMode = mode;
+      pf3.configureProxy({ mode: 'auto', user: GOOD_USER, password: PASSWORD });
+      const resp = await globalThis.fetch('http://127.0.0.1:' + tPort + '/auth-' + mode);
+      const data = await resp.json();
+      ok(data.via === 'auth-proxy' && data.path === '/auth-' + mode, 'HTTP 目标经 ' + mode.toUpperCase() + ' 认证代理拿到响应');
+    }
+    target.close();
+    httpAuthProxy.close();
+  } finally {
+    pf3.configureProxy({ mode: 'direct', user: '', password: '' });
+    globalThis.fetch = originalFetch;
+    delete process.env.HTTPS_PROXY; delete process.env.HTTP_PROXY; delete process.env.NO_PROXY;
+    connectProxy.close();
+  }
+
+  console.log('\n代理 fetch 测试全部通过（' + passed + ' 项，含 407 认证端到端）');
+}

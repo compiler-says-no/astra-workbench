@@ -198,6 +198,45 @@
     });
   }
 
+  async function bindObProxy() {
+    const mode = $('obProxyMode'), url = $('obProxyUrl'), user = $('obProxyUser'), pass = $('obProxyPass'), msg = $('obProxyMsg');
+    if (!mode) return;
+    try {
+      const r = await (await fetch('/api/proxy')).json();
+      if (r && r.ok) {
+        const c = r.configured || {};
+        mode.value = c.mode || 'auto';
+        url.value = c.url || '';
+        user.value = c.user || '';
+        pass.placeholder = c.hasPassword ? '已保存（留空则不修改）' : '407 认证需要';
+        if (msg) msg.textContent = r.effective ? '当前生效：' + r.effective.host + '（' + r.effective.source + '）' : '当前直连（未检测到代理）';
+      }
+    } catch (_) { /* 服务未就绪时静默 */ }
+    const saveProxy = async () => {
+      const patch = { mode: mode.value, url: url.value.trim(), user: user.value.trim() };
+      if (pass.value) patch.password = pass.value;
+      const r = await postJson('/api/proxy', patch);
+      if (r && r.ok) {
+        pass.value = '';
+        pass.placeholder = '已保存（留空则不修改）';
+        if (msg) { msg.className = 'ob-test ok'; msg.textContent = '✓ 代理已保存并生效'; }
+        return true;
+      }
+      if (msg) { msg.className = 'ob-test err'; msg.textContent = '✗ ' + ((r && r.error) || '保存失败'); }
+      return false;
+    };
+    $('obProxySave').addEventListener('click', saveProxy);
+    $('obProxyTest').addEventListener('click', async () => {
+      if (!(await saveProxy())) return;
+      if (msg) { msg.className = 'ob-test'; msg.textContent = '正在测试代理 CONNECT（api.github.com:443）…'; }
+      const r = await postJson('/api/proxy/test', {});
+      if (msg) {
+        msg.className = 'ob-test ' + (r && r.ok ? 'ok' : 'err');
+        msg.textContent = r && r.ok ? '✓ ' + (r.detail || '代理连通正常') : '✗ ' + ((r && r.error) || '代理测试失败');
+      }
+    });
+  }
+
   function renderEditor(pid) {
     const box = $('obEditor');
     if (!box) return;
@@ -219,6 +258,15 @@
       (isCopilot
         ? '  <div class="ob-editor-btns"><button id="obCopilotLogin" class="btn primary">使用 GitHub 账号登录</button><span id="obCopilotRes" class="ob-test"></span></div>' +
           '  <div id="obCopilotDevice" class="ob-cmd hidden" style="margin-top:8px"></div>' +
+          '  <details class="ob-proxy" style="margin-top:8px"><summary class="ob-muted">网络代理（公司网络需要代理 / 报 407 认证时展开填写）</summary>' +
+          '    <div class="ob-form">' +
+          '      <label>模式<select id="obProxyMode"><option value="auto">自动（环境变量 / 系统代理）</option><option value="manual">手动指定</option><option value="direct">直连（不走代理）</option></select></label>' +
+          '      <label>代理地址<input id="obProxyUrl" placeholder="http://proxy.corp.com:8080" /></label>' +
+          '      <label>账号<input id="obProxyUser" placeholder="域账号：DOMAIN\\用户名" /></label>' +
+          '      <label>密码<input id="obProxyPass" type="password" placeholder="407 认证需要" /></label>' +
+          '    </div>' +
+          '    <div class="ob-editor-btns"><button id="obProxySave" class="btn">保存代理</button><button id="obProxyTest" class="btn">测试代理</button><span id="obProxyMsg" class="ob-test"></span></div>' +
+          '  </details>' +
           '  <div class="ob-muted" style="margin-top:6px">GitHub Copilot 不是本地模型：无需 Base URL 和本地代理，授权后可直接拉取官方模型并对话。</div>'
         : '') +
       '  <label class="ob-chk"><input id="obPfVision" type="checkbox"' + (p.vision !== false ? ' checked' : '') + '/> 支持看图（视觉模型）</label>' +
@@ -244,6 +292,7 @@
       const loginBtn = $('obCopilotLogin');
       const loginMsg = $('obCopilotRes');
       const devBox = $('obCopilotDevice');
+      bindObProxy();
       loginBtn.addEventListener('click', async () => {
         if (obCopilotLogin.active) return;
         stopObCopilotLogin();

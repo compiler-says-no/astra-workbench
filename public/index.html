@@ -164,6 +164,26 @@
                   验证码：<code id="copilotUserCode"></code>
                   <span class="pf-hint">在打开的 GitHub 页面输入验证码并授权；完成后这里会自动显示已登录。</span>
                 </div>
+                <details id="copilotProxyBox" class="copilot-proxy">
+                  <summary>网络代理（公司网络访问 GitHub 需要代理 / 报 407 时填写）</summary>
+                  <div class="copilot-auth-row">
+                    <select id="pfProxyMode" aria-label="代理模式">
+                      <option value="auto">自动（环境变量 / 系统代理）</option>
+                      <option value="manual">手动指定代理</option>
+                      <option value="direct">直连（不走代理）</option>
+                    </select>
+                    <input id="pfProxyUrl" placeholder="http://proxy.corp.com:8080" aria-label="代理地址" />
+                  </div>
+                  <div class="copilot-auth-row">
+                    <input id="pfProxyUser" placeholder="代理账号（域账号：DOMAIN\用户名）" aria-label="代理账号" />
+                    <input id="pfProxyPass" type="password" placeholder="代理密码（407 认证需要）" aria-label="代理密码" />
+                  </div>
+                  <div class="copilot-auth-row">
+                    <button id="pfProxySave" type="button" class="btn">保存代理设置</button>
+                    <button id="pfProxyTest" type="button" class="btn">测试代理连通</button>
+                    <span id="pfProxyMsg" class="pf-hint">账号密码只存本机 · 支持 Basic / NTLM 域认证</span>
+                  </div>
+                </details>
               </div>
               <label class="full">模型名称
                 <div class="model-pick-row">

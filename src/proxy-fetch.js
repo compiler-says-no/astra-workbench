@@ -8,15 +8,32 @@
  * .text()/.json() 与 .body 流式 SSE），对上层完全透明。
  *
  * 代理来源（优先级从高到低）：
- *   1) 环境变量 HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy / ALL_PROXY
- *   2) Windows 系统代理（注册表 Internet Settings：ProxyEnable=1 + ProxyServer）
- * 命中 NO_PROXY / no_proxy 的目标直连。未检测到代理时不改动 fetch。
+ *   1) 手动配置（configureProxy / data/proxy.json，mode=manual）
+ *   2) 环境变量 HTTPS_PROXY / https_proxy / HTTP_PROXY / http_proxy / ALL_PROXY
+ *   3) Windows 系统代理（注册表 Internet Settings：ProxyEnable=1 + ProxyServer）
+ * mode=direct 强制直连。命中 NO_PROXY / no_proxy 的目标直连。
+ *
+ * 代理认证（HTTP 407）：支持 Basic 与 NTLMv2（域账号 DOMAIN\user）。
+ * 凭据来源：手动配置 > 代理 URL userinfo > ASTRA_PROXY_USER / ASTRA_PROXY_PASSWORD。
+ * NTLM 握手在同一 TCP 连接上完成（type1 → type2 挑战 → type3）。
  */
 
 const http = require('http');
 const https = require('https');
+const net = require('net');
+const tls = require('tls');
+const fs = require('fs');
+const path = require('path');
 const { spawnSync } = require('child_process');
 const { Readable } = require('stream');
+const ntlm = require('./ntlm');
+
+/* ------------------------------ 配置 ------------------------------ */
+
+let override = { mode: 'auto', url: '', user: '', password: '' };
+let originalFetch = null;
+let installed = false;
+let currentProxy = null;
 
 function proxyFromEnv() {
   const e = process.env;
@@ -47,11 +64,27 @@ function windowsSystemProxy() {
 }
 
 function resolveProxy() {
-  const p = proxyFromEnv() || windowsSystemProxy();
+  if (override.mode === 'direct') return null;
+  let p = '';
+  let source = 'none';
+  if (override.mode === 'manual' && override.url) {
+    p = override.url; source = 'manual';
+  } else {
+    p = proxyFromEnv();
+    if (p) source = 'env';
+    else { p = windowsSystemProxy(); if (p) source = 'system'; }
+  }
   if (!p) return null;
   try {
     const u = new URL(/^https?:\/\//i.test(p) ? p : 'http://' + p);
-    return { hostname: u.hostname, port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80), protocol: u.protocol };
+    const user = override.user || decodeURIComponent(u.username || '') || process.env.ASTRA_PROXY_USER || '';
+    const password = override.password || decodeURIComponent(u.password || '') || process.env.ASTRA_PROXY_PASSWORD || '';
+    return {
+      hostname: u.hostname,
+      port: Number(u.port) || (u.protocol === 'https:' ? 443 : 80),
+      protocol: u.protocol,
+      user, password, source,
+    };
   } catch (_) {
     return null;
   }
@@ -67,30 +100,170 @@ function isNoProxy(hostname) {
   });
 }
 
-// 通过 HTTP 代理建立到目标 host:port 的 CONNECT 隧道，返回原始 socket
+/* ------------------------------ 407 认证 ------------------------------ */
+
+function parseAuthSchemes(header) {
+  const raw = Array.isArray(header) ? header.join(', ') : String(header || '');
+  const schemes = [];
+  // 逗号分隔的多个挑战；NTLM/Negotiate 挑战可能带 base64 参数
+  for (const part of raw.split(',')) {
+    const m = part.trim().match(/^([A-Za-z0-9-]+)/);
+    if (m && !schemes.includes(m[1].toLowerCase())) schemes.push(m[1].toLowerCase());
+  }
+  return schemes;
+}
+
+function ntlmChallengeFromHeader(header) {
+  const raw = Array.isArray(header) ? header.join(' ') : String(header || '');
+  const m = raw.match(/NTLM\s+([A-Za-z0-9+/=]+)/i);
+  if (!m) return null;
+  try { return Buffer.from(m[1], 'base64'); } catch (_) { return null; }
+}
+
+function basicHeader(user, password) {
+  return 'Basic ' + Buffer.from(String(user) + ':' + String(password)).toString('base64');
+}
+
+function noCredsError(proxy, schemes) {
+  const schemeText = schemes.length ? '，认证方案：' + schemes.join(' / ') : '';
+  return new Error(
+    '代理需要身份验证（HTTP 407' + schemeText + '，代理 ' + proxy.hostname + ':' + proxy.port + '）。' +
+    '请在「网络代理」设置里填写代理账号与密码（域账号格式 DOMAIN\\用户名），或联系 IT 获取免认证代理；也可尝试切换「直连」模式。'
+  );
+}
+
+/**
+ * CONNECT 隧道（含 407 认证握手），返回原始 socket。
+ * 用裸 socket 手写 CONNECT 请求/响应解析：Node 的 http.request 对 CONNECT 不复用
+ * createConnection 传入的 socket（每次新建连接），而 NTLM 握手要求同一 TCP 连接，
+ * 因此整个握手在 net/tls 层完成。
+ */
 function connectTunnel(proxy, host, port, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const req = http.request({
-      host: proxy.hostname,
-      port: proxy.port,
-      method: 'CONNECT',
-      path: host + ':' + port,
-      headers: { Host: host + ':' + port },
-      agent: false,
-    });
-    const timer = setTimeout(() => { req.destroy(new Error('代理连接超时')); }, timeoutMs || 15000);
-    req.on('connect', (res, socket) => {
-      clearTimeout(timer);
-      if (res.statusCode !== 200) {
-        socket.destroy();
-        return reject(new Error('代理 CONNECT 失败（HTTP ' + res.statusCode + '），请检查代理设置'));
+    let settled = false;
+    let sock = null;
+    let triedBasic = false;
+    let ntlmStage = 0; // 0 未开始 1 已发 type1 2 已发 type3
+    const timer = setTimeout(() => fail(new Error('代理连接超时（' + (timeoutMs || 20000) + 'ms）')), timeoutMs || 20000);
+    function fail(e) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (sock) sock.destroy();
+      reject(e);
+    }
+    function done(s) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      s.removeListener('data', onData);
+      resolve(s);
+    }
+
+    // ---- 裸 HTTP 响应解析（headers/body 状态机）----
+    let buf = Buffer.alloc(0);
+    let state = 'headers';
+    let bodyNeed = 0;
+    let curStatus = 0;
+    let curHeaders = {};
+    function deliver() {
+      const res = { statusCode: curStatus, headers: curHeaders };
+      if (res.statusCode === 200) return done(sock);
+      if (res.statusCode === 407) return handle407(res);
+      fail(new Error('代理 CONNECT 失败（HTTP ' + res.statusCode + '），请检查代理地址与端口'));
+    }
+    function onData(chunk) {
+      buf = Buffer.concat([buf, chunk]);
+      for (;;) {
+        if (state === 'headers') {
+          const idx = buf.indexOf('\r\n\r\n');
+          if (idx < 0) return;
+          const head = buf.slice(0, idx).toString('latin1');
+          buf = buf.slice(idx + 4);
+          const lines = head.split('\r\n');
+          const m = lines[0].match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})/);
+          curStatus = m ? Number(m[1]) : 0;
+          curHeaders = {};
+          for (const line of lines.slice(1)) {
+            const i = line.indexOf(':');
+            if (i > 0) {
+              const k = line.slice(0, i).trim().toLowerCase();
+              const v = line.slice(i + 1).trim();
+              curHeaders[k] = curHeaders[k] ? curHeaders[k] + ', ' + v : v;
+            }
+          }
+          bodyNeed = Number(curHeaders['content-length'] || 0);
+          if (bodyNeed > 0) { state = 'body'; continue; }
+          return deliver();
+        }
+        if (buf.length < bodyNeed) return;
+        buf = buf.slice(bodyNeed);
+        state = 'headers';
+        return deliver();
       }
-      resolve(socket);
-    });
-    req.on('error', (e) => { clearTimeout(timer); reject(e); });
-    req.end();
+    }
+    function sendConnect(authHeader) {
+      let req = 'CONNECT ' + host + ':' + port + ' HTTP/1.1\r\nHost: ' + host + ':' + port + '\r\n';
+      if (authHeader) req += 'Proxy-Authorization: ' + authHeader + '\r\n';
+      req += '\r\n';
+      sock.write(req);
+    }
+    function handle407(res) {
+      const schemes = parseAuthSchemes(res.headers['proxy-authenticate']);
+      const hasCreds = Boolean(proxy.user);
+      if (!hasCreds) return fail(noCredsError(proxy, schemes));
+
+      // Basic：一次重试
+      if (schemes.includes('basic') && !triedBasic) {
+        triedBasic = true;
+        return sendConnect(basicHeader(proxy.user, proxy.password));
+      }
+      // NTLM（Negotiate 通常也接受 NTLM 回退）
+      if ((schemes.includes('ntlm') || schemes.includes('negotiate')) && ntlmStage < 2) {
+        if (ntlmStage === 0) {
+          ntlmStage = 1;
+          return sendConnect('NTLM ' + ntlm.createType1().toString('base64'));
+        }
+        if (ntlmStage === 1) {
+          const challenge = ntlmChallengeFromHeader(res.headers['proxy-authenticate']);
+          if (!challenge) return fail(new Error('代理 NTLM 认证失败：未返回有效的 type2 挑战'));
+          ntlmStage = 2;
+          try {
+            const creds = ntlm.splitUser(proxy.user);
+            const type3 = ntlm.respondToChallenge(challenge, { user: creds.user, domain: creds.domain, password: proxy.password });
+            return sendConnect('NTLM ' + type3.toString('base64'));
+          } catch (e) {
+            return fail(new Error('代理 NTLM 认证失败：' + ((e && e.message) || e)));
+          }
+        }
+      }
+      if (triedBasic) return fail(new Error('代理认证失败（HTTP 407）：账号或密码错误，请检查「网络代理」设置'));
+      if (ntlmStage >= 2) return fail(new Error('代理域认证失败（HTTP 407）：请检查账号密码与域（DOMAIN\\用户名）；若公司仅支持 Kerberos，请联系 IT 开通 NTLM 或免认证代理'));
+      if (schemes.includes('basic')) { triedBasic = true; return sendConnect(basicHeader(proxy.user, proxy.password)); }
+      if (schemes.length && !schemes.includes('ntlm') && !schemes.includes('negotiate')) {
+        return fail(new Error('代理认证方案 ' + schemes.join('/') + ' 暂不支持（当前支持 Basic / NTLM），请联系 IT'));
+      }
+      // 有凭据但方案未知：尝试 NTLM
+      if (ntlmStage === 0) {
+        ntlmStage = 1;
+        return sendConnect('NTLM ' + ntlm.createType1().toString('base64'));
+      }
+      fail(noCredsError(proxy, schemes));
+    }
+
+    // ---- 建立到代理的 TCP/TLS 连接 ----
+    if (proxy.protocol === 'https:') {
+      // 企业 HTTPS 代理常用内部 CA，这里放宽校验（代理跳板，非目标站点）
+      sock = tls.connect({ host: proxy.hostname, port: proxy.port, servername: proxy.hostname, rejectUnauthorized: false });
+      sock.on('secureConnect', () => sendConnect(null));
+    } else {
+      sock = net.connect(proxy.port, proxy.hostname);
+      sock.on('connect', () => sendConnect(null));
+    }
+    sock.on('data', onData);
+    sock.on('error', fail);
   });
 }
+
+/* ------------------------------ fetch 包装 ------------------------------ */
 
 function headersToWeb(nodeHeaders) {
   const h = new Headers();
@@ -145,23 +318,175 @@ function makeProxyFetch(proxy, originalFetch) {
     });
 
     if (isHttps) {
-      const socket = await connectTunnel(proxy, u.hostname, port, 15000);
+      const socket = await connectTunnel(proxy, u.hostname, port, 20000);
       return dispatch(socket);
     }
-    return dispatch(null);
+    // HTTP 目标：absolute-form；407 时按方案重试（NTLM 需同一连接，用 keepAlive 单连接 agent）
+    return httpViaProxy(proxy, urlStr, u, method, headers, body, signal);
   };
 }
 
-let installed = false;
-function installProxyFetch() {
-  if (installed) return { installed: false, proxy: null };
-  const proxy = resolveProxy();
-  if (!proxy) return { installed: false, proxy: null };
-  const original = globalThis.fetch;
-  if (typeof original !== 'function') return { installed: false, proxy };
-  globalThis.fetch = makeProxyFetch(proxy, original);
-  installed = true;
-  return { installed: true, proxy: proxy.hostname + ':' + proxy.port };
+// HTTP（非 HTTPS）目标经代理：支持 Basic / NTLM 407 重试
+function httpViaProxy(proxy, urlStr, u, method, headers, body, signal) {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const baseHeaders = Object.assign({ Host: u.host }, headers);
+  let triedBasic = false;
+  let ntlmStage = 0;
+
+  const attempt = (authHeader) => new Promise((resolve, reject) => {
+    const h = Object.assign({}, baseHeaders);
+    if (authHeader) h['Proxy-Authorization'] = authHeader;
+    const req = http.request({
+      host: proxy.hostname, port: proxy.port, path: urlStr, method, headers: h, agent,
+    }, (res) => {
+      if (res.statusCode === 407) {
+        const schemes = parseAuthSchemes(res.headers['proxy-authenticate']);
+        res.resume(); // 排空响应体，释放连接供握手复用
+        if (!proxy.user) { agent.destroy(); return reject(noCredsError(proxy, schemes)); }
+        if (schemes.includes('basic') && !triedBasic) {
+          triedBasic = true;
+          return resolve(attempt(basicHeader(proxy.user, proxy.password)));
+        }
+        if ((schemes.includes('ntlm') || schemes.includes('negotiate')) && ntlmStage < 2) {
+          if (ntlmStage === 0) {
+            ntlmStage = 1;
+            return resolve(attempt('NTLM ' + ntlm.createType1().toString('base64')));
+          }
+          const challenge = ntlmChallengeFromHeader(res.headers['proxy-authenticate']);
+          if (!challenge) { agent.destroy(); return reject(new Error('代理 NTLM 认证失败：未返回有效的 type2 挑战')); }
+          ntlmStage = 2;
+          try {
+            const creds = ntlm.splitUser(proxy.user);
+            const type3 = ntlm.respondToChallenge(challenge, { user: creds.user, domain: creds.domain, password: proxy.password });
+            return resolve(attempt('NTLM ' + type3.toString('base64')));
+          } catch (e) {
+            agent.destroy();
+            return reject(new Error('代理 NTLM 认证失败：' + ((e && e.message) || e)));
+          }
+        }
+        agent.destroy();
+        if (triedBasic) return reject(new Error('代理认证失败（HTTP 407）：账号或密码错误'));
+        if (ntlmStage >= 2) return reject(new Error('代理域认证失败（HTTP 407）：请检查账号密码与域'));
+        return reject(noCredsError(proxy, schemes));
+      }
+      let webStream;
+      try { webStream = Readable.toWeb(res); } catch (_) { webStream = null; }
+      const responseInit = { status: res.statusCode, statusText: res.statusMessage || '', headers: headersToWeb(res.headers) };
+      res.on('close', () => agent.destroy());
+      try {
+        resolve(new Response(webStream, responseInit));
+      } catch (_) {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('data', (d) => (buf += d));
+        res.on('end', () => resolve({ ok: res.statusCode < 400, status: res.statusCode, headers: res.headers, text: async () => buf, json: async () => JSON.parse(buf) }));
+      }
+    });
+    req.on('error', (e) => { agent.destroy(); reject(e); });
+    if (signal) {
+      if (signal.aborted) req.destroy(new Error('aborted'));
+      else signal.addEventListener('abort', () => req.destroy(new Error('aborted')), { once: true });
+    }
+    if (body != null) req.write(body);
+    req.end();
+  });
+  return attempt(null);
 }
 
-module.exports = { installProxyFetch, resolveProxy, proxyFromEnv, windowsSystemProxy, isNoProxy };
+/* ------------------------------ 安装/配置 ------------------------------ */
+
+function applyProxy() {
+  if (originalFetch && installed) {
+    globalThis.fetch = originalFetch;
+    installed = false;
+    currentProxy = null;
+  }
+  const proxy = resolveProxy();
+  currentProxy = proxy;
+  if (!proxy) return { installed: false, proxy: null };
+  if (!originalFetch) originalFetch = globalThis.fetch;
+  if (typeof originalFetch !== 'function') return { installed: false, proxy: proxy.hostname + ':' + proxy.port };
+  globalThis.fetch = makeProxyFetch(proxy, originalFetch);
+  installed = true;
+  return { installed: true, proxy: proxy.hostname + ':' + proxy.port, source: proxy.source, auth: proxy.user ? 'configured' : 'anonymous' };
+}
+
+function installProxyFetch() {
+  if (installed) return { installed: true, proxy: currentProxy ? currentProxy.hostname + ':' + currentProxy.port : null };
+  return applyProxy();
+}
+
+// 热配置：mode auto/manual/direct + url/user/password；立即重包装 fetch
+function configureProxy(cfg) {
+  const next = Object.assign({}, override);
+  if (cfg && typeof cfg === 'object') {
+    if (cfg.mode !== undefined) next.mode = ['auto', 'manual', 'direct'].includes(cfg.mode) ? cfg.mode : 'auto';
+    if (cfg.url !== undefined) next.url = String(cfg.url || '').trim();
+    if (cfg.user !== undefined) next.user = String(cfg.user || '').trim();
+    if (cfg.password !== undefined) next.password = String(cfg.password || '');
+  }
+  override = next;
+  return applyProxy();
+}
+
+function proxyStatus() {
+  const p = currentProxy || resolveProxy();
+  return {
+    installed,
+    mode: override.mode,
+    configured: { mode: override.mode, url: override.url, user: override.user, hasPassword: Boolean(override.password) },
+    effective: p ? { host: p.hostname + ':' + p.port, source: p.source, hasCredentials: Boolean(p.user) } : null,
+  };
+}
+
+/* ------------------------------ 持久化（data/proxy.json） ------------------------------ */
+
+function proxyConfigPath(dataDir) {
+  return path.join(dataDir, 'proxy.json');
+}
+
+function readProxyConfig(dataDir) {
+  try {
+    const j = JSON.parse(fs.readFileSync(proxyConfigPath(dataDir), 'utf8'));
+    return {
+      mode: ['auto', 'manual', 'direct'].includes(j.mode) ? j.mode : 'auto',
+      url: String(j.url || ''),
+      user: String(j.user || ''),
+      password: String(j.password || ''),
+    };
+  } catch (_) {
+    return { mode: 'auto', url: '', user: '', password: '' };
+  }
+}
+
+function writeProxyConfig(dataDir, patch) {
+  const cur = readProxyConfig(dataDir);
+  const next = Object.assign({}, cur);
+  if (patch.mode !== undefined) next.mode = ['auto', 'manual', 'direct'].includes(patch.mode) ? patch.mode : 'auto';
+  if (patch.url !== undefined) next.url = String(patch.url || '').trim();
+  if (patch.user !== undefined) next.user = String(patch.user || '').trim();
+  if (patch.password !== undefined) next.password = String(patch.password || '');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(proxyConfigPath(dataDir), JSON.stringify(next, null, 2));
+  return next;
+}
+
+function applyProxyConfig(dataDir) {
+  return configureProxy(readProxyConfig(dataDir));
+}
+
+// 实测代理连通性：CONNECT 到 host:port（默认 api.github.com:443），成功即销毁隧道
+async function testProxyConnect(host, port, timeoutMs) {
+  const proxy = resolveProxy();
+  if (!proxy) return { ok: true, direct: true, detail: '未启用代理（直连模式或未检测到代理）' };
+  const socket = await connectTunnel(proxy, host || 'api.github.com', port || 443, timeoutMs || 12000);
+  socket.destroy();
+  return { ok: true, direct: false, detail: '代理 CONNECT 成功：' + proxy.hostname + ':' + proxy.port + ' → ' + (host || 'api.github.com') + ':' + (port || 443) + (proxy.user ? '（已认证）' : '（匿名）') };
+}
+
+module.exports = {
+  installProxyFetch, configureProxy, applyProxy, applyProxyConfig, proxyStatus,
+  resolveProxy, proxyFromEnv, windowsSystemProxy, isNoProxy,
+  connectTunnel, testProxyConnect, parseAuthSchemes,
+  readProxyConfig, writeProxyConfig, proxyConfigPath,
+};

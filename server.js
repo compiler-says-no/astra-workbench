@@ -29,6 +29,8 @@ const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
+// 应用持久化代理配置（data/proxy.json：mode/url/user/password），热覆盖启动时的自动检测
+try { const _pc = require('./src/proxy-fetch').applyProxyConfig(DATA_DIR); if (_pc.installed) console.log('[proxy] 代理配置生效：' + _pc.proxy + '（' + (_pc.source || 'auto') + '）'); } catch (_) {}
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
 const USAGE_LOG = path.join(DATA_DIR, 'usage.jsonl');
 const VERSION = require('./package.json').version;
@@ -751,6 +753,35 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, models });
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err), models: [] });
+      }
+    }
+
+    // 网络代理配置（公司网络 407 认证：mode/url/user/password，持久化 data/proxy.json）
+    if (req.method === 'GET' && pathname === '/api/proxy') {
+      const pf = require('./src/proxy-fetch');
+      return sendJson(res, 200, { ok: true, ...pf.proxyStatus() });
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy') {
+      const pf = require('./src/proxy-fetch');
+      try {
+        const body = await readJsonBody(req);
+        const patch = {};
+        for (const k of ['mode', 'url', 'user', 'password']) if (body[k] !== undefined) patch[k] = body[k];
+        const saved = pf.writeProxyConfig(DATA_DIR, patch);
+        const applied = pf.configureProxy(saved);
+        return sendJson(res, 200, { ok: true, config: { mode: saved.mode, url: saved.url, user: saved.user, hasPassword: Boolean(saved.password) }, applied });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/test') {
+      const pf = require('./src/proxy-fetch');
+      try {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const out = await pf.testProxyConnect(body.host || 'api.github.com', Number(body.port) || 443, 12000);
+        return sendJson(res, 200, out);
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
       }
     }
 

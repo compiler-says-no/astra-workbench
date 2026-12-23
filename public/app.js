@@ -175,6 +175,13 @@ const el = {
   copilotAuthMsg: $('copilotAuthMsg'),
   copilotDeviceBox: $('copilotDeviceBox'),
   copilotUserCode: $('copilotUserCode'),
+  pfProxyMode: $('pfProxyMode'),
+  pfProxyUrl: $('pfProxyUrl'),
+  pfProxyUser: $('pfProxyUser'),
+  pfProxyPass: $('pfProxyPass'),
+  pfProxySave: $('pfProxySave'),
+  pfProxyTest: $('pfProxyTest'),
+  pfProxyMsg: $('pfProxyMsg'),
   pfApiKey: $('pfApiKey'),
   pfApiKeyLabel: $('pfApiKeyLabel'),
   pfModel: $('pfModel'),
@@ -1901,6 +1908,7 @@ function syncProfileTypeUi() {
     if (COPILOT_LOGIN.active) stopCopilotLogin('');
     return;
   }
+  if (!PROXY_UI.loaded) loadProxySettings();
   if (!COPILOT_LOGIN.active) {
     const hasKey = Boolean(el.pfApiKey && el.pfApiKey.value.trim());
     if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = hasKey ? '重新登录 GitHub' : '使用 GitHub 账号登录';
@@ -1913,6 +1921,74 @@ function syncProfileTypeUi() {
     if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
     if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
     if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
+  }
+}
+
+/* ------------------------------ 网络代理设置 ------------------------------ */
+
+const PROXY_UI = { loaded: false };
+
+async function loadProxySettings() {
+  try {
+    const res = await fetch('/api/proxy');
+    const r = await res.json();
+    if (!r || !r.ok) return;
+    const c = r.configured || {};
+    if (el.pfProxyMode) el.pfProxyMode.value = c.mode || 'auto';
+    if (el.pfProxyUrl) el.pfProxyUrl.value = c.url || '';
+    if (el.pfProxyUser) el.pfProxyUser.value = c.user || '';
+    if (el.pfProxyPass) {
+      el.pfProxyPass.value = '';
+      el.pfProxyPass.placeholder = c.hasPassword ? '已保存密码（留空则不修改）' : '代理密码（407 认证需要）';
+    }
+    if (el.pfProxyMsg) {
+      el.pfProxyMsg.className = 'pf-hint';
+      el.pfProxyMsg.textContent = r.effective
+        ? '当前生效：' + r.effective.host + '（来源：' + r.effective.source + (r.effective.hasCredentials ? '，已配凭据' : '，匿名') + '）· 支持 Basic / NTLM 域认证'
+        : '当前直连（未检测到代理）· 账号密码只存本机 · 支持 Basic / NTLM 域认证';
+    }
+    PROXY_UI.loaded = true;
+  } catch (_) { /* 服务未就绪时静默 */ }
+}
+
+async function saveProxySettings() {
+  const patch = {
+    mode: el.pfProxyMode ? el.pfProxyMode.value : 'auto',
+    url: el.pfProxyUrl ? el.pfProxyUrl.value.trim() : '',
+    user: el.pfProxyUser ? el.pfProxyUser.value.trim() : '',
+  };
+  if (el.pfProxyPass && el.pfProxyPass.value) patch.password = el.pfProxyPass.value;
+  try {
+    const r = await postJson('/api/proxy', patch);
+    if (r && r.ok) {
+      toast('代理设置已保存并生效');
+      if (el.pfProxyPass) el.pfProxyPass.value = '';
+      await loadProxySettings();
+      return true;
+    }
+    toast('代理保存失败：' + ((r && r.error) || '未知错误'));
+  } catch (e) {
+    toast('代理保存失败：' + ((e && e.message) || e));
+  }
+  return false;
+}
+
+async function testProxySettings() {
+  if (!(await saveProxySettings())) return;
+  if (el.pfProxyMsg) { el.pfProxyMsg.className = 'pf-hint'; el.pfProxyMsg.textContent = '正在测试代理 CONNECT（api.github.com:443）…'; }
+  try {
+    const r = await postJson('/api/proxy/test', {});
+    if (el.pfProxyMsg) {
+      if (r && r.ok) {
+        el.pfProxyMsg.className = 'pf-hint ok';
+        el.pfProxyMsg.textContent = '✓ ' + (r.detail || '代理连通正常');
+      } else {
+        el.pfProxyMsg.className = 'pf-hint err';
+        el.pfProxyMsg.textContent = '✗ ' + ((r && r.error) || '代理测试失败');
+      }
+    }
+  } catch (e) {
+    if (el.pfProxyMsg) { el.pfProxyMsg.className = 'pf-hint err'; el.pfProxyMsg.textContent = '✗ ' + ((e && e.message) || e); }
   }
 }
 
@@ -2829,6 +2905,8 @@ function bindEvents() {
     syncProfileTypeUi();
   });
   el.copilotLoginBtn.addEventListener('click', startCopilotLogin);
+  if (el.pfProxySave) el.pfProxySave.addEventListener('click', saveProxySettings);
+  if (el.pfProxyTest) el.pfProxyTest.addEventListener('click', testProxySettings);
   el.copilotCopyCode.addEventListener('click', async () => {
     const code = (el.copilotUserCode && el.copilotUserCode.textContent) || '';
     if (code && (await copyText(code))) toast('已复制 GitHub 验证码');
