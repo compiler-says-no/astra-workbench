@@ -53,4 +53,18 @@ ok(/win-helper\.cs/.test(build) && /astra-win-helper\.exe/.test(build), '编译 
 ok(/System\.Windows\.Forms\.dll/.test(build) && /System\.Drawing\.dll/.test(build), '引用 Forms/Drawing 程序集');
 ok(/buildWinScreenHelper\(\)/.test(build), 'buildWin 调用屏幕助手编译');
 
+// ---- status/apps 子命令（Bridge 状态探测，绕开受限 PS）----
+ok(/case "status": return Status\(\)/.test(cs) && /case "apps": return Apps\(\)/.test(cs), 'C# 助手有 status/apps 子命令');
+ok(/Screen\.AllScreens/.test(cs) && /GetForegroundWindow/.test(cs) && /GetWindowThreadProcessId/.test(cs), 'status 子命令枚举屏幕与前台窗口');
+ok(/MainWindowHandle/.test(cs) && /IsWindowVisible/.test(cs), 'apps 子命令枚举可见顶层窗口');
+
+// ---- bridge/lib/engine.js：助手优先 + /health 快速缓存 ----
+const engineSrc = fs.readFileSync(path.join(__dirname, '..', 'bridge', 'lib', 'engine.js'), 'utf8');
+ok(/function runWinHelper/.test(engineSrc) && /findWinHelper/.test(engineSrc), 'engine.js 有编译助手执行器');
+ok(/runWinHelper\(\['status'\]/.test(engineSrc) && /runWinUia\(\['--status'\]/.test(engineSrc), 'Windows status 助手优先 + UIA 回退');
+ok(/runWinHelper\(\['apps'\]/.test(engineSrc), 'Windows listApps 助手优先');
+ok(/async function statusFast/.test(engineSrc) && /STATUS_TTL/.test(engineSrc) && /statusFast,/.test(engineSrc), 'engine.js 有 statusFast 缓存并导出');
+const httpSrc = fs.readFileSync(path.join(__dirname, '..', 'bridge', 'lib', 'http-server.js'), 'utf8');
+ok(/await statusFast\(\)/.test(httpSrc), '/health 用 statusFast 秒回（不再同步等状态探测）');
+
 console.log('\nWindows 屏幕助手测试全部通过（' + passed + ' 项）');

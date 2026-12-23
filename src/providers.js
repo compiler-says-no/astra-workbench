@@ -164,9 +164,9 @@ async function streamRequest(url, options, timeoutMs, onLine, signal) {
 // 不再依赖本地 copilot-api 代理（localhost:4141）。
 const COPILOT_CLIENT_ID = 'Iv1.b507a08c87ecfe98';
 const COPILOT_SCOPES = 'read:user';
-const COPILOT_EDITOR_VERSION = 'vscode/1.104.3';
-const COPILOT_PLUGIN_VERSION = 'copilot-chat/0.26.7';
-const COPILOT_USER_AGENT = 'GitHubCopilotChat/0.26.7';
+const COPILOT_EDITOR_VERSION = 'vscode/1.151.1';
+const COPILOT_PLUGIN_VERSION = 'copilot-chat/0.31.2';
+const COPILOT_USER_AGENT = 'GitHubCopilotChat/0.31.2';
 const COPILOT_API_VERSION = '2025-04-01';
 const copilotTokenCache = new Map();
 

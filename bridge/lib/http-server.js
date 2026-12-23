@@ -3,7 +3,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const engineApi = require('./engine');
-const { createEngine, status, VERSION, getActionState, stopAll, resumeAll, cancelActiveAction } = engineApi;
+const { createEngine, status, statusFast, VERSION, getActionState, stopAll, resumeAll, cancelActiveAction } = engineApi;
 const { handleRpc, TOOLS, visibleTools } = require('./protocol');
 const settings = require('./settings');
 
@@ -125,7 +125,8 @@ function startHttpServer(opts = {}) {
     }
 
     if (req.method === 'GET' && pathname === '/health') {
-      const st = await status();
+      // statusFast：缓存状态 + 后台探测，/health 秒回，避免 Windows 助手冷启动拖垮健康检查
+      const st = await statusFast();
       const cfg = settings.readConfig();
       return sendJson(res, 200, {
         ok: true,

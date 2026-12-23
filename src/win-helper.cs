@@ -32,7 +32,12 @@ static class AstraWinHelper
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int W, int H, bool repaint);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
 
     [STAThread]
     static int Main(string[] args)
@@ -63,8 +68,10 @@ static class AstraWinHelper
             case "winshow": return WinShow(args);
             case "wintile": return WinTile(args);
             case "certs": return Certs();
+            case "status": return Status();
+            case "apps": return Apps();
             case "ping": return "{\"ok\":true,\"helper\":\"astra-win-helper\"}";
-            default: return Err("未知子命令：" + cmd + "（可用：screenshot/click/move/position/drag/type/keys/scroll/clipread/clipwrite/winshow/wintile/certs/ping）");
+            default: return Err("未知子命令：" + cmd + "（可用：screenshot/click/move/position/drag/type/keys/scroll/clipread/clipwrite/winshow/wintile/certs/status/apps/ping）");
         }
     }
 
@@ -378,5 +385,67 @@ static class AstraWinHelper
         }
         sb.Append("]}");
         return sb.ToString();
+    }
+
+    // ---- status：屏幕/前台窗口快照（对齐 uia-win.js --status，供 Astra Bridge 引擎使用）----
+    // 输出字段与 UIA 版一致：ok/platform/trusted/screenRecording/screen/screens/frontApp/frontPid
+    static string Status()
+    {
+        SetProcessDPIAware();
+        var screens = new List<string>();
+        foreach (Screen s in Screen.AllScreens)
+            screens.Add("{\"x\":" + s.Bounds.X + ",\"y\":" + s.Bounds.Y + ",\"w\":" + s.Bounds.Width + ",\"h\":" + s.Bounds.Height + ",\"scale\":100}");
+        var prim = Screen.PrimaryScreen.Bounds;
+        IntPtr fg = GetForegroundWindow();
+        string frontApp = "", frontTitle = "";
+        long frontPid = 0;
+        if (fg != IntPtr.Zero)
+        {
+            var sb = new StringBuilder(512);
+            GetWindowText(fg, sb, 512);
+            frontTitle = sb.ToString();
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            if (pid > 0)
+            {
+                frontPid = pid;
+                try { using (var p = Process.GetProcessById((int)pid)) frontApp = p.ProcessName; } catch { }
+            }
+        }
+        var outsb = new StringBuilder(8192);
+        outsb.Append("{\"ok\":true,\"platform\":\"win32\",\"trusted\":true,\"screenRecording\":true");
+        outsb.Append(",\"screen\":{\"w\":").Append(prim.Width).Append(",\"h\":").Append(prim.Height).Append("}");
+        outsb.Append(",\"screens\":[").Append(string.Join(",", screens)).Append("]");
+        outsb.Append(",\"frontApp\":\"").Append(JsonEsc(frontApp)).Append("\",\"frontPid\":").Append(frontPid);
+        outsb.Append(",\"frontTitle\":\"").Append(JsonEsc(frontTitle)).Append("\"}");
+        return outsb.ToString();
+    }
+
+    // ---- apps：枚举有主窗口的进程（对齐 uia-win.js --list-apps，绕开 PowerShell）----
+    static string Apps()
+    {
+        SetProcessDPIAware();
+        var list = new List<string>();
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.MainWindowHandle == IntPtr.Zero || p.ProcessName == "ApplicationFrameHost") continue;
+                RECT r;
+                if (!GetWindowRect(p.MainWindowHandle, out r)) continue;
+                int w = r.Right - r.Left, h = r.Bottom - r.Top;
+                if (w < 80 || h < 80) continue;
+                if (!IsWindowVisible(p.MainWindowHandle)) continue;
+                var sb = new StringBuilder(512);
+                GetWindowText(p.MainWindowHandle, sb, 512);
+                list.Add("{\"id\":" + p.MainWindowHandle.ToInt64() + ",\"title\":\"" + JsonEsc(sb.ToString())
+                    + "\",\"x\":" + r.Left + ",\"y\":" + r.Top + ",\"w\":" + w + ",\"h\":" + h
+                    + ",\"onscreen\":true,\"area\":" + (w * h) + ",\"pid\":" + p.Id
+                    + ",\"name\":\"" + JsonEsc(p.ProcessName) + "\"}");
+            }
+            catch { }
+            finally { try { p.Dispose(); } catch { } }
+        }
+        return "{\"ok\":true,\"apps\":[" + string.Join(",", list) + "]}";
     }
 }

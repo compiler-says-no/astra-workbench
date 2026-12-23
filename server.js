@@ -1052,7 +1052,8 @@ function bridgeBase() {
 
 async function bridgeHealth() {
   const { base } = bridgeBase();
-  const r = await httpJsonLocal(base + '/health', { timeoutMs: 1200 });
+  // statusFast 有缓存时秒回；无缓存时 /health 内部最多等 2.6s，这里放宽到 3s
+  const r = await httpJsonLocal(base + '/health', { timeoutMs: 3000 });
   if (r && r.data && r.data.name === 'astra-bridge') return r.data;
   return null;
 }

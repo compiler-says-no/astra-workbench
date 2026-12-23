@@ -39,7 +39,9 @@ global.fetch = async (url, options) => {
   if (u === 'https://api.github.com/copilot_internal/v2/token') {
     tokenExchangeCount += 1;
     assert.strictEqual(headers.authorization, 'token ghu_test_token');
-    assert.strictEqual(headers['editor-version'], 'vscode/1.104.3');
+    // 企业 Copilot 策略校验编辑器最低版本，上报的版本号必须保持跟随 VS Code 稳定版更新
+    const evMatch = /^vscode\/(\d+)\.(\d+)\.(\d+)$/.exec(String(headers['editor-version']));
+    assert.ok(evMatch && (Number(evMatch[1]) > 1 || Number(evMatch[2]) >= 110), 'editor-version 需为较新的 VS Code 版本（>=1.110），实际：' + headers['editor-version']);
     assert.strictEqual(headers['x-github-api-version'], '2025-04-01');
     return jsonResponse({
       token: 'tid=abc;proxy-ep=proxy.individual.githubcopilot.com;exp=9999999999',

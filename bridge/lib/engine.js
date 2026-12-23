@@ -209,6 +209,27 @@ async function runWinUia(args, timeout = 18000) {
   return { ok: false, error: 'UIA helper 输出无法解析：' + raw.slice(0, 200) };
 }
 
+// Windows 编译版屏幕助手（src/win-helper.cs → astra-win-helper.exe，构建时随包编译）。
+// 企业受管机器的 PowerShell 处于受限语言模式时 uia-win.js（内嵌 PS + Add-Type）会失败，
+// 编译 exe 不受影响，因此 status/list-apps 优先走助手。
+function findWinHelper() {
+  const p = path.resolve(__dirname, '..', '..', 'src', 'astra-win-helper.exe');
+  return IS_WIN && fs.existsSync(p) ? p : '';
+}
+
+async function runWinHelper(args, timeout = 8000) {
+  const helper = findWinHelper();
+  if (!helper) return { ok: false, error: '编译版屏幕助手不存在：' + path.resolve(__dirname, '..', '..', 'src', 'astra-win-helper.exe') };
+  const r = await runCmd(helper, args, { timeout });
+  const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+  if (!raw) return { ok: false, error: '屏幕助手无输出：' + String(r.stderr || '').trim().slice(0, 200) };
+  try {
+    const j = JSON.parse(raw);
+    if (j && typeof j === 'object') return j;
+  } catch (_) {}
+  return { ok: false, error: '屏幕助手输出无法解析：' + raw.slice(0, 200) };
+}
+
 async function status() {
   if (IS_MAC) {
     const s = await runAx(['--status'], 5000);
@@ -220,13 +241,20 @@ async function status() {
     return { ok: false, platform: 'macos', error: s && s.error ? s.error : 'AX helper 不可用', trusted: false, screenRecording: false, background: false };
   }
   if (IS_WIN) {
+    // 编译版屏幕助手优先：uia-win.js 依赖内嵌 PowerShell（受限机器上 Add-Type 被禁会失败）
+    const h = await runWinHelper(['status'], 8000);
+    if (h && h.ok) return {
+      ok: true, platform: 'win32', trusted: true, screenRecording: true,
+      screen: h.screen, screens: h.screens || [], frontApp: h.frontApp, frontPid: h.frontPid,
+      background: true, note: 'Windows 使用编译屏幕助手 + UI Automation 控件树 + 窗口截图 + PostMessage 后台输入',
+    };
     const s = await runWinUia(['--status'], 12000);
     if (s && s.ok) return {
       ok: true, platform: 'win32', trusted: true, screenRecording: true,
       screen: s.screen, screens: s.screens || [], frontApp: s.frontApp, frontPid: s.frontPid,
       background: true, note: 'Windows 使用 UI Automation 控件树 + 窗口截图 + PostMessage 后台输入',
     };
-    return { ok: false, platform: 'win32', error: (s && s.error) || 'UIA helper 不可用', trusted: false, screenRecording: false, background: false };
+    return { ok: false, platform: 'win32', error: (h && h.error) || (s && s.error) || 'UIA helper 不可用', trusted: false, screenRecording: false, background: false };
   }
   const sc = await screen.screenSize().catch(() => ({ w: 0, h: 0 }));
   return { ok: false, platform: process.platform, trusted: false, screenRecording: false, screen: sc, background: false, note: '当前系统暂不支持屏幕控制' };
@@ -238,6 +266,9 @@ async function listApps() {
     return r && Array.isArray(r.apps) ? r.apps : [];
   }
   if (IS_WIN) {
+    // 编译版屏幕助手优先（受限 PS 机器上 UIA/PS 脚本会失败）
+    const h = await runWinHelper(['apps'], 8000);
+    if (h && h.ok && Array.isArray(h.apps)) return h.apps;
     const r = await runWinUia(['--list-apps'], 15000);
     return r && Array.isArray(r.apps) ? r.apps : [];
   }
@@ -2308,7 +2339,30 @@ end tell`;
   };
 }
 
+// /health 快速状态：缓存 + 后台刷新。
+// Windows 上 status() 要 spawn 编译助手（首次冷启动可达数秒），/health 同步等待会把
+// server.js 的短超时健康检查拖垮，误判「服务未运行」。此处缓存 TTL 15s，
+// 无缓存时最多等 2.6s，超时先返回 null（后台继续探测，下次查询即命中缓存）。
+const STATUS_TTL = 15000;
+const statusCache = { data: null, ts: 0, pending: null };
+async function statusFast() {
+  const now = Date.now();
+  if (statusCache.data && now - statusCache.ts < STATUS_TTL) return statusCache.data;
+  if (!statusCache.pending) {
+    statusCache.pending = status().then((s) => {
+      statusCache.data = s; statusCache.ts = Date.now(); statusCache.pending = null;
+      return s;
+    }).catch(() => {
+      statusCache.data = { ok: false, platform: process.platform, trusted: false, screenRecording: false, background: false, error: '状态检测失败' };
+      statusCache.ts = Date.now(); statusCache.pending = null;
+      return statusCache.data;
+    });
+  }
+  if (statusCache.data) return statusCache.data; // 有旧值先返回，新值后台刷新
+  return Promise.race([statusCache.pending, new Promise((r) => setTimeout(() => r(null), 2600))]);
+}
+
 module.exports = {
-  createEngine, status, listApps, VERSION,
+  createEngine, status, statusFast, listApps, VERSION,
   getActionState, cancelActiveAction, stopAll, resumeAll, isStopped,
 };
