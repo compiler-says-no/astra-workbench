@@ -1163,6 +1163,18 @@ async function listRunningApps() {
     if (r.code === 0) return String(r.stdout || '').split(/,\s*/).map((x) => x.trim()).filter(Boolean);
     return [];
   } else if (process.platform === 'win32') {
+    // 编译屏幕助手优先（apps 子命令）
+    try {
+      const helper = path.join(__dirname, 'astra-win-helper.exe');
+      if (fs.existsSync(helper)) {
+        const hr = await runSimple(helper, ['apps'], 8000);
+        const line = String(hr.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+        const j = JSON.parse(line);
+        if (j && j.ok && Array.isArray(j.apps)) {
+          return [...new Set(j.apps.map((x) => String(x.name || '').trim()).filter(Boolean))];
+        }
+      }
+    } catch (_) { /* 回退 PowerShell */ }
     const r = await runSimple('powershell', ['-NoProfile', '-Command', "Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object -ExpandProperty ProcessName -Unique"]);
     if (r.code === 0) return String(r.stdout || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     return [];

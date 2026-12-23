@@ -5,7 +5,7 @@
  * macOS 优先控制正在运行的音乐播放器（Spotify / Music）并读回播放状态；Windows 发送媒体键（如实标注未复核）。
  */
 
-const { IS_MAC, IS_WIN, run, osa, ps, sleep } = require('./util');
+const { IS_MAC, IS_WIN, run, osa, ps, sleep, winHelper } = require('./util');
 
 function matchMedia(text) {
   const t = text;
@@ -123,6 +123,12 @@ const mediaSkill = {
     if (IS_WIN) {
       const vk = MEDIA_VK[params.action];
       if (!vk) return { ok: false, fallback: true, summary: '未识别的媒体操作' };
+      // 编译屏幕助手优先（keyvk 子命令）
+      const h = await winHelper('keyvk', ['0x' + vk.toString(16), '1'], { timeout: 12000 });
+      if (h) {
+        if (!h.ok) return { ok: false, summary: `发送${MEDIA_LABEL[params.action]}媒体键失败：` + (h.error || '未知错误'), verified: false };
+        return { ok: true, summary: `已发送${MEDIA_LABEL[params.action]}媒体键（Windows 暂不支持读回播放状态，未复核）。`, verified: false };
+      }
       const r = await ps(winMediaKey(vk), 12000);
       if (r.code !== 0) return { ok: false, summary: `发送${MEDIA_LABEL[params.action]}媒体键失败：` + (r.stderr || '').trim().slice(0, 120), verified: false };
       return { ok: true, summary: `已发送${MEDIA_LABEL[params.action]}媒体键（Windows 暂不支持读回播放状态，未复核）。`, verified: false };

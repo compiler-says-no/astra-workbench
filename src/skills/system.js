@@ -6,7 +6,7 @@
  */
 
 const systemControl = require('../system-control');
-const { IS_MAC, IS_WIN, sleep, osa, ps, spawnDetached, clampNum } = require('./util');
+const { IS_MAC, IS_WIN, sleep, osa, ps, run, spawnDetached, clampNum, winHelper } = require('./util');
 
 /* ------------------------------ 1. 蓝牙 / Wi-Fi 开关 ------------------------------ */
 
@@ -109,6 +109,9 @@ async function macSetTheme(dark) {
 const PS_THEME_KEY = "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize'";
 
 async function winReadTheme() {
+  // 编译屏幕助手优先（themestatus 子命令）
+  const h = await winHelper('themestatus', [], { timeout: 8000 });
+  if (h && h.ok) return { dark: Boolean(h.dark) };
   const r = await ps(`(Get-ItemProperty -Path ${PS_THEME_KEY} -ErrorAction Stop).AppsUseLightTheme`, 10000);
   if (r.code !== 0) return { error: (r.stderr || '').trim().slice(0, 160) || '读取 Windows 主题失败' };
   const v = String(r.stdout).trim();
@@ -135,6 +138,13 @@ public class AstraThemeBroadcast {
 $r = [UIntPtr]::Zero
 [AstraThemeBroadcast]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "ImmersiveColorSet", 2, 500, [ref]$r) | Out-Null
 `;
+  // 编译屏幕助手优先（theme 子命令：注册表 + 广播）
+  const h = await winHelper('theme', [dark ? 'dark' : 'light'], { timeout: 10000 });
+  if (h) {
+    if (!h.ok) return { error: h.error || '切换 Windows 主题失败' };
+    await sleep(450);
+    return winReadTheme();
+  }
   const r = await ps(script, 15000);
   if (r.code !== 0) return { error: (r.stderr || '').trim().slice(0, 160) || '切换 Windows 主题失败' };
   await sleep(450);
@@ -297,13 +307,15 @@ const volumeSkill = {
         return { ok: false, fallback: true, summary: 'Windows 暂不支持把音量设为固定数值，已交给通用模式处理。' };
       }
       if (params.action === 'mute' || params.action === 'unmute') {
-        const r = await ps(winVolumeKey(0xad, 1), 12000);
+        let r = await winHelper('keyvk', ['0xad', '1'], { timeout: 12000 });
+        if (!r || !r.ok) r = await ps(winVolumeKey(0xad, 1), 12000);
         if (r.code !== 0) return { ok: false, summary: '发送静音按键失败：' + (r.stderr || '').trim().slice(0, 120), verified: false };
         return { ok: true, summary: `已发送${params.action === 'mute' ? '静音' : '取消静音'}按键（Windows 暂不支持读回音量状态，未复核）。`, verified: false };
       }
       if (params.action === 'step') {
         const delta = Number(params.delta) || 10;
-        const r = await ps(winVolumeKey(delta > 0 ? 0xaf : 0xae, 5), 15000);
+        let r = await winHelper('keyvk', ['0x' + (delta > 0 ? 0xaf : 0xae).toString(16), '5'], { timeout: 15000 });
+        if (!r || !r.ok) r = await ps(winVolumeKey(delta > 0 ? 0xaf : 0xae, 5), 15000);
         if (r.code !== 0) return { ok: false, summary: '调整音量失败：' + (r.stderr || '').trim().slice(0, 120), verified: false };
         return { ok: true, summary: `已把音量${delta > 0 ? '调大' : '调小'}一些（Windows 暂不支持读回音量状态，未复核）。`, verified: false };
       }
@@ -347,12 +359,12 @@ const powerSkill = {
     }
     if (IS_WIN) {
       if (params.action === 'lock') {
-        const r = await ps('rundll32.exe user32.dll,LockWorkStation', 8000);
+        const r = await run('rundll32.exe', ['user32.dll,LockWorkStation'], { timeout: 8000 });
         if (r.code !== 0) return { ok: false, summary: '锁屏失败：' + (r.stderr || '').trim().slice(0, 120), verified: false };
         return { ok: true, summary: '已锁定 Windows 屏幕（锁屏状态无法自动复核）。', verified: false };
       }
       if (params.action === 'sleep') {
-        const r = await ps('rundll32.exe powrprof.dll,SetSuspendState 0,1,0', 8000);
+        const r = await run('rundll32.exe', ['powrprof.dll,SetSuspendState 0,1,0'], { timeout: 8000 });
         if (r.code !== 0) return { ok: false, summary: '进入睡眠失败：' + (r.stderr || '').trim().slice(0, 120), verified: false };
         return { ok: true, summary: '已让 Windows 进入睡眠。', verified: false };
       }

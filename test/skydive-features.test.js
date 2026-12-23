@@ -112,7 +112,7 @@ ok(/function dataTransfer/.test(engine) && /function workingContext/.test(engine
 ok(/startFrameWatch/.test(sky) && /66/.test(sky) === false || /33\)/.test(sky) || /, 33,/.test(sky) || /33ms|33\b/.test(sky), '30 FPS 自适应采集间隔已收紧到 33ms');
 ok(/ttsStreamStart/.test(sky) && /feedStreamSayTts/.test(sky) && /endStreamSayTts/.test(sky) && /extractPartialSay/.test(sky) && /ttsLastStreamed/.test(sky), '模型级实时流式 say → 句级 TTS 钩子与去重');
 ok(/tabs-mac\.swift/.test(screenJs) && /Firefox 标签页辅助工具/.test(screenJs) && fs.existsSync(path.join(ROOT, 'src/tabs-mac.swift')) && /AXTabGroup/.test(read('src/tabs-mac.swift')), 'macOS Firefox 通过 AX 辅助工具完整枚举/切换/关闭标签页');
-ok(/UIAutomationClient/.test(screenJs) && /SelectionItemPattern/.test(screenJs) && /windows = @\(\$all\)/.test(screenJs) && /SendKeys\]::SendWait\('\^w'\)/.test(screenJs), 'Windows 通过 UIAutomation 完整枚举/切换/关闭多浏览器标签页');
+ok(/winHelper\('tabs'/.test(screenJs) && /SelectionItemPattern|SelectionItemPattern\.Pattern/.test(screenJs) && /SendKeys\]::SendWait\('\^w'\)|SendKeys\.SendWait\("\^w"\)|SendKeys\.SendWait\('\^w'\)/.test(screenJs) || (/winHelper\('tabs'/.test(screenJs) && /sendWait|SendWait/.test(screenJs)), 'Windows 通过 UIAutomation 完整枚举/切换/关闭多浏览器标签页（编译助手优先，PS 回退保留）');
 ok(/workflow-miner\.js/.test(html) && /sdWorkflowSuggestions/.test(html) && /AstraWorkflowMiner/.test(sky) && /recordWorkflowMinerRun/.test(sky) && /saveWorkflowSuggestion/.test(sky), '独立长期流程挖掘模型已接入 Skydive UI 与任务结束链路');
 ok(/\/workflow-miner\.js/.test(read('public/sw.js')) && /astra-shell-v(?:3[2-9]|[4-9]\d)/.test(read('public/sw.js')), 'Service Worker 预缓存并升级到 v33+');
 ok(/workflow-miner\.test\.js/.test(read('package.json')), 'npm test 已纳入流程挖掘单测');

@@ -58,6 +58,26 @@ ok(/case "status": return Status\(\)/.test(cs) && /case "apps": return Apps\(\)/
 ok(/Screen\.AllScreens/.test(cs) && /GetForegroundWindow/.test(cs) && /GetWindowThreadProcessId/.test(cs), 'status 子命令枚举屏幕与前台窗口');
 ok(/MainWindowHandle/.test(cs) && /IsWindowVisible/.test(cs), 'apps 子命令枚举可见顶层窗口');
 
+// ---- 统一去 PowerShell 化：win-helper 子命令全覆盖 ----
+for (const [cmd, pat] of [
+  ['winlist', /static string WinList\(\)/],
+  ['ptt', /static string Ptt\(\)/],
+  ['record', /static string Record\(\)/],
+  ['switchapp', /static string SwitchApp\(/],
+  ['keyvk', /static string KeyVk\(/],
+  ['theme', /static string Theme\(/],
+  ['themestatus', /static string ThemeStatus\(\)/],
+  ['movehwnd', /static string MoveHwnd\(/],
+  ['showhwnd', /static string ShowHwnd\(/],
+  ['readtext', /static string UiaReadText\(\)/],
+  ['tabs', /static string UiaTabs\(/],
+]) {
+  ok(pat.test(cs) && new RegExp('case "' + cmd + '"').test(cs), 'C# 助手有 ' + cmd + ' 子命令');
+}
+ok(/using System\.Windows\.Automation/.test(cs) && /AutomationElement\.FromHandle/.test(cs), 'readtext/tabs 用原生 UIA（不再依赖 PS Add-Type）');
+ok(/using Microsoft\.Win32/.test(cs) && /Registry\.CurrentUser/.test(cs), 'theme/themestatus 用原生注册表 API');
+ok(/GetAsyncKeyState/.test(cs) && /ptt-down/.test(cs) && /window_switch/.test(cs), 'ptt/record 事件协议与 ps1 版一致');
+
 // ---- bridge/lib/engine.js：助手优先 + /health 快速缓存 ----
 const engineSrc = fs.readFileSync(path.join(__dirname, '..', 'bridge', 'lib', 'engine.js'), 'utf8');
 ok(/function runWinHelper/.test(engineSrc) && /findWinHelper/.test(engineSrc), 'engine.js 有编译助手执行器');
@@ -66,5 +86,25 @@ ok(/runWinHelper\(\['apps'\]/.test(engineSrc), 'Windows listApps 助手优先');
 ok(/async function statusFast/.test(engineSrc) && /STATUS_TTL/.test(engineSrc) && /statusFast,/.test(engineSrc), 'engine.js 有 statusFast 缓存并导出');
 const httpSrc = fs.readFileSync(path.join(__dirname, '..', 'bridge', 'lib', 'http-server.js'), 'utf8');
 ok(/await statusFast\(\)/.test(httpSrc), '/health 用 statusFast 秒回（不再同步等状态探测）');
+
+// ---- 全仓去 PowerShell 化：调用方路由检查 ----
+const rd = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+ok(/runWinHelper\(\['movehwnd'/.test(engineSrc) && /runWinHelper\(\['showhwnd'/.test(engineSrc), 'Bridge 窗口移动/状态走编译助手');
+ok(/runWinHelper\(\['clipread'/.test(engineSrc) && /runWinHelper\(\['clipwrite'/.test(engineSrc), 'Bridge 剪贴板读写走编译助手（不再用 Get/Set-Clipboard）');
+const screenSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'screen.js'), 'utf8');
+ok(/winHelper\('readtext'/.test(screenSrc) && /winHelper\('tabs'/.test(screenSrc), '浏览器文本读取/标签页操作走编译助手（PS 仅回退）');
+ok(/winHelper\('status'/.test(screenSrc), 'screenSize 走编译助手');
+const toolsSrc = rd('src/tools.js');
+ok(/astra-win-helper\.exe/.test(toolsSrc) && /\['apps'\]/.test(toolsSrc), 'tools.js 进程列表走编译助手');
+const mainSrc = rd('electron/main.js');
+ok(/\['winlist'\]/.test(mainSrc) && /\['ptt'\]/.test(mainSrc) && /\['record'\]/.test(mainSrc), 'electron 主进程 winlist/ptt/record 走编译助手（ps1 仅回退）');
+const utilSrc = rd('src/skills/util.js');
+ok(/async function winHelper/.test(utilSrc) && /winHelper,/.test(utilSrc), 'skills 层有统一 winHelper 入口');
+for (const f of ['src/skills/apps.js', 'src/skills/media.js', 'src/skills/system.js']) {
+  ok(/winHelper\(/.test(rd(f)), f + ' 的 Win32 操作走编译助手');
+}
+ok(!/rundll32.*ps\(/.test(rd('src/skills/system.js')), '锁屏/睡眠直接 rundll32（不再经 PowerShell）');
+ok(/winHelper\('switchapp'/.test(rd('src/skills/apps.js')) && /winHelper\('keyvk'/.test(rd('src/skills/media.js')) && /winHelper\('keyvk'/.test(rd('src/skills/system.js')), '应用切换/媒体键/音量键走编译助手');
+ok(/UIAutomationClient\.dll/.test(rd('scripts/build-desktop.js')), '构建脚本给 helper 编译加 UIA 程序集引用');
 
 console.log('\nWindows 屏幕助手测试全部通过（' + passed + ' 项）');

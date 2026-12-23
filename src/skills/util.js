@@ -5,6 +5,8 @@
  */
 
 const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
@@ -36,6 +38,23 @@ function run(cmd, args, opts = {}) {
   });
 }
 
+/**
+ * Windows 编译屏幕助手（astra-win-helper.exe，构建时随包编译）。
+ * 受限语言模式机器上 PowerShell Add-Type 被禁，所有 Win32 操作优先走助手。
+ * 返回解析后的 JSON 对象；助手不存在/不可解析时返回 null（调用方回退 PS）。
+ */
+async function winHelper(sub, args = [], opts = {}) {
+  if (!IS_WIN) return null;
+  const helper = path.join(__dirname, '..', 'astra-win-helper.exe');
+  if (!fs.existsSync(helper)) return null;
+  const r = await run(helper, [sub, ...args], opts);
+  const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+  try {
+    const j = JSON.parse(raw);
+    return j && typeof j === 'object' ? j : null;
+  } catch (_) { return null; }
+}
+
 /** macOS osascript（多行脚本用 -e 逐行传入）。 */
 function osa(script, timeout = 8000) {
   const lines = String(script).split('\n').map((l) => l.trim()).filter(Boolean);
@@ -64,4 +83,4 @@ function spawnDetached(cmd, args, opts = {}) {
 
 function clampNum(n, min, max) { return Math.min(max, Math.max(min, Number(n) || 0)); }
 
-module.exports = { IS_MAC, IS_WIN, sleep, run, osa, ps, spawnDetached, clampNum };
+module.exports = { winHelper, IS_MAC, IS_WIN, sleep, run, osa, ps, spawnDetached, clampNum };

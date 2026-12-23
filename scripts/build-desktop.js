@@ -227,8 +227,20 @@ function buildWinScreenHelper() {
   }
   try {
     console.log('▶ 编译 Windows 屏幕助手（astra-win-helper.exe）…');
-    run(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + out,
-      '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', src]);
+    // UIAutomationClient/UIAutomationTypes 位于 Framework 的 WPF 子目录（readtext/tabs 子命令需要）
+    const windir = process.env.WINDIR || 'C:\\Windows';
+    const fwDir = path.dirname(csc);
+    const refs = ['/r:System.Windows.Forms.dll', '/r:System.Drawing.dll'];
+    for (const asm of ['UIAutomationClient.dll', 'UIAutomationTypes.dll']) {
+      const cand = [
+        path.join(fwDir, 'WPF', asm),
+        path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'WPF', asm),
+        path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'WPF', asm),
+      ].find((p) => fs.existsSync(p));
+      if (cand) refs.push('/r:' + cand);
+      else console.warn('  ⚠ 未找到 ' + asm + '，readtext/tabs 子命令不可用');
+    }
+    run(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + out, ...refs, src]);
     console.log('  ✅ ' + out);
   } catch (err) {
     console.warn('  ⚠ 屏幕助手编译失败，win 包将回退 PowerShell：' + String(err.message || err).slice(0, 200));

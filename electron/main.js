@@ -312,6 +312,25 @@ async function listNativeWindows() {
     return await runJsonLines(c.bin, [], 3500);
   }
   if (process.platform === 'win32') {
+    // 编译屏幕助手优先（winlist 子命令，受限 PS 机器上 Add-Type 被禁）
+    const helper = path.join(__dirname, '..', 'src', 'astra-win-helper.exe');
+    if (fs.existsSync(helper)) {
+      try {
+        const out = await new Promise((resolve) => {
+          const child = spawn(helper, ['winlist'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+          let buf = '';
+          child.stdout.on('data', (d) => { buf += d.toString('utf8'); });
+          child.on('error', () => resolve(''));
+          child.on('close', () => resolve(buf));
+          setTimeout(() => { try { child.kill(); } catch (_) {} }, 5000);
+        });
+        const line = String(out || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+        const j = JSON.parse(line);
+        if (j && j.ok && Array.isArray(j.windows)) {
+          return j.windows.map((w) => ({ id: w.id, x: w.x, y: w.y, w: w.w, h: w.h, pid: w.pid, app: w.app, title: w.title }));
+        }
+      } catch (_) { /* 回退 PowerShell */ }
+    }
     return await runJsonLines('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'windows-win.ps1')], 5000);
   }
   return [];
@@ -465,8 +484,15 @@ function startPttHoldHelper() {
     if (c.error) return false;
     bin = c.bin;
   } else if (process.platform === 'win32') {
-    bin = 'powershell.exe';
-    args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'ptt-win.ps1')];
+    // 编译屏幕助手优先（ptt 子命令与 ps1 输出协议一致：逐行 JSON）
+    const helper = path.join(__dirname, '..', 'src', 'astra-win-helper.exe');
+    if (fs.existsSync(helper)) {
+      bin = helper;
+      args = ['ptt'];
+    } else {
+      bin = 'powershell.exe';
+      args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'ptt-win.ps1')];
+    }
   } else {
     return false;
   }
@@ -806,8 +832,15 @@ function startDemoRecorder() {
     bin = c.bin;
     args = [];
   } else if (process.platform === 'win32') {
-    bin = 'powershell';
-    args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'record-win.ps1')];
+    // 编译屏幕助手优先（record 子命令与 ps1 输出协议一致：逐行 JSON）
+    const helper = path.join(__dirname, '..', 'src', 'astra-win-helper.exe');
+    if (fs.existsSync(helper)) {
+      bin = helper;
+      args = ['record'];
+    } else {
+      bin = 'powershell';
+      args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, '..', 'src', 'record-win.ps1')];
+    }
   } else {
     return { ok: false, error: '当前系统暂不支持全局演示录制（支持 macOS / Windows）' };
   }

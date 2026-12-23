@@ -217,10 +217,13 @@ function findWinHelper() {
   return IS_WIN && fs.existsSync(p) ? p : '';
 }
 
-async function runWinHelper(args, timeout = 8000) {
+async function runWinHelper(args, timeoutOrOpts = 8000, envOpts) {
   const helper = findWinHelper();
   if (!helper) return { ok: false, error: '编译版屏幕助手不存在：' + path.resolve(__dirname, '..', '..', 'src', 'astra-win-helper.exe') };
-  const r = await runCmd(helper, args, { timeout });
+  const opts = typeof timeoutOrOpts === 'object' && timeoutOrOpts !== null ? timeoutOrOpts : {};
+  const timeout = typeof timeoutOrOpts === 'number' ? timeoutOrOpts : (opts.timeout || 8000);
+  const env = envOpts || opts.env;
+  const r = await runCmd(helper, args, { timeout, env: env || {} });
   const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
   if (!raw) return { ok: false, error: '屏幕助手无输出：' + String(r.stderr || '').trim().slice(0, 200) };
   try {
@@ -787,6 +790,15 @@ end tell`;
       r = await runCmd('osascript', ['-e', script], { timeout: 8000 });
       if (r.code !== 0) return { error: '调整窗口失败：' + String(r.stderr || '').slice(0, 200) };
     } else if (IS_WIN) {
+      const hwnd = toInt(st.windowId || 0, 0);
+      // 编译屏幕助手优先（受限 PS 机器上 Add-Type 被禁）
+      if (hwnd > 0) {
+        const h = await runWinHelper(['movehwnd', String(hwnd), String(x), String(y), String(w), String(h)], 8000);
+        if (h && h.ok) {
+          audit({ tool: mode, ok: true, app: st.app, x, y, width: w, height: h, source: a._source || '', client: a._client || '' });
+          return { ok: true, text: `✅ 窗口已调整：x=${x} y=${y} ${w}x${h}`, window: { x, y, w, h }, app: st.app, windowId: st.windowId };
+        }
+      }
       const ps = `Add-Type @'\nusing System; using System.Runtime.InteropServices; public class WinMove { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd,int X,int Y,int nWidth,int nHeight,bool bRepaint); }\n'@; [WinMove]::MoveWindow([IntPtr]${toInt(st.windowId || 0, 0)}, ${x}, ${y}, ${w}, ${h}, $true) | Out-Null`;
       r = await runCmd('powershell', ['-NoProfile', '-Command', ps], { timeout: 10000 });
       if (r.code !== 0) return { error: '调整窗口失败：' + String(r.stderr || '').slice(0, 200) };
@@ -1400,11 +1412,23 @@ end tell`;
       }
     }
     if (IS_WIN) {
-      const old = await runCmd('powershell.exe', ['-NoProfile', '-Command', '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::OutputEncoding; Get-Clipboard -Raw'], { timeout: 4000 });
-      const oldClip = old.code === 0 ? old.stdout.replace(/\r?\n$/, '') : '';
+      // 剪贴板读写走编译屏幕助手（受限 PS 机器上 Get/Set-Clipboard 同样会被拦）
+      let oldClip = '';
+      const hcr = await runWinHelper(['clipread'], 6000);
+      if (hcr && hcr.ok) {
+        try { oldClip = Buffer.from(String(hcr.b64 || ''), 'base64').toString('utf8'); } catch (_) { oldClip = ''; }
+      }
       try {
-        const b64 = Buffer.from(String(text), 'utf8').toString('base64');
-        await runCmd('powershell.exe', ['-NoProfile', '-Command', `Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`], { timeout: 5000 });
+        const hcw = await runWinHelper(['clipwrite'], 6000, { ASTRA_TEXT: String(text) });
+        if (hcw && !hcw.ok) {
+          if (/不存在/.test(hcw.error || '')) {
+            // 助手缺失（异常环境）→ 回退 PS
+            const b64 = Buffer.from(String(text), 'utf8').toString('base64');
+            await runCmd('powershell.exe', ['-NoProfile', '-Command', `Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')))`], { timeout: 5000 });
+          } else {
+            throw new Error(hcw.error || 'clipwrite 失败');
+          }
+        }
         if (pos && Number.isFinite(Number(pos.x)) && Number.isFinite(Number(pos.y))) {
           await runWinUia(['--focus', `${pos.x},${pos.y}`, '--pid', String(target.pid)], 10000);
           await sleep(60);
@@ -1414,9 +1438,9 @@ end tell`;
         return r;
       } finally {
         try {
-          const ob64 = Buffer.from(oldClip, 'utf8').toString('base64');
-          const ch = spawn('powershell.exe', ['-NoProfile', '-Command', `Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${ob64}')))`], { stdio: 'ignore', windowsHide: true });
-          ch.on('error', () => {});
+          // 还原旧剪贴板内容（走编译助手，不走 PS）
+          const ch = await runWinHelper(['clipwrite'], 6000, { ASTRA_TEXT: oldClip });
+          void ch;
         } catch (_) {}
       }
     }
@@ -2125,6 +2149,15 @@ end tell`;
       if (r.code !== 0) return { error: '窗口状态切换失败：' + String(r.stderr || '').slice(0, 200) };
     } else if (IS_WIN) {
       const cmd = want === 'maximize' ? 3 : want === 'minimize' ? 6 : 9;
+      const hwnd = toInt(st.windowId || 0, 0);
+      // 编译屏幕助手优先
+      if (hwnd > 0) {
+        const h = await runWinHelper(['showhwnd', String(hwnd), String(cmd)], 8000);
+        if (h && h.ok) {
+          audit({ tool: 'window_state', ok: true, app: st.app, state: want, source: a._source || '', client: a._client || '' });
+          return { ok: true, text: `✅ 窗口已${want === 'maximize' ? '最大化' : want === 'minimize' ? '最小化' : '还原'}：${st.app || app}`, app: st.app, windowId: st.windowId };
+        }
+      }
       const ps = `Add-Type @'\nusing System; using System.Runtime.InteropServices; public class WinShow { [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd,int nCmdShow); }\n'@; [WinShow]::ShowWindow([IntPtr]${toInt(st.windowId || 0, 0)}, ${cmd}) | Out-Null`;
       r = await runCmd('powershell', ['-NoProfile', '-Command', ps], { timeout: 10000 });
       if (r.code !== 0) return { error: '窗口状态切换失败：' + String(r.stderr || '').slice(0, 200) };

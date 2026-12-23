@@ -992,6 +992,11 @@ async function screenSize() {
     return b ? { w: b.w, h: b.h, x: b.x, y: b.y } : { w: 0, h: 0, x: 0, y: 0 };
   }
   if (IS_WIN) {
+    // 编译屏幕助手优先（status 里带主屏尺寸），失败回退 PS
+    const hs = await winHelper('status', [], {}, 8000);
+    if (hs && hs.ok && hs.screen && hs.screen.w > 0) {
+      return { w: hs.screen.w, h: hs.screen.h, x: 0, y: 0 };
+    }
     const r = await psRun(
       "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; Write-Output ($b.Width.ToString() + 'x' + $b.Height.ToString())",
       {},
@@ -1287,7 +1292,14 @@ async function browserRead(action, opts = {}) {
 // 限制：只有文本（无 DOM 属性/iframe 分层），find/text 在落盘文本上做，extract/evaluate 降级为全文。
 async function browserReadWindows(action, opts = {}) {
   const act = String(action || 'extract').toLowerCase();
-  const script = `$ErrorActionPreference='SilentlyContinue'
+  // 编译屏幕助手优先（readtext 子命令，UIA 原生，不受限语言模式影响）
+  const hj = await winHelper('readtext', [], {}, 10000);
+  let j = null;
+  if (hj && hj.ok) {
+    j = hj;
+  } else if (!hj) {
+    // 助手不可用时回退 PowerShell 版
+    const script = `$ErrorActionPreference='SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '^(chrome|msedge|brave|firefox|opera|arc)$' })
@@ -1311,14 +1323,18 @@ foreach ($el in $all) {
   if ([string]::IsNullOrWhiteSpace($name)) { continue }
   $ct = ''
   try { $ct = $el.Current.ControlType.ProgrammaticName } catch {}
-  $out += (($ct -replace '^ControlType\.','') + '|' + ($name -replace "\\r|\\n",' ').Trim())
+  $out += (($ct -replace '^ControlType\\.','') + '|' + ($name -replace "\\r|\\n",' ').Trim())
 }
 @{ ok = $true; title = $best.Current.Name; items = @($out); source = 'uia-text' } | ConvertTo-Json -Compress -Depth 3`;
-  const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 12000 });
-  const out = String(decodeText(r.stdout) || '').trim();
-  if (!out || out === '@NS@') return { error: 'Windows 前台没有可读取的浏览器窗口（UIA 文本回退无命中）', fallback: true };
-  let j;
-  try { j = JSON.parse(out); } catch (_) { return { error: 'UIA 回退返回不可解析：' + out.slice(0, 160), fallback: true }; }
+    const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 12000 });
+    const out = String(decodeText(r.stdout) || '').trim();
+    if (!out || out === '@NS@') return { error: 'Windows 前台没有可读取的浏览器窗口（UIA 文本回退无命中）', fallback: true };
+    try { j = JSON.parse(out); } catch (_) { return { error: 'UIA 回退返回不可解析：' + out.slice(0, 160), fallback: true }; }
+  } else if (hj && hj.error === 'no-window') {
+    return { error: 'Windows 前台没有可读取的浏览器窗口（UIA 文本回退无命中）', fallback: true };
+  } else {
+    return { error: 'UIA 回退不可用：' + ((hj && hj.error) || '未知错误'), fallback: true };
+  }
   const title = String(j.title || '').slice(0, 200);
   const text = (Array.isArray(j.items) ? j.items : []).join('\n').slice(0, 6000);
   if (act === 'find') {
@@ -1600,86 +1616,21 @@ async function browserTabs(action, opts = {}) {
     if (act === 'new' && url) return await openApp(url);
     if (!['list', 'switch', 'close'].includes(act)) return { error: '未知 browser_tabs 动作：' + act + '（支持 list / switch / close / new）' };
     // Windows：用 UIAutomation 枚举浏览器窗口的 TabItem，选中/关闭指定标签页；Firefox 同样适用
-    const script = `$ErrorActionPreference='SilentlyContinue'
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System; using System.Runtime.InteropServices;
-public class WinTabsAstra {
-  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-}
-"@
-$fg = [WinTabsAstra]::GetForegroundWindow()
-$procs = @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match '^(chrome|msedge|brave|firefox|opera)$' })
-$all = @()
-$fgRoot = $null; $fgItems = $null; $fgProc = $null
-foreach ($p in $procs) {
-  try {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-    if (-not $root) { continue }
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-    if (-not $items -or $items.Count -eq 0) { continue }
-    $tabs = @()
-    for ($i = 0; $i -lt $items.Count; $i++) {
-      $it = $items.Item($i)
-      $sel = $false
-      try {
-        $sp = $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-        if ($sp) { $sel = [bool]$sp.Current.IsSelected }
-      } catch {}
-      if (-not $sel) {
-        try { $sel = [bool]$it.Current.HasKeyboardFocus } catch {}
+    // 编译屏幕助手优先（tabs 子命令，UIA 原生）
+    const ht = await winHelper('tabs', [act, String(index)], {}, 10000);
+    if (ht) {
+      if (ht.ok) {
+        if (act === 'list') {
+          const tabs = Array.isArray(ht.tabs) ? ht.tabs : [];
+          let active = 0;
+          for (const t of tabs) if (t && t.active) active = Number(t.index) || 0;
+          return { ok: true, app: ht.app || '', active, tabs, windows: Array.isArray(ht.windows) ? ht.windows : [], source: 'uia' };
+        }
+        return Object.assign({ app: ht.app || '' }, ht);
       }
-      $tabs += @{ index = ($i + 1); title = [string]$it.Current.Name; url = ''; active = $sel }
+      return { error: ht.error || 'Windows 标签页操作失败' };
     }
-    $all += @{ process = $p.ProcessName; pid = $p.Id; window = [string]$p.MainWindowTitle; tabs = $tabs }
-    if ([IntPtr]$p.MainWindowHandle -eq [IntPtr]$fg) { $fgRoot = $root; $fgItems = $items; $fgProc = $p }
-  } catch {}
-}
-$action = '${act}'
-$idx = ${index}
-$chosen = $null; $chosenRoot = $null; $chosenItems = $null; $chosenProc = $null
-if ($fgItems) { $chosen = $fgRoot; $chosenRoot = $fgRoot; $chosenItems = $fgItems; $chosenProc = $fgProc }
-elseif ($procs.Count -gt 0 -and $all.Count -gt 0) {
-  $first = $all[0]
-  $p = $procs | Where-Object { $_.Id -eq $first.pid } | Select-Object -First 1
-  if ($p) {
-    $chosenProc = $p
-    $chosenRoot = [System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
-    $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-    $chosenItems = $chosenRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
-  }
-}
-if ($action -eq 'list') {
-  $activeApp = if ($fgProc) { $fgProc.ProcessName } elseif ($all.Count -gt 0) { $all[0].process } else { '' }
-  @{ ok = $true; app = $activeApp; windows = @($all); tabs = if ($all.Count -gt 0) { @($all[0].tabs) } else { @() }; source = 'uia' } | ConvertTo-Json -Depth 6 -Compress
-  exit 0
-}
-if (-not $chosenItems -or $chosenItems.Count -eq 0) { @{ ok = $false; error = '没有找到可枚举标签页的浏览器窗口（请先打开 Chrome / Edge / Brave / Firefox）' } | ConvertTo-Json -Compress; exit 0 }
-$i = [Math]::Max(0, [Math]::Min($chosenItems.Count - 1, $idx - 1))
-$item = $chosenItems.Item($i)
-$selected = $false
-try {
-  $sp = $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-  if ($sp) { $sp.Select(); $selected = $true }
-} catch {}
-if (-not $selected) {
-  try {
-    $ip = $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-    if ($ip) { $ip.Invoke(); $selected = $true }
-  } catch {}
-}
-if ($chosenProc -and $chosenProc.MainWindowHandle) { [WinTabsAstra]::SetForegroundWindow([IntPtr]$chosenProc.MainWindowHandle) | Out-Null }
-Start-Sleep -Milliseconds 150
-if ($action -eq 'close') {
-  [System.Windows.Forms.SendKeys]::SendWait('^w')
-  @{ ok = $true; app = $chosenProc.ProcessName; action = 'close'; index = ($i + 1); title = [string]$item.Current.Name; source = 'uia' } | ConvertTo-Json -Compress
-} else {
-  @{ ok = [bool]$selected; app = $chosenProc.ProcessName; action = 'switch'; index = ($i + 1); title = [string]$item.Current.Name; source = 'uia' } | ConvertTo-Json -Compress
-}`;
+    // 助手不可用时回退 PowerShell 版
     const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 12000 });
     const raw = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
     let j = null;

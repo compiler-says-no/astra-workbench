@@ -6,7 +6,7 @@
  */
 
 const screen = require('../screen');
-const { IS_MAC, IS_WIN, run, osa, ps, sleep } = require('./util');
+const { IS_MAC, IS_WIN, run, osa, ps, sleep, winHelper } = require('./util');
 
 const REJECT_NAME = /(然后|并且|并再|并且还|再|输入|键入|打字|搜索|点击|网站|网页|网址|链接|文件|文件夹|目录|窗口|标签|页面|屏幕|电脑|音量|声音|静音|蓝牙|wi-?fi|wifi|无线|模式|外观|主题|进程)/i;
 const NEVER_QUIT = /astra|electron|workbench|工作台|finder|访达|dock|loginwindow|windowserver|systemuiserver|explorer\.exe/i;
@@ -138,6 +138,12 @@ async function runMacSwitch(name) {
 }
 
 async function runWinSwitch(name) {
+  // 编译屏幕助手优先（受限 PS 机器上 Add-Type 被禁会失败）
+  const h = await winHelper('switchapp', [name], { timeout: 8000 });
+  if (h) {
+    if (h.ok) return { ok: true, summary: `已请求切换到「${h.app || name}」（Windows 前台状态未复核）。`, verified: false, data: { process: h.app } };
+    return { ok: false, fallback: true, summary: `「${name}」${h.error || '当前没有在运行，可由打开应用通道启动。'}` };
+  }
   const psScript = `
 $p = Get-Process | Where-Object { $_.ProcessName -like "*${name.replace(/'/g, "''")}*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 if ($null -eq $p) { Write-Output 'NOT_RUNNING'; exit 0 }
