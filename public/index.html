@@ -73,20 +73,22 @@
         <div class="top-right">
           <button id="workspaceBtn" class="chip" title="点击修改工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg> <span id="workspaceLabel">…</span></button>
           <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
-          <label class="switch" title="自动批准：开启后工具调用不再逐条询问，直接执行（谨慎使用）" aria-label="自动批准">
+          <div class="mode-seg" role="group" aria-label="运行模式">
+            <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
+              <input type="checkbox" id="agentModeChk" />
+              <span class="switch-track"></span>
+              <span class="switch-label">Agent</span>
+            </label>
+            <label class="switch skydive-mode-switch" title="Skydive 模式：开启后打开桌面操控面板，关闭则收起面板（后台运行中的任务不受影响）" aria-label="Skydive 模式">
+              <input type="checkbox" id="skydiveModeChk" />
+              <span class="switch-track"></span>
+              <span class="switch-label">Skydive</span>
+            </label>
+          </div>
+          <label class="switch auto-approve-switch" title="自动批准：开启后工具调用不再逐条询问，直接执行（谨慎使用）" aria-label="自动批准">
             <input type="checkbox" id="autoApproveChk" />
             <span class="switch-track"></span>
             <span class="switch-label">自动批准</span>
-          </label>
-          <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
-            <input type="checkbox" id="agentModeChk" />
-            <span class="switch-track"></span>
-            <span class="switch-label">Agent</span>
-          </label>
-          <label class="switch skydive-mode-switch" title="Skydive 模式：开启后打开桌面操控面板，关闭则收起面板（后台运行中的任务不受影响）" aria-label="Skydive 模式">
-            <input type="checkbox" id="skydiveModeChk" />
-            <span class="switch-track"></span>
-            <span class="switch-label">Skydive</span>
           </label>
           <button id="skydiveBtn" class="skydive-icon-btn" aria-label="Skydive 模式" title="Skydive 模式：AI 实时看屏并快速操作你的电脑"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
           <div class="model-select-wrap" id="modelWrap">
@@ -490,98 +492,112 @@
           <span id="sdModeRecommend" class="sd-meta"></span>
         </label>
         <details class="sd-adv">
-          <summary>高级选项（控件树、语音引擎、动作标记、逐行执行、复核模型等）</summary>
-          <div class="sd-adv-grid">
-            <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
-            <label class="sd-chk sd-voice-row" id="sdVoiceEngineLabel" title="语音识别引擎：使用系统自带识别"><span id="sdVoiceEngineText">语音引擎</span>
-              <select id="sdVoiceEngine" class="sd-mode-select">
-                <option value="apple">系统本机识别</option>
-              </select>
-              <span id="sdVoiceStatus" class="sd-voice-status"></span>
-            </label>
-            <label class="sd-chk" title="唤醒词：说“Astra/阿斯特拉/小A”后开始任务；按住说话：只响应 PTT；连续对话：识别完自动进入下一轮"><span id="sdVoiceModeText">语音对话模式</span>
-              <select id="sdVoiceConversationMode" class="sd-mode-select">
-                <option value="wake">唤醒词（严格）</option>
-                <option value="ptt">按住说话</option>
-                <option value="continuous" selected>连续对话（智能过滤）</option>
-              </select>
-              <span id="sdVoiceListenState" class="sd-voice-status">未收音</span>
-            </label>
-            <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
-            <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
-            <label class="sd-chk" id="sdBarChkLabel" title="默认不显示底部控制条，执行时更干净；急停用全局快捷键或连按两次 Esc，暂停用全局暂停快捷键"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
-            <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
-            <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
-            <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
-            <label class="sd-chk" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> 全双工（边思考边执行）</label>
-            <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
-            <label class="sd-chk" title="Calm 守卫：前台点击前 300ms 内若指针移动过就取消本次点击，把控制权交还给你"><input type="checkbox" id="sdCalmChk" /> Calm 守卫</label>
-            <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
-              <select id="sdDecider" class="sd-mode-select"></select>
-            </label>
-            <label class="sd-chk" title="会话安全：限定允许操作的应用/窗口（逗号分隔；留空不限制）">授权范围
-              <input id="sdAllowedApps" class="sd-mode-select" style="width:150px" placeholder="如 Safari, 备忘录" />
-            </label>
-            <label class="sd-chk" title="会话安全：单任务最长运行分钟数，超时自动停止">最长运行
-              <input id="sdMaxMinutes" type="number" min="1" max="120" value="10" style="width:64px" /> 分钟
-            </label>
-            <label class="sd-chk" title="全局急停快捷键（Electron Accelerator 格式，如 CommandOrControl+Shift+Space）">急停快捷键
-              <input id="sdShortcutStop" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+Space" />
-            </label>
-            <label class="sd-chk" title="全局暂停/继续快捷键">暂停快捷键
-              <input id="sdShortcutPause" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+P" />
-            </label>
-            <label class="sd-chk" title="语音按住说话 / 点按插话快捷键（改用自定义键时回退为点按式）">语音 PTT 快捷键
-              <input id="sdShortcutPtt" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+U" />
-            </label>
-            <button id="sdShortcutsSave" class="btn sd-btn-mini primary" title="保存并立即生效">保存快捷键</button>
-            <button id="sdShortcutsReset" class="btn sd-btn-mini" title="恢复默认快捷键">恢复默认</button>
-            <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
-          </div>
-          <div class="sd-demo-box" style="margin-top:10px;padding:10px;border:1px dashed rgba(125,211,252,.28);border-radius:10px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-              <b style="font-size:12px;color:#bae6fd">Learn by Demonstration · 演示学习</b>
-              <button id="sdDemoStart" class="btn sd-btn-mini" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换">● 演示录制</button>
-              <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" title="停止录制并生成可参数化的 Workflow">■ 停止并生成</button>
-              <button id="sdDemoNarr" class="btn sd-btn-mini hidden" title="边录边口播：长录音分块转写，实时字幕；停止后自动作为口播证据">🎙 旁白</button>
-              <button id="sdDemoMine" class="btn sd-btn-mini" title="查看并运行已保存的演示流程">我的流程</button>
+          <summary>高级选项（语音、感知执行、安全边界、快捷键等调试项）</summary>
+          <div class="sd-adv-body">
+            <div class="sd-adv-group">
+              <div class="sd-adv-group-title">语音</div>
+              <label class="sd-chk sd-voice-row" id="sdVoiceEngineLabel" title="语音识别引擎：使用系统自带识别"><span id="sdVoiceEngineText">语音引擎</span>
+                <select id="sdVoiceEngine" class="sd-mode-select">
+                  <option value="apple">系统本机识别</option>
+                </select>
+                <span id="sdVoiceStatus" class="sd-voice-status"></span>
+              </label>
+              <label class="sd-chk" title="唤醒词：说“Astra/阿斯特拉/小A”后开始任务；按住说话：只响应 PTT；连续对话：识别完自动进入下一轮"><span id="sdVoiceModeText">语音对话模式</span>
+                <select id="sdVoiceConversationMode" class="sd-mode-select">
+                  <option value="wake">唤醒词（严格）</option>
+                  <option value="ptt">按住说话</option>
+                  <option value="continuous" selected>连续对话（智能过滤）</option>
+                </select>
+                <span id="sdVoiceListenState" class="sd-voice-status">未收音</span>
+              </label>
             </div>
-            <div id="sdDemoNarrSub" class="hidden" style="margin-top:6px;max-height:90px;overflow-y:auto;border:1px solid rgba(125,211,252,.18);border-radius:8px;padding:6px 8px"></div>
-            <div id="sdDemoHint" class="sd-meta" style="margin-top:6px">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
-            <div id="sdWorkflowSuggestions" class="sd-wf-suggestions" style="margin-top:8px"></div>
-            <div id="sdDemoReview" class="hidden" style="margin-top:8px">
-              <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
-              <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-                <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
-                <button id="sdDemoSkill" class="btn sd-btn-mini">存为技能</button>
-                <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
-                <button id="sdDemoReplay" class="btn sd-btn-mini" title="按当前流程名回放一次：先自动保存（注册为可回放宏），再直接开始 Skydive 执行">▶ 一键回测</button>
-                <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
+            <div class="sd-adv-group">
+              <div class="sd-adv-group-title">感知与执行</div>
+              <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
+              <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
+              <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
+              <label class="sd-chk" id="sdBarChkLabel" title="默认不显示底部控制条，执行时更干净；急停用全局快捷键或连按两次 Esc，暂停用全局暂停快捷键"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
+              <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
+              <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
+              <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
+              <label class="sd-chk" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> 全双工（边思考边执行）</label>
+              <label class="sd-chk" title="Calm 守卫：前台点击前 300ms 内若指针移动过就取消本次点击，把控制权交还给你"><input type="checkbox" id="sdCalmChk" /> Calm 守卫</label>
+            </div>
+            <div class="sd-adv-group">
+              <div class="sd-adv-group-title">安全与边界</div>
+              <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
+              <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
+                <select id="sdDecider" class="sd-mode-select"></select>
+              </label>
+              <label class="sd-chk" title="会话安全：限定允许操作的应用/窗口（逗号分隔；留空不限制）">授权范围
+                <input id="sdAllowedApps" class="sd-mode-select" style="width:150px" placeholder="如 Safari, 备忘录" />
+              </label>
+              <label class="sd-chk" title="会话安全：单任务最长运行分钟数，超时自动停止">最长运行
+                <input id="sdMaxMinutes" type="number" min="1" max="120" value="10" style="width:64px" /> 分钟
+              </label>
+            </div>
+            <div class="sd-adv-group">
+              <div class="sd-adv-group-title">快捷键与流程宏</div>
+              <label class="sd-chk" title="全局急停快捷键（Electron Accelerator 格式，如 CommandOrControl+Shift+Space）">急停快捷键
+                <input id="sdShortcutStop" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+Space" />
+              </label>
+              <label class="sd-chk" title="全局暂停/继续快捷键">暂停快捷键
+                <input id="sdShortcutPause" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+P" />
+              </label>
+              <label class="sd-chk" title="语音按住说话 / 点按插话快捷键（改用自定义键时回退为点按式）">语音 PTT 快捷键
+                <input id="sdShortcutPtt" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+U" />
+              </label>
+              <div class="sd-adv-group-actions">
+                <button id="sdShortcutsSave" class="btn sd-btn-mini primary" title="保存并立即生效">保存快捷键</button>
+                <button id="sdShortcutsReset" class="btn sd-btn-mini" title="恢复默认快捷键">恢复默认</button>
+                <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
               </div>
             </div>
           </div>
-          <div class="sd-demo-box" style="margin-top:10px;padding:10px;border:1px dashed rgba(125,211,252,.28);border-radius:10px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-              <b style="font-size:12px;color:#bae6fd">AI 同传</b>
-              <button id="sdItpStart" class="btn sd-btn-mini">● 开启同传</button>
-              <button id="sdItpStop" class="btn sd-btn-mini danger hidden">结束并归档</button>
-              <select id="sdItpTarget" class="sd-mode-select" style="width:130px" title="目标语言">
-                <option value="en-US">译 → 英语</option>
-                <option value="ja-JP">译 → 日语</option>
-                <option value="zh-CN">译 → 中文</option>
-              </select>
-              <label class="sd-chk" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> 播报译文</label>
-              <label class="sd-chk" title="常驻监听：麦克风持续串流，静音自动分段转写，不必每次点语音按钮"><input id="sdItpLive" type="checkbox" /> 常驻监听</label>
-              <button id="sdItpHistoryBtn" class="btn sd-btn-mini" title="回览历史同传会话（归档与进行中检查点）">历史</button>
-            </div>
-            <div id="sdItpHistoryList" class="hidden" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto"></div>
-            <div id="sdItpHint" class="sd-meta" style="margin-top:6px">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
-            <div id="sdItpBoard" style="display:none;margin-top:8px;grid-template-columns:1fr 1fr;gap:8px">
-              <div><div class="sd-meta">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
-              <div><div class="sd-meta">译文</div><div id="sdItpTargetCol" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+        </details>
+        <div class="sd-panel-box" id="sdDemoPanel">
+          <div class="sd-panel-box-title">演示学习 · 录制一遍，生成可复用流程 / 技能</div>
+          <div class="sd-panel-box-row">
+            <button id="sdDemoStart" class="btn sd-btn-mini" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换">● 演示录制</button>
+            <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" title="停止录制并生成可参数化的 Workflow">■ 停止并生成</button>
+            <button id="sdDemoNarr" class="btn sd-btn-mini hidden" title="边录边口播：长录音分块转写，实时字幕；停止后自动作为口播证据">🎙 旁白</button>
+            <button id="sdDemoMine" class="btn sd-btn-mini" title="查看并运行已保存的演示流程">我的流程</button>
+          </div>
+          <div id="sdDemoNarrSub" class="hidden" style="margin-top:6px;max-height:90px;overflow-y:auto;border:1px solid rgba(125,211,252,.18);border-radius:8px;padding:6px 8px"></div>
+          <div id="sdDemoHint" class="sd-meta" style="margin-top:6px">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
+          <div id="sdWorkflowSuggestions" class="sd-wf-suggestions" style="margin-top:8px"></div>
+          <div id="sdDemoReview" class="hidden" style="margin-top:8px">
+            <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
+            <div class="sd-panel-box-row" style="margin-top:6px">
+              <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
+              <button id="sdDemoSkill" class="btn sd-btn-mini">存为技能</button>
+              <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
+              <button id="sdDemoReplay" class="btn sd-btn-mini" title="按当前流程名回放一次：先自动保存（注册为可回放宏），再直接开始 Skydive 执行">▶ 一键回测</button>
+              <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
             </div>
           </div>
-        </details>
+        </div>
+        <div class="sd-panel-box" id="sdItpPanel">
+          <div class="sd-panel-box-title">AI 同传 · 语音原文与译文并排显示</div>
+          <div class="sd-panel-box-row">
+            <button id="sdItpStart" class="btn sd-btn-mini">● 开启同传</button>
+            <button id="sdItpStop" class="btn sd-btn-mini danger hidden">结束并归档</button>
+            <select id="sdItpTarget" class="sd-mode-select" style="width:130px" title="目标语言">
+              <option value="en-US">译 → 英语</option>
+              <option value="ja-JP">译 → 日语</option>
+              <option value="zh-CN">译 → 中文</option>
+            </select>
+            <label class="sd-chk" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> 播报译文</label>
+            <label class="sd-chk" title="常驻监听：麦克风持续串流，静音自动分段转写，不必每次点语音按钮"><input id="sdItpLive" type="checkbox" /> 常驻监听</label>
+            <button id="sdItpHistoryBtn" class="btn sd-btn-mini" title="回览历史同传会话（归档与进行中检查点）">历史</button>
+          </div>
+          <div id="sdItpHistoryList" class="hidden" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto"></div>
+          <div id="sdItpHint" class="sd-meta" style="margin-top:6px">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
+          <div id="sdItpBoard" style="display:none;margin-top:8px;grid-template-columns:1fr 1fr;gap:8px">
+            <div><div class="sd-meta">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+            <div><div class="sd-meta">译文</div><div id="sdItpTargetCol" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+          </div>
+        </div>
         <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 全双工默认开启 · 语音波形/VAD</span>
       </div>
       <div class="sd-form">

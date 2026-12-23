@@ -463,6 +463,16 @@ function activeConv() {
   return state.conversations.find((c) => c.id === state.activeConversationId) || null;
 }
 
+window.AstraApp = {
+  tagConversation(kind) {
+    const conv = activeConv();
+    if (!conv) return;
+    conv.kind = kind;
+    save();
+    renderConvList();
+  },
+};
+
 function activeProfile() {
   return state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0] || null;
 }
@@ -609,24 +619,56 @@ function mdToHtml(src) {
 
 /* ------------------------------ 渲染 ------------------------------ */
 
-function renderConvList() {
-  const kw = CONV_FILTER.trim().toLowerCase();
-  const items = state.conversations
-    .slice()
-    .filter((c) => !kw || String(c.title || '新对话').toLowerCase().includes(kw))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .map((c) => {
-      const active = c.id === state.activeConversationId ? ' active' : '';
-      const dot = c.running ? '<span class="c-dot"></span>' : '';
-      const title = c.title || '新对话';
-      return `<div class="conv-item${active}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
-        <span class="c-title" title="${esc(title)}">${esc(title)}</span>${dot}
+const CONV_KIND_META = [
+  { key: 'desktop', title: '桌面操作' },
+  { key: 'interpret', title: '同传记录' },
+  { key: 'chat', title: '对话问答' },
+];
+
+function inferConvKind(conv) {
+  if (conv.kind === 'desktop' || conv.kind === 'interpret' || conv.kind === 'chat') return conv.kind;
+  const text = (conv.messages || [])
+    .map((m) => `${m.name || ''} ${m.content || ''}`)
+    .join('\n')
+    .toLowerCase();
+  if (/同传|译文|interpret|\bitp\b|sditp/.test(text)) return 'interpret';
+  if (/skydive|桌面操控|点击屏幕|键鼠|控件树|操作电脑|屏幕截图并/.test(text)) return 'desktop';
+  return 'chat';
+}
+
+function convItemHtml(c) {
+  const active = c.id === state.activeConversationId ? ' active' : '';
+  const dot = c.running ? '<span class="c-dot"></span>' : '';
+  const title = c.title || '新对话';
+  const kind = inferConvKind(c);
+  const tag = kind === 'chat' ? '' : `<span class="conv-kind-tag ${kind}">${CONV_KIND_META.find((k) => k.key === kind).title}</span>`;
+  return `<div class="conv-item${active}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
+        <span class="c-title" title="${esc(title)}">${esc(title)}</span>${tag}${dot}
         <button class="c-ren" data-ren="${c.id}" title="重命名对话" aria-label="重命名对话">${ico('edit')}</button>
         <button class="c-del" data-del="${c.id}" title="删除对话" aria-label="删除对话">${ico('close')}</button>
       </div>`;
-    })
+}
+
+function renderConvList() {
+  const kw = CONV_FILTER.trim().toLowerCase();
+  const filtered = state.conversations
+    .slice()
+    .filter((c) => !kw || String(c.title || '新对话').toLowerCase().includes(kw))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  if (!filtered.length) {
+    el.convList.innerHTML = '<div class="conv-empty">还没有对话，点击上方「新建对话」开始</div>';
+    return;
+  }
+  const groups = CONV_KIND_META.map((meta) => ({
+    meta,
+    items: filtered.filter((c) => inferConvKind(c) === meta.key),
+  })).filter((g) => g.items.length);
+  el.convList.innerHTML = groups
+    .map((g) => `<div class="conv-group">
+        <div class="conv-group-title">${esc(g.meta.title)}</div>
+        ${g.items.map(convItemHtml).join('')}
+      </div>`)
     .join('');
-  el.convList.innerHTML = items || '<div class="conv-empty">还没有对话，点击上方「新建对话」开始</div>';
 }
 
 function renderTopbar() {

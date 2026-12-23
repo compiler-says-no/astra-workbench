@@ -79,6 +79,18 @@ body {
 .conv-item:hover .c-del { opacity: 1; }
 .conv-item .c-del:hover { color: var(--red); background: rgba(248, 113, 113, 0.12); }
 .conv-empty { color: var(--muted-2); font-size: 12.5px; padding: 12px 8px; }
+.conv-group-title {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
+  color: var(--muted-2); padding: 10px 8px 4px; text-transform: none;
+}
+.conv-group-title:first-child { padding-top: 4px; }
+.conv-group { display: flex; flex-direction: column; gap: 3px; }
+.conv-kind-tag {
+  flex-shrink: 0; font-size: 10px; line-height: 1; padding: 2px 6px; border-radius: 6px;
+  color: var(--muted-2); background: #171c2b; border: 1px solid var(--border-2);
+}
+.conv-kind-tag.desktop { color: #7dd3fc; border-color: rgba(125, 211, 252, 0.35); }
+.conv-kind-tag.interpret { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.35); }
 
 .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; margin-top: 8px; }
 .side-btn {
@@ -125,6 +137,19 @@ body {
 .switch input:checked + .switch-track { background: rgba(124, 108, 255, 0.75); }
 .switch input:checked + .switch-track::after { left: 16px; background: #fff; }
 .switch-label { font-size: 12px; color: var(--muted); }
+
+/* 运行模式分段（Agent / Skydive） */
+.mode-seg {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 3px; border-radius: 11px;
+  background: #12161f; border: 1px solid var(--border-2);
+}
+.mode-seg .switch { padding: 4px 10px; border-radius: 8px; gap: 6px; }
+.mode-seg .switch-label { color: var(--muted); }
+.mode-seg .switch:has(input:checked) .switch-label { color: #fff; }
+.mode-seg .skydive-mode-switch .switch-label { color: #7dd3fc; }
+.mode-seg .skydive-mode-switch:has(input:checked) .switch-label { color: #bae6fd; }
+.auto-approve-switch .switch-label { color: var(--muted-2); }
 
 .model-select-wrap select {
   max-width: 230px;
@@ -894,6 +919,22 @@ input::placeholder, textarea::placeholder { color: #8792ad; opacity: 1; }
 .sd-adv summary::before { content: "▸"; color: var(--accent-2); transition: transform 0.15s; }
 .sd-adv[open] summary::before { transform: rotate(90deg); }
 .sd-adv-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 6px; }
+.sd-adv-body { display: flex; flex-direction: column; gap: 14px; padding-top: 8px; }
+.sd-adv-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.sd-adv-group-title {
+  width: 100%; font-size: 11px; font-weight: 600; letter-spacing: 0.4px;
+  color: var(--muted); text-transform: none; margin-bottom: 2px;
+}
+.sd-adv-group-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* 独立功能面板（演示录制 / AI 同传） */
+.sd-panel-box {
+  flex-basis: 100%; width: 100%;
+  margin-top: 4px; padding: 12px 12px 10px;
+  border: 1px solid rgba(125, 211, 252, 0.22); border-radius: 12px;
+  background: rgba(13, 18, 32, 0.6);
+}
+.sd-panel-box-title { font-size: 12.5px; font-weight: 600; color: #bae6fd; margin-bottom: 8px; }
+.sd-panel-box-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .sd-opts-note { color: #9ca8c4; }
 
 /* 6. 窄窗口顶栏 */

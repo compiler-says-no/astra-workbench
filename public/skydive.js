@@ -5329,6 +5329,7 @@ function setBtnIco(btn, name, label) {
       toast('Skydive 模式需要在桌面应用里使用（浏览器版缺少叠加层和全局急停）');
       return;
     }
+    if (window.AstraApp && window.AstraApp.tagConversation) window.AstraApp.tagConversation('desktop');
     let profile = activeProfile();
     if (!profile) {
       toast('请先在「模型与设置」里配置一个支持图片输入的模型');
@@ -6291,6 +6292,7 @@ function setBtnIco(btn, name, label) {
     const r = await callTool('interpretation_start', { target_lang: target, speak_translation: speak });
     if (r && r.error) { toast(r.error); log('同传', r.error, 'error'); return; }
     state.itp = { id: r.data.id, targetLang: target, speak, listen: false };
+    if (window.AstraApp && window.AstraApp.tagConversation) window.AstraApp.tagConversation('interpret');
     $('sdItpStart').classList.add('hidden');
     $('sdItpStop').classList.remove('hidden');
     const board = $('sdItpBoard'); if (board) board.style.display = 'grid';
