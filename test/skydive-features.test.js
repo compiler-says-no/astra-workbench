@@ -157,6 +157,10 @@ ok(/自动化（控制应用 \/ 浏览器）/.test(ob) && /obAutomationOpen/.tes
 ok(/Privacy_Automation/.test(read('electron/main.js')), '主进程支持打开 macOS 自动化隐私面板');
 
 ok(/先判断消息性质再行动/.test(app) && /不要调用任何工具、不要创建任务清单/.test(app), '系统提示词分流：纯对话/提问/描述背景不进入工具执行流程');
+ok(/id="agentModeChk"/.test(read('public/index.html')), '聊天工具条提供 Agent 模式开关');
+ok(/AGENT_MODE_PROMPT/.test(app) && /优先于工作原则第 0 条/.test(app) && /state\.settings\.agentMode \? AGENT_MODE_PROMPT : ''/.test(app), 'Agent 模式开启时注入主动执行提示词并覆盖分流规则');
+ok(/api\/copilot\/whoami/.test(read('server.js')) && /copilotWhoAmI|async function copilotWhoAmI/.test(read('src/providers.js')), 'Copilot 多账户：服务端提供账户身份查询（whoami）');
+ok(/function profileDisplayName/.test(app) && /p\.account/.test(app), 'Copilot 多账户：档案展示携带 GitHub 账户名');
 ok(/tried\.join\('；'\)/.test(tools) && /searchDuckLite|searchBing/.test(tools), 'web_search 多后端回退并在失败时汇总各后端状态');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);

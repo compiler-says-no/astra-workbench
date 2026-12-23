@@ -105,6 +105,16 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 - 工具连续无新信息时，先总结证据与阻塞原因，让用户选择下一步；不得用重复调用凑步骤。
 - 达到时间、成本或轮数预算时，必须保留阶段总结和可继续的上下文。`;
 
+// Agent 模式：覆盖基础提示词里的「先判断消息性质再行动」分流，让聊天对话直接进入主动执行
+const AGENT_MODE_PROMPT = `
+
+[Agent 模式：已启用]
+用户已显式开启 Agent 模式，下面这条规则优先于工作原则第 0 条：
+- 把用户的每条消息都当作待执行的任务，主动动手完成，不要只给建议、计划或步骤列表。
+- 需要查资料就调 web_search / web_fetch，需要操作文件就调文件工具，需要看屏幕就 screenshot 并用屏幕控制工具执行，需要多步骤就先用 update_todos 建任务清单并逐项推进。
+- 多步任务持续执行直到完成或被预算/风险打断；中途有阶段性结论时简要汇报后继续，不要停下来问「是否继续」。
+- 只有不可逆的高风险操作（付款、删除、对外发送）才必须先确认。`;
+
 /* ------------------------------ 全局状态 ------------------------------ */
 
 let INFO = { platform: 'unknown', osName: '未知系统', home: '', cwd: '' };
@@ -158,6 +168,7 @@ const el = {
   workspaceBtn: $('workspaceBtn'),
   workspaceLabel: $('workspaceLabel'),
   autoApproveChk: $('autoApproveChk'),
+  agentModeChk: $('agentModeChk'),
   modelWrap: $('modelWrap'),
   modelBtn: $('modelBtn'),
   modelBtnLabel: $('modelBtnLabel'),
@@ -349,6 +360,7 @@ function defaultState() {
       systemExtra: '',
       maxRounds: 25,
       autoApprove: false,
+      agentMode: false,
       compressChars: 60000,
       cmdBlacklist: '',
       cmdWhitelist: '',
@@ -458,6 +470,29 @@ function activeProfile() {
 // 供 Skydive 的「决策模型」选择框复用：列出全部模型档案
 function allProfiles() {
   return Array.isArray(state.profiles) ? state.profiles : [];
+}
+
+// 多账户接入：Copilot 档案登录后带 account（GitHub 用户名），展示时区分不同账号
+function profileDisplayName(p) {
+  if (!p) return '';
+  return p.account ? `${p.name} · ${p.account}` : p.name || '';
+}
+
+// 异步补齐 Copilot 档案的账户身份（登录成功或保存后调用，失败静默）
+async function fillAccountForProfile(p) {
+  if (!p || p.type !== 'copilot' || !p.apiKey || p.account) return;
+  try {
+    const r = await postJson('/api/copilot/whoami', { token: p.apiKey });
+    if (r && r.ok && r.login) {
+      p.account = String(r.login);
+      save();
+      renderProfileTabs();
+      renderTopbar();
+      syncProfileTypeUi();
+    }
+  } catch (_) {
+    /* 查询失败不影响使用 */
+  }
 }
 
 function workspace() {
@@ -601,8 +636,8 @@ function renderTopbar() {
   const profiles = state.profiles;
   const p = activeProfile();
   if (el.modelBtnLabel) {
-    el.modelBtnLabel.textContent = p ? `${p.name} · ${p.model || '未设置模型'}` : '未配置模型';
-    el.modelBtn.title = p ? `当前模型：${p.name} · ${p.model || '未设置模型'}（点击切换）` : '切换当前模型';
+    el.modelBtnLabel.textContent = p ? `${profileDisplayName(p)} · ${p.model || '未设置模型'}` : '未配置模型';
+    el.modelBtn.title = p ? `当前模型：${profileDisplayName(p)} · ${p.model || '未设置模型'}（点击切换）` : '切换当前模型';
     el.modelBtn.classList.toggle('warn', Boolean(p && !p.apiKey));
   }
   if (el.modelMenu) {
@@ -610,7 +645,7 @@ function renderTopbar() {
       const active = pf.id === state.activeProfileId && (!modelName || (pf.model || '') === modelName);
       const noKey = !pf.apiKey && !isSub ? '<span class="model-opt-badge">未填 Key</span>' : '';
       return `<button type="button" class="model-opt${isSub ? ' model-sub' : ''}${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-model-id="${esc(pf.id)}"${isSub ? ` data-model-name="${esc(modelName)}"` : ''}>
-        <span class="model-opt-main"><span class="model-opt-name">${esc(isSub ? modelName : pf.name)}</span>${isSub ? '' : `<span class="model-opt-model">${esc(pf.model || '未设置模型')}</span>`}</span>
+        <span class="model-opt-main"><span class="model-opt-name">${esc(isSub ? modelName : profileDisplayName(pf))}</span>${isSub ? '' : `<span class="model-opt-model">${esc(pf.model || '未设置模型')}</span>`}</span>
         ${noKey}<span class="model-opt-check">${active ? ico('check') : ''}</span>
       </button>`;
     };
@@ -627,7 +662,7 @@ function renderTopbar() {
         }
         if (names.length <= 1) return row(pf, '', false);
         const noKey = !pf.apiKey ? '<span class="model-opt-badge">未填 Key</span>' : '';
-        return `<div class="model-group-title"><span>${esc(pf.name)}</span>${noKey}</div>` +
+        return `<div class="model-group-title"><span>${esc(profileDisplayName(pf))}</span>${noKey}</div>` +
           names.map((name) => row(pf, name, true)).join('');
       })
       .join('');
@@ -636,6 +671,7 @@ function renderTopbar() {
   el.workspaceLabel.textContent = basename(workspace()) || workspace();
   el.workspaceBtn.title = '工作目录：' + workspace() + '（点击修改）';
   el.autoApproveChk.checked = Boolean(state.settings.autoApprove);
+  if (el.agentModeChk) el.agentModeChk.checked = Boolean(state.settings.agentMode);
   if (conv && conv.usage && conv.usage.calls) {
     const cost = Number(conv.usage.cost) > 0 ? ` · 约 ¥${conv.usage.cost < 0.01 ? conv.usage.cost.toFixed(4) : conv.usage.cost.toFixed(2)}` : '';
     el.usageInfo.textContent = `用量${conv.usage.estimated ? '(估)' : ''}：入 ${formatTokens(conv.usage.input)} / 出 ${formatTokens(conv.usage.output)} tokens${cost}`;
@@ -940,6 +976,7 @@ function buildSystemPrompt() {
   const mem = (PROJECT_MEMORY || '').trim();
   return (
     BASE_SYSTEM_PROMPT +
+    (state.settings.agentMode ? AGENT_MODE_PROMPT : '') +
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
@@ -1849,7 +1886,7 @@ function renderProfileTabs() {
     .map((p) => {
       const active = p.id === EDITING_PROFILE_ID ? ' active' : '';
       const noKey = !p.apiKey ? '<span class="no-key">●</span>' : '';
-      return `<button class="pf-tab${active}" data-pf="${p.id}">${esc(p.name)}${noKey}</button>`;
+      return `<button class="pf-tab${active}" data-pf="${p.id}">${esc(profileDisplayName(p))}${noKey}</button>`;
     })
     .join('');
 }
@@ -1914,9 +1951,13 @@ function syncProfileTypeUi() {
     const hasKey = Boolean(el.pfApiKey && el.pfApiKey.value.trim());
     if (el.copilotLoginBtn) el.copilotLoginBtn.textContent = hasKey ? '重新登录 GitHub' : '使用 GitHub 账号登录';
     if (el.copilotAuthMsg) {
+      const p = state.profiles.find((x) => x.id === EDITING_PROFILE_ID);
+      const acc = p && p.type === 'copilot' ? p.account : '';
       el.copilotAuthMsg.className = 'pf-hint' + (hasKey ? ' ok' : '');
       el.copilotAuthMsg.textContent = hasKey
-        ? '已填入 GitHub 授权令牌（如需切换账号可点击重新登录）'
+        ? acc
+          ? `已填入 GitHub 授权令牌，当前账号：${acc}（多账户接入时以此区分；如需换号可点重新登录）`
+          : '已填入 GitHub 授权令牌（如需切换账号可点击重新登录）'
         : '点击登录后会在 GitHub 获取授权，自动填入下方令牌';
     }
     if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
@@ -2042,9 +2083,19 @@ async function startCopilotLogin() {
             p.apiKey = token;
             if (p.type !== 'copilot') p.type = 'copilot';
             p.baseUrl = '';
+            // 记录本次登录的 GitHub 账户身份，多账户时用于区分（查询失败不影响登录）
+            if (r.account && r.account.login) p.account = String(r.account.login);
+            else {
+              // 换了令牌但没拿到账户信息：清掉旧账号标记，异步重新识别
+              p.account = '';
+              fillAccountForProfile(p);
+            }
             save();
           }
-          stopCopilotLogin('已登录 GitHub Copilot，授权令牌已自动填入并保存；可点「拉取模型列表」选择模型');
+          stopCopilotLogin(
+            (p && p.account ? `已登录 GitHub Copilot（账号 ${p.account}），授权令牌已自动填入并保存` : '已登录 GitHub Copilot，授权令牌已自动填入并保存') +
+              '；可点「拉取模型列表」选择模型'
+          );
           if (el.copilotDeviceBox) el.copilotDeviceBox.classList.add('hidden');
           if (el.copilotDeviceLink) el.copilotDeviceLink.classList.add('hidden');
           if (el.copilotCopyCode) el.copilotCopyCode.classList.add('hidden');
@@ -2081,6 +2132,8 @@ function loadProfileForm(p) {
   el.pfApiKey.value = p.apiKey || '';
   el.pfModel.value = p.model || '';
   el.pfMaxTokens.value = p.maxTokens || '';
+  // 手动粘贴过令牌但还没识别过账户身份的 Copilot 档案：静默补齐
+  fillAccountForProfile(p);
   el.pfPriceIn.value = p.priceIn != null && p.priceIn !== '' ? p.priceIn : '';
   el.pfPriceOut.value = p.priceOut != null && p.priceOut !== '' ? p.priceOut : '';
   el.pfVision.checked = p.vision !== false;
@@ -2708,6 +2761,14 @@ function bindEvents() {
     if (state.settings.autoApprove) toast('已开启自动批准：工具将直接执行，请谨慎使用');
   });
 
+  if (el.agentModeChk) {
+    el.agentModeChk.addEventListener('change', () => {
+      state.settings.agentMode = el.agentModeChk.checked;
+      save();
+      toast(el.agentModeChk.checked ? '已开启 Agent 模式：聊天中的消息将按任务直接执行' : '已关闭 Agent 模式：恢复先判断消息性质再行动');
+    });
+  }
+
   el.convSearch.addEventListener('input', () => {
     CONV_FILTER = el.convSearch.value;
     renderConvList();
@@ -2889,6 +2950,8 @@ function bindEvents() {
     updateComposer();
     if (!activeConv() || !activeConv().messages.length) renderChat();
     toast(`已保存并切换到「${p.name}」`);
+    // Copilot 手动粘贴令牌且尚无账户身份时，异步补齐（不阻塞保存）
+    fillAccountForProfile(p);
   });
 
   el.fetchModels.addEventListener('click', fetchProviderModels);

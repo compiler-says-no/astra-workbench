@@ -36,6 +36,10 @@ global.fetch = async (url, options) => {
     if (pollCount === 2) return jsonResponse({ error: 'slow_down', interval: 7 });
     return jsonResponse({ access_token: 'ghu_test_token', token_type: 'bearer', scope: 'read:user' });
   }
+  if (u === 'https://api.github.com/user') {
+    assert.ok(/^token (ghu_|gho_|ghp_|github_pat_)/.test(String(headers.authorization)), '账户查询必须携带 GitHub 令牌');
+    return jsonResponse({ login: 'mona', name: 'Mona Lisa Octocat' });
+  }
   if (u === 'https://api.github.com/copilot_internal/v2/token') {
     tokenExchangeCount += 1;
     assert.strictEqual(headers.authorization, 'token ghu_test_token');
@@ -315,6 +319,14 @@ global.fetch = async (url, options) => {
   assert.ok(providers._internal.isVisionDisabledError(new Error('Vision has been disabled for your enterprise, organization, or user.')));
   assert.strictEqual(providers._internal.copilotVisionDisabled(novision), true);
   console.log('  ✓ Vision 禁用状态已缓存（后续请求不再带图 / 发视觉头）');
+
+  // 多账户接入：同一应用可登录多个 GitHub 账号，按账户身份区分
+  const acc = await providers.copilot.whoAmI('ghu_test_token');
+  assert.ok(acc && acc.login === 'mona' && acc.name === 'Mona Lisa Octocat', 'whoAmI 返回 GitHub 账户身份');
+  const accCached = await providers.copilot.whoAmI('ghu_test_token');
+  assert.strictEqual(accCached.login, 'mona', '同一令牌二次查询走缓存');
+  assert.strictEqual(await providers.copilot.whoAmI(''), null, '空令牌直接返回 null');
+  console.log('  ✓ 多账户：GitHub 账户身份查询（whoAmI + 缓存 + 空令牌）');
 
   console.log('Copilot 官方授权测试全部通过');
 })().catch((err) => {

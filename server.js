@@ -799,7 +799,24 @@ const server = http.createServer(async (req, res) => {
       try {
         const body = await readJsonBody(req);
         const out = await providers.copilot.pollDeviceFlow(body.device_code || body.deviceCode);
+        // 授权成功时顺带查询账户身份，便于多账户接入时区分不同账号
+        if (out && out.status === 'authorized' && out.token) {
+          const acc = await providers.copilot.whoAmI(out.token).catch(() => null);
+          if (acc && acc.login) out.account = { login: acc.login, name: acc.name };
+        }
         return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+
+    // 查询 GitHub 令牌对应的账户身份（多账户区分）
+    if (req.method === 'POST' && pathname === '/api/copilot/whoami') {
+      try {
+        const body = await readJsonBody(req);
+        const acc = await providers.copilot.whoAmI(body.token || body.apiKey || '');
+        if (!acc || !acc.login) return sendJson(res, 200, { ok: false, error: '无法识别该 GitHub 令牌的账户身份' });
+        return sendJson(res, 200, { ok: true, login: acc.login, name: acc.name });
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
       }

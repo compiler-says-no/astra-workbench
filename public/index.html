@@ -73,10 +73,15 @@
         <div class="top-right">
           <button id="workspaceBtn" class="chip" title="点击修改工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg> <span id="workspaceLabel">…</span></button>
           <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
-          <label class="switch" title="开启后工具调用不再逐条询问，直接执行（谨慎使用）" aria-label="自动批准">
+          <label class="switch" title="自动批准：开启后工具调用不再逐条询问，直接执行（谨慎使用）" aria-label="自动批准">
             <input type="checkbox" id="autoApproveChk" />
             <span class="switch-track"></span>
             <span class="switch-label">自动批准</span>
+          </label>
+          <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
+            <input type="checkbox" id="agentModeChk" />
+            <span class="switch-track"></span>
+            <span class="switch-label">Agent</span>
           </label>
           <label class="switch skydive-mode-switch" title="Skydive 模式：开启后打开桌面操控面板，关闭则收起面板（后台运行中的任务不受影响）" aria-label="Skydive 模式">
             <input type="checkbox" id="skydiveModeChk" />

@@ -280,6 +280,29 @@ async function pollCopilotDeviceFlow(deviceCode) {
   throw new Error('GitHub 授权失败：' + String((data && data.error_description) || err || '未知错误'));
 }
 
+// 查询 GitHub 令牌对应的账户身份（login / name），用于多账户接入时区分不同 Copilot 账号。
+const copilotAccountCache = new Map(); // githubToken -> { login, name, checkedAt }
+async function copilotWhoAmI(githubToken) {
+  const token = String(githubToken || '').trim();
+  if (!token) return null;
+  const cached = copilotAccountCache.get(token);
+  if (cached && Date.now() - cached.checkedAt < 24 * 3600 * 1000) return cached;
+  try {
+    const data = await fetchCopilotJson(
+      'https://api.github.com/user',
+      { method: 'GET', headers: { ...copilotEditorHeaders(), authorization: 'token ' + token } },
+      15000,
+      'GitHub 账户'
+    );
+    const info = { login: String((data && data.login) || ''), name: String((data && data.name) || ''), checkedAt: Date.now() };
+    if (copilotAccountCache.size > 30) copilotAccountCache.clear();
+    copilotAccountCache.set(token, info);
+    return info;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function getCopilotAuth(provider) {
   const githubToken = String((provider && provider.apiKey) || '').trim();
   if (!githubToken) {
@@ -1185,6 +1208,7 @@ module.exports = {
   copilot: {
     startDeviceFlow: startCopilotDeviceFlow,
     pollDeviceFlow: pollCopilotDeviceFlow,
+    whoAmI: copilotWhoAmI,
     getAuth: getCopilotAuth,
     listModels: listCopilotModels,
   },
