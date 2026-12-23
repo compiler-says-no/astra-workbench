@@ -30,7 +30,9 @@ function transcribeWindows(opts = {}) {
   const timeoutSec = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
   // Windows 语音识别按以下顺序尝试：
   // 1) System.Speech 桌面识别器（先枚举已安装语言，避免中文系统没装 zh-CN 桌面识别器时直接报错）
+  //    异步识别并采样 AudioLevel / AudioSignalProblem：区分「麦克风无信号」和「有声音但识别不出」
   // 2) WinRT SpeechRecognizer（Windows 10/11 自带，支持从系统语言设置下载的语音识别语言包）
+  //    前一个引擎没有识别出文本时继续尝试下一个，不再短路；两个都失败时聚合诊断信息。
   // 所有输出统一为 UTF-8，避免中文错误提示/识别结果乱码。
   const ps = `
 $ErrorActionPreference = 'Stop'
@@ -44,7 +46,10 @@ $installed = @()
 $sysErr = ''
 $winrtErr = ''
 $obj = $null
-# ---- 1) System.Speech 桌面识别器 ----
+$maxAudioLevel = -1
+$signalProblems = @()
+$usedEngine = ''
+# ---- 1) System.Speech 桌面识别器（异步 + 音量采样） ----
 try {
   Add-Type -AssemblyName System.Speech
   $installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | ForEach-Object { $_.Culture.Name })
@@ -60,16 +65,25 @@ if ($desktop) {
     $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
     $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
     $engine.SetInputToDefaultAudioDevice()
-    $result = $engine.Recognize([TimeSpan]::FromSeconds($timeoutSec))
-    $engine.Dispose()
-    if ($result -and $result.Text) {
-      $obj = @{ text = $result.Text; error = ''; engine = 'system.speech' }
+    $maxAudioLevel = 0
+    $engine.add_AudioLevelUpdated({ param($s, $e) if ($e.AudioLevel -gt $script:maxAudioLevel) { $script:maxAudioLevel = $e.AudioLevel } })
+    $engine.add_AudioSignalProblemOccurred({ param($s, $e) $script:signalProblems += [string]$e.AudioSignalProblem })
+    $done = $false
+    $resultText = ''
+    $engine.add_RecognizeCompleted({ param($s, $e) $script:done = $true; if ($e.Result -and $e.Result.Text) { $script:resultText = $e.Result.Text } })
+    $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
+    $deadline = (Get-Date).AddSeconds($timeoutSec)
+    while (-not $done -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+    try { $engine.RecognizeAsyncCancel() } catch {}
+    try { $engine.Dispose() } catch {}
+    if ($resultText) {
+      $obj = @{ text = $resultText; error = ''; engine = 'system.speech' }
     } else {
-      $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'system.speech' }
+      $usedEngine = 'system.speech(' + $desktop + ')'
     }
   } catch { $sysErr = $_.Exception.Message }
 }
-# ---- 2) WinRT SpeechRecognizer 兜底 ----
+# ---- 2) WinRT SpeechRecognizer 兜底（前一个引擎没出文本时才尝试） ----
 if (-not $obj) {
   try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -100,25 +114,30 @@ if (-not $obj) {
       if ($res -and $res.Text) {
         $obj = @{ text = $res.Text; error = ''; engine = 'winrt' }
       } else {
-        $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'winrt' }
+        $usedEngine = 'winrt'
       }
     } else {
-      $obj = @{ text = ''; error = '没有听到说话声，请靠近麦克风再试一次。'; engine = 'winrt' }
+      $usedEngine = 'winrt'
     }
   } catch { $winrtErr = $_.Exception.Message }
 }
 if (-not $obj) {
+  # 两个引擎都没识别出文本：按音量采样区分「麦克风无信号」和「有声音但识别不出」
+  if ($maxAudioLevel -lt 0) {
+    $hint = '没有找到可用的 ' + $locale + ' 桌面语音识别器，请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。'
+  } elseif ($maxAudioLevel -eq 0) {
+    $hint = '麦克风没有声音信号：请确认默认录音设备是你要用的麦克风，并到「设置 → 隐私和安全性 → 麦克风」打开「麦克风访问」和「允许桌面应用访问麦克风」后重试。'
+  } else {
+    $hint = '已听到麦克风声音（音量 ' + $maxAudioLevel + '/100）但没能识别出文字：请靠近麦克风、放慢语速再说一次；若始终失败，请到「设置 → 时间和语言 → 语言和区域」确认已安装中文语音识别语言包。'
+  }
   $detail = @()
+  if ($usedEngine) { $detail += ('已尝试引擎：' + $usedEngine) }
   if ($installed.Count -gt 0) { $detail += ('已安装桌面识别器：' + ($installed -join ', ')) } else { $detail += '未安装任何桌面语音识别器' }
+  if ($signalProblems.Count -gt 0) { $detail += ('音频信号问题：' + (($signalProblems | Select-Object -Unique) -join ', ')) }
   if ($sysErr) { $detail += ('System.Speech：' + $sysErr) }
   if ($winrtErr) { $detail += ('WinRT：' + $winrtErr) }
-  $joined = ($sysErr + ' ' + $winrtErr)
-  if ($joined -match 'microphone|audio|麦克风|音频|0x80070005|Access is denied|拒绝访问') {
-    $hint = '请检查麦克风是否已连接，并到「设置 → 隐私和安全性 → 麦克风」打开「麦克风访问」和「允许桌面应用访问麦克风」。'
-  } else {
-    $hint = '请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。'
-  }
-  $msg = 'Windows 语音识别不可用：没有找到可用的 ' + $locale + ' 语音识别引擎。' + $hint + '（' + ($detail -join '；') + '）'
+  $msg = 'Windows 语音识别没有听到内容。' + $hint
+  if ($detail.Count -gt 0) { $msg = $msg + '（' + ($detail -join '；') + '）' }
   $obj = @{ text = ''; error = $msg; engine = '' }
 }
 Write-Output ($obj | ConvertTo-Json -Compress)
