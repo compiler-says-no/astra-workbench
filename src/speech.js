@@ -31,12 +31,29 @@ function findWinSttHelper() {
   return candidates.find((p) => { try { return fs.existsSync(p); } catch (_) { return false; } }) || null;
 }
 
+// 子进程输出解码：UTF-8 为主；出现替换符（乱码特征，如 GBK 控制台输出被当 UTF-8 读）时用 GBK 重试。
+// 企业机的 PowerShell 错误流常是 GBK（CP936），按 UTF-8 解会把全部中文变 U+FFFD 菱形。
+function decodeProcChunks(chunks) {
+  const buf = Buffer.concat(chunks);
+  let s = buf.toString('utf8');
+  if (s.indexOf('\uFFFD') >= 0) {
+    try {
+      const g = new TextDecoder('gbk').decode(buf);
+      if (g && g.indexOf('\uFFFD') < 0) s = g;
+    } catch (_) { /* 运行环境无 gbk 解码器时忽略 */ }
+  }
+  return s;
+}
+
+// 清理乱码替换符：用户可见文本里不允许出现 U+FFFD
+const sanitizeMojibake = (s) => String(s || '').replace(/\uFFFD+/g, '');
+
 function transcribeWindowsHelper(bin, opts = {}) {
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
   return new Promise((resolve) => {
-    let out = '';
-    let err = '';
+    let outChunks = [];
+    let errChunks = [];
     let done = false;
     let child;
     const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
@@ -46,16 +63,17 @@ function transcribeWindowsHelper(bin, opts = {}) {
       return finish({ error: '无法启动语音识别助手：' + (e && e.message ? e.message : String(e)) });
     }
     const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (seconds + 25) * 1000);
-    child.stdout.on('data', (d) => (out += d.toString('utf8')));
-    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.stdout.on('data', (d) => outChunks.push(d));
+    child.stderr.on('data', (d) => errChunks.push(d));
     child.on('error', (e) => finish({ error: '无法启动语音识别助手：' + (e && e.message ? e.message : String(e)) }));
     child.on('close', () => {
+      const out = decodeProcChunks(outChunks);
       const j = pickResultLine(out);
       if (j) {
-        if (j.error) return finish({ error: String(j.error) });
+        if (j.error) return finish({ error: sanitizeMojibake(String(j.error)) });
         return finish({ text: String(j.text || '').trim() });
       }
-      const detail = String(err || out || '').trim().slice(0, 200);
+      const detail = sanitizeMojibake(String(decodeProcChunks(errChunks) || out || '').trim().slice(0, 200));
       finish({ error: 'Windows 语音识别助手没有返回结果' + (detail ? '：' + detail : '') });
     });
   });
@@ -69,7 +87,9 @@ function transcribeWindows(opts = {}) {
   //    异步识别并采样 AudioLevel / AudioSignalProblem：区分「麦克风无信号」和「有声音但识别不出」
   // 2) WinRT SpeechRecognizer（Windows 10/11 自带，支持从系统语言设置下载的语音识别语言包）
   //    前一个引擎没有识别出文本时继续尝试下一个，不再短路；两个都失败时聚合诊断信息。
-  // 所有输出统一为 UTF-8，避免中文错误提示/识别结果乱码。
+  // 输出协议（防乱码关键设计）：整段脚本不写任何中文字符，输出单行纯 ASCII JSON——
+  // 所有字符串字段（识别文本/错误/识别器列表）都经 base64(UTF-8) 编码，数字/布尔原样。
+  // 中文提示全部由 Node 侧 composeWindowsSpeechError 生成，控制台代码页（GBK/OEM）不再可能污染文案。
   const ps = `
 $ErrorActionPreference = 'Stop'
 try {
@@ -81,11 +101,12 @@ $timeoutSec = ${timeoutSec}
 $installed = @()
 $sysErr = ''
 $winrtErr = ''
-$obj = $null
+$got = $false
 $maxAudioLevel = -1
 $signalProblems = @()
 $usedEngine = ''
-# ---- 1) System.Speech 桌面识别器（异步 + 音量采样） ----
+$resultText = ''
+# ---- 1) System.Speech desktop recognizer (async + audio level sampling) ----
 try {
   Add-Type -AssemblyName System.Speech
   $installed = @([System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | ForEach-Object { $_.Culture.Name })
@@ -113,14 +134,14 @@ if ($desktop) {
     try { $engine.RecognizeAsyncCancel() } catch {}
     try { $engine.Dispose() } catch {}
     if ($resultText) {
-      $obj = @{ text = $resultText; error = ''; engine = 'system.speech' }
+      $got = $true
     } else {
       $usedEngine = 'system.speech(' + $desktop + ')'
     }
   } catch { $sysErr = $_.Exception.Message }
 }
-# ---- 2) WinRT SpeechRecognizer 兜底（前一个引擎没出文本时才尝试） ----
-if (-not $obj) {
+# ---- 2) WinRT SpeechRecognizer fallback (only when previous engine got no text) ----
+if (-not $got) {
   try {
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $null = [Windows.Globalization.Language, Windows.Globalization, ContentType = WindowsRuntime]
@@ -142,13 +163,14 @@ if (-not $obj) {
     $rec.Constraints.Add($constraint)
     $comp = Await ($rec.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
     if ($comp.Status -ne [Windows.Media.SpeechRecognition.SpeechRecognitionResultStatus]::Success) {
-      throw ('语音识别语言包不可用：' + $comp.Status)
+      throw ('speech language pack unavailable: ' + $comp.Status)
     }
     $task = $asTask.MakeGenericMethod([Windows.Media.SpeechRecognition.SpeechRecognitionResult]).Invoke($null, @($rec.RecognizeAsync()))
     if ($task.Wait([int]($timeoutSec * 1000))) {
       $res = $task.Result
       if ($res -and $res.Text) {
-        $obj = @{ text = $res.Text; error = ''; engine = 'winrt' }
+        $resultText = $res.Text
+        $got = $true
       } else {
         $usedEngine = 'winrt'
       }
@@ -157,63 +179,128 @@ if (-not $obj) {
     }
   } catch { $winrtErr = $_.Exception.Message }
 }
-if (-not $obj) {
-  # 受限语言模式（企业 AppLocker/WDAC 策略）：Add-Type 被禁，两个引擎都加载不了
-  $clm = ($sysErr + ' ' + $winrtErr) -match 'language mode|ConstrainedLanguage|not supported in this language'
-  if ($clm) {
-    $hint = '此电脑的 PowerShell 处于受限语言模式（Constrained Language Mode，多由企业 AppLocker/WDAC 安全策略启用），系统语音识别引擎被禁止加载。请改用随包附带的语音识别助手（astra-stt-win.exe），或联系 IT 调整策略。'
-  } elseif ($maxAudioLevel -lt 0) {
-    $hint = '没有找到可用的 ' + $locale + ' 桌面语音识别器，请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。'
-  } elseif ($maxAudioLevel -eq 0) {
-    $hint = '麦克风没有声音信号：请确认默认录音设备是你要用的麦克风，并到「设置 → 隐私和安全性 → 麦克风」打开「麦克风访问」和「允许桌面应用访问麦克风」后重试。'
-  } else {
-    $hint = '已听到麦克风声音（音量 ' + $maxAudioLevel + '/100）但没能识别出文字：请靠近麦克风、放慢语速再说一次；若始终失败，请到「设置 → 时间和语言 → 语言和区域」确认已安装中文语音识别语言包。'
-  }
-  $detail = @()
-  if ($usedEngine) { $detail += ('已尝试引擎：' + $usedEngine) }
-  if ($installed.Count -gt 0) { $detail += ('已安装桌面识别器：' + ($installed -join ', ')) } else { $detail += '未安装任何桌面语音识别器' }
-  if ($signalProblems.Count -gt 0) { $detail += ('音频信号问题：' + (($signalProblems | Select-Object -Unique) -join ', ')) }
-  if ($sysErr) { $detail += ('System.Speech：' + $sysErr) }
-  if ($winrtErr) { $detail += ('WinRT：' + $winrtErr) }
-  $msg = 'Windows 语音识别没有听到内容。' + $hint
-  if ($detail.Count -gt 0) { $msg = $msg + '（' + ($detail -join '；') + '）' }
-  $obj = @{ text = ''; error = $msg; engine = '' }
+# ---- output (pure ASCII): string fields base64(UTF-8), numbers/bools raw ----
+$clm = 0
+if (($sysErr + ' ' + $winrtErr) -match 'language mode|ConstrainedLanguage|not supported in this language') { $clm = 1 }
+function Enc([string]$s) {
+  if (-not $s) { return '' }
+  try { return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($s)) } catch { return '' }
 }
-# 输出 base64(UTF-8 JSON)：彻底规避控制台代码页（GBK/OEM）导致的中文乱码；失败时回退原始 JSON
-$json = ($obj | ConvertTo-Json -Compress)
-try {
-  Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))
-} catch {
-  Write-Output $json
+$inst = ''
+if ($installed.Count -gt 0) { $inst = ($installed -join ',') }
+$sps = ''
+if ($signalProblems.Count -gt 0) { $sps = (($signalProblems | Select-Object -Unique) -join ',') }
+$payload = @{
+  ver = 2
+  t = (Enc $resultText)
+  eng = $usedEngine
+  lv = $maxAudioLevel
+  inst = (Enc $inst)
+  sp = (Enc $sps)
+  se = (Enc $sysErr)
+  we = (Enc $winrtErr)
+  clm = $clm
 }
+Write-Output ($payload | ConvertTo-Json -Compress)
 `;
   return new Promise((resolve) => {
-    let out = '';
-    let err = '';
+    let outChunks = [];
+    let errChunks = [];
     let done = false;
     let child;
     const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
     try {
-      // 用 -EncodedCommand（UTF-16LE Base64）避免中文脚本经命令行代码页传参时乱码；脚本约 5KB，远小于 32KB 限制
+      // 用 -EncodedCommand（UTF-16LE Base64）避免脚本经命令行代码页传参时损坏；脚本约 4KB，远小于 32KB 限制
       const encoded = Buffer.from(ps, 'utf16le').toString('base64');
       child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) {
       return finish({ error: 'Windows 语音识别不可用：' + e.message });
     }
     const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (timeoutSec + 25) * 1000);
-    child.stdout.on('data', (d) => (out += d.toString('utf8')));
-    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.stdout.on('data', (d) => outChunks.push(d));
+    child.stderr.on('data', (d) => errChunks.push(d));
     child.on('error', (e) => finish({ error: 'Windows 语音识别不可用：' + e.message }));
     child.on('close', () => {
-      const j = parseWinOutput(out);
-      if (j) {
-        if (j.error) return finish({ error: String(j.error) });
-        return finish({ text: String(j.text || '').trim() });
+      const out = decodeProcChunks(outChunks);
+      const f = parseWinStatus(out);
+      if (f) {
+        if (f.t) return finish({ text: f.t });
+        return finish({ fields: f });
       }
-      const detail = String(err || out || '').trim().slice(0, 300);
-      finish({ error: 'Windows 语音识别没有返回结果（可能缺少语音识别语言包）' + (detail ? '：' + detail : '') });
+      // PS 完全没输出可解析结果：透出诊断（GBK 兜底解码 + 清理替换符），lv=-2 供 compose 识别
+      const detail = sanitizeMojibake(String(decodeProcChunks(errChunks) || out || '').trim().slice(0, 300));
+      finish({ fields: { lv: -2, raw: detail } });
     });
   });
+}
+
+// 解码 PS 状态输出（ver 2 协议）：base64 字段还原为 UTF-8 文本
+function parseWinStatus(out) {
+  const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let j = null;
+    try { j = JSON.parse(lines[i]); } catch (_) { continue; }
+    if (!j || typeof j !== 'object' || !('lv' in j)) continue;
+    const f = {
+      t: b64Field(j.t),
+      eng: String(j.eng || ''),
+      lv: Number.isFinite(Number(j.lv)) ? Number(j.lv) : -2,
+      inst: b64Field(j.inst),
+      sp: b64Field(j.sp),
+      se: b64Field(j.se),
+      we: b64Field(j.we),
+      clm: Number(j.clm) === 1,
+      raw: '',
+    };
+    return f;
+  }
+  return null;
+}
+
+function b64Field(v) {
+  const s = String(v || '');
+  if (!s || !/^[A-Za-z0-9+/=]+$/.test(s)) return '';
+  try {
+    const b = Buffer.from(s, 'base64');
+    if (!b.length) return '';
+    const t = b.toString('utf8');
+    return t.indexOf('\uFFFD') >= 0 ? '' : t;
+  } catch (_) { return ''; }
+}
+
+// Windows 语音识别「无结果」时在 Node 侧生成中文提示（PS 脚本只输出结构化字段，保证不乱码）。
+// helperInfo：{ missing, error, path } —— 编译助手本次调用失败的原因，一并写进诊断。
+function composeWindowsSpeechError(f, helperInfo) {
+  f = f || {};
+  const parts = [];
+  const hi = helperInfo || null;
+  if (f.clm) {
+    parts.push('此电脑的 PowerShell 处于受限语言模式（Constrained Language Mode，多由企业 AppLocker/WDAC 安全策略启用），系统语音识别引擎被禁止加载。');
+    if (hi && hi.missing) {
+      parts.push('随包附带的语音识别助手也不可用：未找到 ' + (hi.path || 'astra-stt-win.exe') + '，可能压缩包解压不完整——请重新解压整个压缩包（不要在压缩软件里直接双击运行）后再试。');
+    } else if (hi && hi.error) {
+      parts.push('随包附带的语音识别助手本次调用失败（' + sanitizeMojibake(String(hi.error)).slice(0, 160) + '）。可能是企业安全策略拦截了该 exe，请联系 IT 将 astra-stt-win.exe 加入白名单，或检查杀毒软件的拦截记录。');
+    } else {
+      parts.push('请重试一次；若持续出现，请联系 IT 调整策略。');
+    }
+  } else if (f.lv === -2) {
+    parts.push('PowerShell 语音脚本没有返回结果' + (f.raw ? '：' + f.raw : '') + '。请重试一次；若持续出现，请联系 IT 确认 PowerShell 策略。');
+  } else if (f.lv < 0) {
+    parts.push('没有找到可用的桌面语音识别器，请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。');
+  } else if (f.lv === 0) {
+    parts.push('麦克风没有声音信号：请到「任务栏右键喇叭 → 声音设置 → 输入」确认默认录音设备是你要用的麦克风，对着说话看「测试麦克风」音量条有无反应；同时检查 Fn+功能键麦克风静音，以及「设置 → 隐私和安全性 → 麦克风」的访问权限。');
+  } else {
+    parts.push('已听到麦克风声音（音量 ' + f.lv + '/100）但没能识别出文字：请靠近麦克风、放慢语速再说一次；若始终失败，请到「设置 → 时间和语言 → 语言和区域」确认已安装中文语音识别语言包。');
+  }
+  const detail = [];
+  if (f.eng) detail.push('已尝试引擎：' + f.eng);
+  if (f.inst) detail.push('已安装桌面识别器：' + f.inst); else detail.push('未安装任何桌面语音识别器');
+  if (f.sp) detail.push('音频信号问题：' + f.sp);
+  if (f.se) detail.push('System.Speech：' + f.se);
+  if (f.we) detail.push('WinRT：' + f.we);
+  let msg = 'Windows 语音识别没有听到内容。' + parts.join('');
+  if (detail.length > 0) msg = msg + '（' + detail.join('；') + '）';
+  return sanitizeMojibake(msg);
 }
 
 // Windows PS 输出解析：优先 base64(UTF-8 JSON)（规避控制台代码页乱码），回退原始 JSON 行
@@ -404,9 +491,19 @@ async function transcribe(opts = {}) {
   if (opts.engine === 'whisper' && process.platform === 'darwin') return await transcribeWhisper({ seconds, locale, whisperModel: opts.whisperModel });
 
   if (process.platform === 'win32') {
+    // 编译助手优先；失败仍回退 PowerShell（正常机器可用），最终错误合并双方诊断。
+    // 受限机器上两边都挂时，错误文案在 Node 生成（不乱码）且带 helper 失败原因，便于定位。
     const helper = findWinSttHelper();
-    if (helper) return await transcribeWindowsHelper(helper, { seconds, locale });
-    return await transcribeWindows({ seconds, locale });
+    const helperInfo = { missing: !helper, path: helper || path.join(__dirname, 'astra-stt-win.exe'), error: '' };
+    if (helper) {
+      const hr = await transcribeWindowsHelper(helper, { seconds, locale });
+      if (hr && hr.text) return hr;
+      helperInfo.error = (hr && hr.error) || '没有返回结果';
+    }
+    const pr = await transcribeWindows({ seconds, locale });
+    if (pr && pr.text) return pr;
+    if (pr && pr.fields) return { error: composeWindowsSpeechError(pr.fields, helperInfo) };
+    return { error: (pr && pr.error) || 'Windows 语音识别失败（未知原因）' };
   }
   if (process.platform !== 'darwin') {
     return { error: '内置语音输入目前只支持 macOS 和 Windows；Linux 可以先在输入框打字。' };
@@ -526,6 +623,6 @@ async function transcribeStream(opts = {}) {
   });
 }
 
-module.exports = { transcribe, transcribeStream, transcribeWhisper, transcribeWavFile, parseWinOutput, findWinSttHelper };
+module.exports = { transcribe, transcribeStream, transcribeWhisper, transcribeWavFile, parseWinOutput, parseWinStatus, composeWindowsSpeechError, decodeProcChunks, sanitizeMojibake, findWinSttHelper };
 // keep path require referenced for older node bundlers
 void path;

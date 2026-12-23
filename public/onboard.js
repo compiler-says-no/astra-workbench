@@ -669,7 +669,8 @@
         out.className = 'ob-test ok';
       } else if (r && r.error) {
         // 后端诊断（麦克风无信号 / 语言包缺失 / 权限被拒等）原样透出，别只说"没听到"
-        out.textContent = '✗ ' + String(r.error).slice(0, 220);
+        // 显示前清理乱码替换符（后端已做多编码兜底，这里是最后一道保险）
+        out.textContent = '✗ ' + String(r.error).replace(/\uFFFD+/g, '').slice(0, 220);
         out.className = 'ob-test err';
       } else {
         out.textContent = '没听到内容，再试一次';
