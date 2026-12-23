@@ -98,7 +98,7 @@ internal static class SttWin
                 {
                     try
                     {
-                        string p = e.SignalProblem.ToString();
+                        string p = e.AudioSignalProblem.ToString();
                         if (!_signalProblems.Contains(p)) _signalProblems.Add(p);
                     }
                     catch { }

@@ -30,6 +30,12 @@ $pkg = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'package.json') | Conver
 Add-Check 'UTF-8 project metadata' ($pkg.name -eq 'astra-workbench') "name=$($pkg.name); version=$($pkg.version)"
 Add-Check 'UTF-8 Chinese source' ((Get-Content -Raw -Encoding UTF8 (Join-Path $root 'server.js')) -match '工作台') 'server.js 中文读取正常'
 
+# 编译助手产物完整性：构建脚本编译失败曾静默吞掉，导致包缺 exe、受限机器全部回退 PowerShell
+$sttHelper = Join-Path $root 'src\astra-stt-win.exe'
+$screenHelper = Join-Path $root 'src\astra-win-helper.exe'
+Add-Check 'STT helper binary' (Test-Path $sttHelper) "astra-stt-win.exe 存在=$((Test-Path $sttHelper)); 大小=$((Get-Item $sttHelper -ErrorAction SilentlyContinue).Length) 字节"
+Add-Check 'Screen helper binary' (Test-Path $screenHelper) "astra-win-helper.exe 存在=$((Test-Path $screenHelper)); 大小=$((Get-Item $screenHelper -ErrorAction SilentlyContinue).Length) 字节"
+
 $serverProcess = $null
 $alive = $false
 try { $null = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/info" -TimeoutSec 2; $alive = $true } catch {}

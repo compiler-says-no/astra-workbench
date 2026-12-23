@@ -202,8 +202,9 @@ function buildWinSttHelper() {
     run(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + out, '/r:' + ref, src]);
     console.log('  ✅ ' + out);
   } catch (err) {
-    console.warn('  ⚠ STT 助手编译失败，win 包将回退 PowerShell：' + String(err.message || err).slice(0, 200));
-    try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch (_) {}
+    // 编译失败必须阻断构建：voicefix6~8 曾因属性名笔误（SignalProblem→AudioSignalProblem）
+    // 静默失败，连续三个包缺语音助手，受限机器上全部回退 PowerShell。警告没人看，失败要炸出来。
+    throw new Error('STT 助手编译失败（win 包不能缺 astra-stt-win.exe）：' + String(err.message || err).slice(0, 400));
   }
 }
 
