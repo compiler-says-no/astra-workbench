@@ -300,6 +300,78 @@ function connectTunnel(proxy, host, port, timeoutMs) {
   });
 }
 
+/* ------------------------------ TLS：企业代理解密（系统 CA） ------------------------------ */
+
+/**
+ * 公司代理常对 HTTPS 做解密（MITM，公司根证书签发）。Node 只信任自带 CA 包，
+ * 不读 Windows 证书库 → "unable to get local issuer certificate"。
+ * 策略：目标 TLS 校验失败且属证书链类错误时，从 Windows 系统证书库导出根/中间 CA
+ * （astra-win-helper.exe certs），合并默认 CA 包后重试一次。
+ */
+
+let extraTrustedCerts = [];   // 测试/高级配置注入的 PEM
+let systemCaCache = null;     // [pem...]（含 extraTrustedCerts）
+
+function winHelperPath() {
+  return path.join(__dirname, 'astra-win-helper.exe');
+}
+
+function loadWindowsSystemCAs() {
+  if (process.platform !== 'win32') return null;
+  const helper = winHelperPath();
+  if (!fs.existsSync(helper)) return null;
+  try {
+    const r = spawnSync(helper, ['certs'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    if (r.status === 0 && r.stdout) {
+      const j = JSON.parse(r.stdout);
+      if (j && j.ok && Array.isArray(j.pem) && j.pem.length) return j.pem;
+    }
+  } catch (_) { /* 助手缺失/出错则不注入系统 CA */ }
+  return null;
+}
+
+function ensureSystemCaBundle() {
+  if (systemCaCache) return systemCaCache;
+  const certs = [];
+  if (Array.isArray(extraTrustedCerts) && extraTrustedCerts.length) certs.push(...extraTrustedCerts);
+  const sys = loadWindowsSystemCAs();
+  if (sys && sys.length) certs.push(...sys);
+  systemCaCache = certs;
+  return systemCaCache;
+}
+
+// 测试/高级配置：注入额外信任证书（PEM 数组），立即生效
+function setTrustedCertificates(pems) {
+  extraTrustedCerts = Array.isArray(pems) ? pems.filter((p) => typeof p === 'string' && p.includes('-----BEGIN CERTIFICATE-----')) : [];
+  systemCaCache = null;
+}
+
+function isCertChainError(e) {
+  const code = (e && e.code) || '';
+  const msg = String((e && e.message) || e || '');
+  const chainCodes = ['UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'];
+  if (chainCodes.includes(code)) return true;
+  return /unable to get local issuer certificate|self[- ]signed certificate|unable to verify the first certificate/i.test(msg);
+}
+
+function certChainErrorMessage(e) {
+  return 'HTTPS 证书校验失败（' + ((e && e.code) || 'CERT' ) + '）：公司代理对 HTTPS 做了解密（企业根证书签发）。' +
+    '应用已尝试用 Windows 系统证书库中的企业根 CA 重试仍失败。' +
+    '请让 IT 把公司根证书安装到「受信任的根证书颁发机构」（本地计算机与当前用户都要），或设置 NODE_EXTRA_CA_CERTS 指向公司根证书文件后重启应用。';
+}
+
+// 在已建立的隧道 socket 上做 TLS 握手（校验目标证书），成功/失败都不主动销毁 socket
+function tlsHandshakeOver(socket, servername, caList, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const opts = { socket, rejectUnauthorized: true };
+    if (servername && !net.isIP(servername)) opts.servername = servername; // RFC 6066：SNI 不接受 IP
+    if (caList && caList.length) opts.ca = caList;
+    const t = tls.connect(opts, () => resolve(t));
+    t.setTimeout(timeoutMs || 10000, () => t.destroy(new Error('TLS 握手超时（' + (timeoutMs || 10000) + 'ms）')));
+    t.once('error', reject);
+  });
+}
+
 /* ------------------------------ fetch 包装 ------------------------------ */
 
 function headersToWeb(nodeHeaders) {
@@ -326,10 +398,14 @@ function makeProxyFetch(proxy, originalFetch) {
     const port = Number(u.port) || (isHttps ? 443 : 80);
     const path = u.pathname + u.search;
 
-    const dispatch = (socket) => new Promise((resolve, reject) => {
+    const dispatch = (socket, caList) => new Promise((resolve, reject) => {
       const lib = isHttps ? https : http;
       const reqOpts = isHttps
-        ? { hostname: u.hostname, port, path, method, headers, socket, agent: false, servername: u.hostname }
+        ? Object.assign(
+            { hostname: u.hostname, port, path, method, headers, socket, agent: false },
+            net.isIP(u.hostname) ? {} : { servername: u.hostname },
+            caList && caList.length ? { ca: caList } : {}
+          )
         : { host: proxy.hostname, port: proxy.port, path: urlStr, method, headers: Object.assign({ Host: u.host }, headers), agent: false };
       const req = lib.request(reqOpts, (res) => {
         let webStream;
@@ -355,8 +431,26 @@ function makeProxyFetch(proxy, originalFetch) {
     });
 
     if (isHttps) {
-      const socket = await connectTunnel(proxy, u.hostname, port, 20000);
-      return dispatch(socket);
+      // 企业代理解密 TLS：证书链校验失败时用系统 CA 重试一次（需重新建隧道）
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const socket = await connectTunnel(proxy, u.hostname, port, 20000);
+        let caList = null;
+        if (attempt > 0) {
+          const bundle = ensureSystemCaBundle();
+          if (bundle.length) caList = tls.rootCertificates.concat(bundle);
+        }
+        try {
+          return await dispatch(socket, caList);
+        } catch (e) {
+          try { socket.destroy(); } catch (_) { /* 已关闭 */ }
+          if (isCertChainError(e)) {
+            const bundle = ensureSystemCaBundle();
+            if (attempt === 0 && bundle && bundle.length) continue; // 带 CA 重试
+            throw new Error(certChainErrorMessage(e));
+          }
+          throw e;
+        }
+      }
     }
     // HTTP 目标：absolute-form；407 时按方案重试（NTLM 需同一连接，用 keepAlive 单连接 agent）
     return httpViaProxy(proxy, urlStr, u, method, headers, body, signal);
@@ -512,13 +606,39 @@ function applyProxyConfig(dataDir) {
   return configureProxy(readProxyConfig(dataDir));
 }
 
-// 实测代理连通性：CONNECT 到 host:port（默认 api.github.com:443），成功即销毁隧道
+// 实测代理连通性：CONNECT 到 host:port（默认 api.github.com:443），再做目标 TLS 握手
+// 提前暴露企业代理解密导致的证书问题（否则要到 GitHub 登录时才发现）
 async function testProxyConnect(host, port, timeoutMs) {
   const proxy = resolveProxy();
+  const target = host || 'api.github.com';
+  const tport = port || 443;
   if (!proxy) return { ok: true, direct: true, detail: '未启用代理（直连模式或未检测到代理）' };
-  const socket = await connectTunnel(proxy, host || 'api.github.com', port || 443, timeoutMs || 20000);
-  socket.destroy();
-  return { ok: true, direct: false, detail: '代理 CONNECT 成功：' + proxy.hostname + ':' + proxy.port + ' → ' + (host || 'api.github.com') + ':' + (port || 443) + (proxy.user ? '（已认证）' : '（匿名）') };
+  const suffix = '：' + proxy.hostname + ':' + proxy.port + ' → ' + target + ':' + tport + (proxy.user ? '（已认证）' : '（匿名）');
+  const socket = await connectTunnel(proxy, target, tport, timeoutMs || 20000);
+  try {
+    await tlsHandshakeOver(socket, target, null, 10000);
+    try { socket.destroy(); } catch (_) { /* 已关闭 */ }
+    return { ok: true, direct: false, detail: '代理 CONNECT 成功且 TLS 证书校验通过' + suffix };
+  } catch (e) {
+    try { socket.destroy(); } catch (_) { /* 已关闭 */ }
+    if (isCertChainError(e)) {
+      const bundle = ensureSystemCaBundle();
+      if (bundle.length) {
+        const s2 = await connectTunnel(proxy, target, tport, timeoutMs || 20000);
+        try {
+          await tlsHandshakeOver(s2, target, tls.rootCertificates.concat(bundle), 10000);
+          try { s2.destroy(); } catch (_) { /* 已关闭 */ }
+          return { ok: true, direct: false, ca: 'system', detail: '代理 CONNECT 成功，TLS 校验通过（使用 Windows 系统证书库中的企业根 CA，已兼容公司代理解密）' + suffix };
+        } catch (e2) {
+          try { s2.destroy(); } catch (_) { /* 已关闭 */ }
+          if (isCertChainError(e2)) return { ok: false, direct: false, certError: true, detail: certChainErrorMessage(e2) };
+          throw e2;
+        }
+      }
+      return { ok: false, direct: false, certError: true, detail: certChainErrorMessage(e) };
+    }
+    throw e;
+  }
 }
 
 module.exports = {
@@ -526,4 +646,5 @@ module.exports = {
   resolveProxy, proxyFromEnv, windowsSystemProxy, isNoProxy,
   connectTunnel, testProxyConnect, parseAuthSchemes,
   readProxyConfig, writeProxyConfig, proxyConfigPath,
+  isCertChainError, ensureSystemCaBundle, setTrustedCertificates, tlsHandshakeOver,
 };

@@ -78,7 +78,7 @@ async function main() {
   console.log('\n[基础代理转发] 通过（' + passed + ' 项）');
 }
 
-main().then(authTests).catch((e) => { console.error(e); process.exit(1); });
+main().then(authTests).then(certTests).catch((e) => { console.error(e); process.exit(1); });
 
 /* ------------------------------ 407 认证端到端 ------------------------------ */
 
@@ -385,4 +385,128 @@ async function authTests() {
   }
 
   console.log('\n代理 fetch 测试全部通过（' + passed + ' 项，含 407 认证端到端）');
+}
+
+/* ------------------------------ 企业代理解密 TLS（系统 CA 自动重试） ------------------------------ */
+
+async function certTests() {
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+  const net = require('net');
+  const https = require('https');
+  const { spawnSync } = require('child_process');
+
+  delete require.cache[require.resolve('../src/proxy-fetch')];
+  const pfc = require('../src/proxy-fetch');
+  const originalFetch = globalThis.fetch;
+  const savedNoProxy = process.env.NO_PROXY; const savedNoProxyLower = process.env.no_proxy;
+  delete process.env.HTTPS_PROXY; delete process.env.HTTP_PROXY; delete process.env.NO_PROXY; delete process.env.no_proxy;
+
+  // 单元：证书链错误识别
+  ok(pfc.isCertChainError({ code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY' }), 'isCertChainError 识别 UNABLE_TO_GET_ISSUER_CERT_LOCALLY');
+  ok(pfc.isCertChainError({ code: 'SELF_SIGNED_CERT_IN_CHAIN' }), 'isCertChainError 识别 SELF_SIGNED_CERT_IN_CHAIN');
+  ok(pfc.isCertChainError(new Error('unable to get local issuer certificate')), 'isCertChainError 识别 message 文本');
+  ok(!pfc.isCertChainError({ code: 'ECONNRESET' }), 'isCertChainError 不误判连接错误');
+  ok(!pfc.isCertChainError({ code: 'CERT_HAS_EXPIRED' }), 'isCertChainError 不误判过期证书');
+
+  // openssl 生成测试 CA + 服务端证书（无 openssl 则跳过端到端）
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-tls-'));
+  const w = (name, content) => fs.writeFileSync(path.join(tmp, name), content);
+  w('ca.cnf', '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=v3ca\n[dn]\nCN=Astra Test CA\n[v3ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n');
+  w('server.cnf', '[req]\nprompt=no\ndistinguished_name=dn\n[dn]\nCN=127.0.0.1\n');
+  w('server.ext', 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n');
+  const run = (args) => spawnSync('openssl', args, { encoding: 'utf8', timeout: 30000 });
+  const haveOpenssl = run(['version']).status === 0;
+
+  if (!haveOpenssl) {
+    console.log('⚠ openssl 不可用，跳过 TLS 证书重试端到端');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    globalThis.fetch = originalFetch;
+    return;
+  }
+
+  run(['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(tmp, 'ca.key'), '-out', path.join(tmp, 'ca.pem'), '-days', '2', '-config', path.join(tmp, 'ca.cnf')]);
+  run(['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(tmp, 'server.key'), '-out', path.join(tmp, 'server.csr'), '-config', path.join(tmp, 'server.cnf')]);
+  const sign = run(['x509', '-req', '-in', path.join(tmp, 'server.csr'), '-CA', path.join(tmp, 'ca.pem'), '-CAkey', path.join(tmp, 'ca.key'), '-CAcreateserial', '-out', path.join(tmp, 'server.pem'), '-days', '2', '-extfile', path.join(tmp, 'server.ext')]);
+  if (sign.status !== 0) {
+    console.log('⚠ openssl 签发测试证书失败，跳过 TLS 证书重试端到端');
+    fs.rmSync(tmp, { recursive: true, force: true });
+    globalThis.fetch = originalFetch;
+    return;
+  }
+  const caPemText = fs.readFileSync(path.join(tmp, 'ca.pem'), 'utf8');
+
+  try {
+    // 测试目标：使用独立测试 CA 签发的 HTTPS 服务（CA 不在默认信任包内，等价于企业 MITM 场景）
+    const tlsServer = https.createServer({
+      key: fs.readFileSync(path.join(tmp, 'server.key')),
+      cert: fs.readFileSync(path.join(tmp, 'server.pem')),
+    }, (req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ secure: true, path: req.url }));
+    });
+    await new Promise((r) => tlsServer.listen(0, '127.0.0.1', r));
+    const tlsPort = tlsServer.address().port;
+
+    // 假 CONNECT 代理（无认证）：隧道转发原始字节到 TLS 服务；统计 CONNECT 次数验证重试
+    let connectCount = 0;
+    const connectProxy = net.createServer((sock) => {
+      sock.on('error', () => {});
+      let buf = Buffer.alloc(0);
+      sock.on('data', function onData(chunk) {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.indexOf('\r\n\r\n') < 0) return;
+        sock.removeListener('data', onData);
+        connectCount++;
+        sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        const up = net.connect(tlsPort, '127.0.0.1');
+        up.on('error', () => { try { sock.destroy(); } catch (_) {} });
+        sock.pipe(up); up.pipe(sock);
+      });
+    });
+    await new Promise((r) => connectProxy.listen(0, '127.0.0.1', r));
+    const proxyPort = connectProxy.address().port;
+
+    try {
+      pfc.configureProxy({ mode: 'manual', url: 'http://127.0.0.1:' + proxyPort, user: '', password: '' });
+      pfc.setTrustedCertificates([]);
+
+      // 1) 未注入 CA：证书链校验失败 → 友好错误（含 IT 指引），而非裸 openssl 报错
+      await assert.rejects(
+        globalThis.fetch('https://127.0.0.1:' + tlsPort + '/no-ca'),
+        (e) => /证书校验失败/.test(e.message) && /企业根证书/.test(e.message)
+      );
+      passed++; console.log('✓ 企业 MITM 证书链失败 → 友好错误含 IT 指引');
+
+      // 2) 注入测试 CA（模拟 Windows 系统证书库导出）→ 自动重建隧道重试成功
+      pfc.setTrustedCertificates([caPemText]);
+      const resp = await globalThis.fetch('https://127.0.0.1:' + tlsPort + '/with-ca');
+      const data = await resp.json();
+      ok(data.secure === true && data.path === '/with-ca', '注入系统 CA 后自动重试拿到 HTTPS 响应');
+      ok(connectCount >= 2, '证书失败后自动重建 CONNECT 隧道重试（次数=' + connectCount + '）');
+
+      // 3) testProxyConnect：无 CA 时提前暴露证书问题（ok:false + certError + 指引）
+      pfc.setTrustedCertificates([]);
+      const r1 = await pfc.testProxyConnect('127.0.0.1', tlsPort, 8000);
+      ok(r1.ok === false && r1.certError === true && /受信任的根证书/.test(r1.detail), '测试代理提前暴露企业代理解密证书问题');
+
+      // 4) testProxyConnect：注入 CA 后 TLS 校验通过（ca=system）
+      pfc.setTrustedCertificates([caPemText]);
+      const r2 = await pfc.testProxyConnect('127.0.0.1', tlsPort, 8000);
+      ok(r2.ok === true && r2.ca === 'system' && /TLS 校验通过/.test(r2.detail), '测试代理用系统 CA 后 TLS 校验通过');
+    } finally {
+      pfc.setTrustedCertificates([]);
+      pfc.configureProxy({ mode: 'direct', user: '', password: '' });
+      globalThis.fetch = originalFetch;
+      connectProxy.close();
+      tlsServer.close();
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  if (savedNoProxy !== undefined) process.env.NO_PROXY = savedNoProxy;
+  if (savedNoProxyLower !== undefined) process.env.no_proxy = savedNoProxyLower;
+  console.log('\n[企业代理解密 TLS 重试] 通过');
 }

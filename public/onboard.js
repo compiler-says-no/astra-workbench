@@ -232,7 +232,7 @@
       const r = await postJson('/api/proxy/test', {});
       if (msg) {
         msg.className = 'ob-test ' + (r && r.ok ? 'ok' : 'err');
-        msg.textContent = r && r.ok ? '✓ ' + (r.detail || '代理连通正常') : '✗ ' + ((r && r.error) || '代理测试失败');
+        msg.textContent = r && r.ok ? '✓ ' + (r.detail || '代理连通正常') : '✗ ' + ((r && (r.error || r.detail)) || '代理测试失败');
       }
     });
   }

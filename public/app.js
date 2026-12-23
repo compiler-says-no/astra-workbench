@@ -1984,7 +1984,7 @@ async function testProxySettings() {
         el.pfProxyMsg.textContent = '✓ ' + (r.detail || '代理连通正常');
       } else {
         el.pfProxyMsg.className = 'pf-hint err';
-        el.pfProxyMsg.textContent = '✗ ' + ((r && r.error) || '代理测试失败');
+        el.pfProxyMsg.textContent = '✗ ' + ((r && (r.error || r.detail)) || '代理测试失败');
       }
     }
   } catch (e) {

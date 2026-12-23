@@ -12,10 +12,12 @@
 //       /r:System.Windows.Forms.dll /r:System.Drawing.dll win-helper.cs
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -60,8 +62,9 @@ static class AstraWinHelper
             case "clipwrite": return ClipWrite();
             case "winshow": return WinShow(args);
             case "wintile": return WinTile(args);
+            case "certs": return Certs();
             case "ping": return "{\"ok\":true,\"helper\":\"astra-win-helper\"}";
-            default: return Err("未知子命令：" + cmd + "（可用：screenshot/click/move/position/drag/type/keys/scroll/clipread/clipwrite/winshow/wintile/ping）");
+            default: return Err("未知子命令：" + cmd + "（可用：screenshot/click/move/position/drag/type/keys/scroll/clipread/clipwrite/winshow/wintile/certs/ping）");
         }
     }
 
@@ -319,5 +322,61 @@ static class AstraWinHelper
         Thread.Sleep(80);
         MoveWindow(h, x, y, w, hh, true);
         return "{\"ok\":true}";
+    }
+
+    // ---- certs：导出 Windows 受信任的根/中间 CA（PEM 数组）----
+    // 场景：企业代理对 HTTPS 做解密（公司根证书签发），Node 只信任自带 CA 包，
+    // 不读 Windows 证书库 → "unable to get local issuer certificate"。
+    // 应用侧（proxy-fetch.js）TLS 校验失败时调用本命令取系统 CA 重新校验。
+    static string Certs()
+    {
+        var seen = new HashSet<string>();
+        var pems = new List<string>();
+        var stores = new[]
+        {
+            new Tuple<StoreName, StoreLocation>(StoreName.Root, StoreLocation.LocalMachine),
+            new Tuple<StoreName, StoreLocation>(StoreName.Root, StoreLocation.CurrentUser),
+            new Tuple<StoreName, StoreLocation>(StoreName.CertificateAuthority, StoreLocation.LocalMachine),
+            new Tuple<StoreName, StoreLocation>(StoreName.CertificateAuthority, StoreLocation.CurrentUser)
+        };
+        foreach (var st in stores)
+        {
+            X509Store store = null;
+            try
+            {
+                store = new X509Store(st.Item1, st.Item2);
+                store.Open(OpenFlags.ReadOnly | OpenFlags.OpenExistingOnly);
+                foreach (var cert in store.Certificates)
+                {
+                    try
+                    {
+                        if (seen.Contains(cert.Thumbprint)) continue;
+                        seen.Add(cert.Thumbprint);
+                        // 只要能当信任锚/链中间的：自签名根，或 Basic Constraints 标记 CA=true
+                        bool isCa = cert.Subject == cert.Issuer;
+                        foreach (var ext in cert.Extensions)
+                        {
+                            var bc = ext as X509BasicConstraintsExtension;
+                            if (bc != null) isCa = isCa || bc.CertificateAuthority;
+                        }
+                        if (!isCa) continue;
+                        var b64 = Convert.ToBase64String(cert.RawData, Base64FormattingOptions.InsertLineBreaks);
+                        pems.Add("-----BEGIN CERTIFICATE-----\r\n" + b64 + "\r\n-----END CERTIFICATE-----");
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            finally { try { store.Close(); } catch { } }
+        }
+        var sb = new StringBuilder(64 * 1024);
+        sb.Append("{\"ok\":true,\"count\":").Append(pems.Count).Append(",\"pem\":[");
+        for (int i = 0; i < pems.Count; i++)
+        {
+            if (i > 0) sb.Append(',');
+            sb.Append('"').Append(JsonEsc(pems[i])).Append('"');
+        }
+        sb.Append("]}");
+        return sb.ToString();
     }
 }
