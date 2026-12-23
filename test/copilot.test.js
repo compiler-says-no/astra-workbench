@@ -56,6 +56,10 @@ global.fetch = async (url, options) => {
   }
   if (u === 'https://api.individual.githubcopilot.com/chat/completions') {
     chatCount += 1;
+    if (body && body.model === 'gpt-9-locked') {
+      // 模拟服务端：该模型仅支持 Responses API，拒绝 /chat/completions
+      return jsonResponse({ error: { message: 'model "gpt-9-locked" is not accessible via the /chat/completions endpoint' } }, 400);
+    }
     if (body && body.stream) {
       const sse =
         'data: {"choices":[{"delta":{"content":"你"}}]}\n\n' +
@@ -66,6 +70,22 @@ global.fetch = async (url, options) => {
     return jsonResponse({
       choices: [{ message: { role: 'assistant', content: 'pong' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+  }
+  if (u === 'https://api.individual.githubcopilot.com/responses') {
+    assert.strictEqual(headers.Authorization.startsWith('Bearer tid=abc;'), true);
+    assert.strictEqual(headers['copilot-integration-id'], 'vscode-chat');
+    if (body && body.stream) {
+      const sse =
+        'data: {"type":"response.output_text.delta","delta":"你"}\n\n' +
+        'data: {"type":"response.output_text.delta","delta":"好"}\n\n' +
+        'data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"你好"}]},{"type":"function_call","call_id":"call_x","name":"list_dir","arguments":"{}"}],"usage":{"input_tokens":2,"output_tokens":3}}}\n\n';
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return jsonResponse({
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'pong-responses' }] }],
+      usage: { input_tokens: 1, output_tokens: 2 },
     });
   }
   throw new Error('unexpected URL: ' + u);
@@ -151,6 +171,104 @@ global.fetch = async (url, options) => {
   assert.strictEqual(streamReq.body.stream, true);
   assert.strictEqual(streamReq.headers['copilot-vision-request'], undefined);
   console.log('  ✓ 流式 SSE 聊天正常，vision=false 时不带视觉请求头');
+
+  // 7) 纯函数：统一消息 → Responses API input（含图片与工具链）
+  const conv = providers._internal.toCopilotResponsesInput(
+    [
+      { role: 'user', content: '看图' },
+      { role: 'assistant', content: '好的', toolCalls: [{ id: 't1', name: 'shot', arguments: { a: 1 } }] },
+      { role: 'tool', toolCallId: 't1', content: 'done', images: [{ mime: 'image/png', data: 'QUJD' }] },
+    ],
+    true
+  );
+  assert.strictEqual(conv[0].role, 'user');
+  assert.strictEqual(conv[0].content[0].type, 'input_text');
+  assert.strictEqual(conv[1].role, 'assistant');
+  assert.strictEqual(conv[1].content[0].type, 'output_text');
+  assert.strictEqual(conv[2].type, 'function_call');
+  assert.strictEqual(conv[2].call_id, 't1');
+  assert.strictEqual(conv[2].arguments, '{"a":1}');
+  assert.strictEqual(conv[3].type, 'function_call_output');
+  assert.strictEqual(conv[3].call_id, 't1');
+  assert.strictEqual(conv[3].output, 'done');
+  assert.strictEqual(conv[4].role, 'user');
+  assert.strictEqual(conv[4].content[0].text, '（以上工具返回了截图，请查看图片。）');
+  assert.strictEqual(conv[4].content[1].type, 'input_image');
+  assert.strictEqual(conv[4].content[1].image_url, 'data:image/png;base64,QUJD');
+  console.log('  ✓ 统一消息 → Responses API input 转换（用户/助手/工具调用/工具结果/截图）');
+
+  // 8) Responses API 请求体与输出解析
+  const rbody = providers._internal.copilotResponsesBody(
+    { model: 'gpt-5.3-codex', maxTokens: 4096 },
+    'sys',
+    [{ role: 'user', content: 'hi' }],
+    [{ name: 'f', description: 'd', parameters: { type: 'object' } }],
+    false
+  );
+  assert.strictEqual(rbody.model, 'gpt-5.3-codex');
+  assert.strictEqual(rbody.instructions, 'sys');
+  assert.strictEqual(rbody.max_output_tokens, 4096);
+  assert.strictEqual(rbody.stream, false);
+  assert.deepStrictEqual(rbody.tools, [{ type: 'function', name: 'f', description: 'd', parameters: { type: 'object' } }]);
+  const rParsed = providers._internal.parseCopilotResponsesOutput({
+    output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'A' }, { type: 'output_text', text: 'B' }] },
+      { type: 'function_call', call_id: 'c1', name: 'f', arguments: '{"x":1}' },
+    ],
+  });
+  assert.strictEqual(rParsed.text, 'AB');
+  assert.strictEqual(rParsed.toolCalls[0].id, 'c1');
+  assert.deepStrictEqual(rParsed.toolCalls[0].arguments, { x: 1 });
+  assert.ok(providers._internal.usesCopilotResponsesApi('gpt-5.3-codex'));
+  assert.ok(!providers._internal.usesCopilotResponsesApi('gpt-6.3-astra'));
+  assert.ok(
+    providers._internal.isResponsesEndpointError(new Error('model "gpt-5.3-codex" is not accessible via the /chat/completions endpoint'))
+  );
+  console.log('  ✓ Responses API 请求体 / 输出解析 / codex 模型识别 / 改道错误识别');
+
+  // 9) codex 模型直接走 /responses，不先撞 /chat/completions
+  const codexOut = await providers.chat(
+    { type: 'copilot', apiKey: 'ghu_test_token', model: 'gpt-5.3-codex' },
+    '',
+    [{ role: 'user', content: 'ping' }],
+    null
+  );
+  assert.strictEqual(codexOut.text, 'pong-responses');
+  assert.ok(
+    calls.some((c) => c.url.endsWith('/responses') && c.body && c.body.model === 'gpt-5.3-codex'),
+    'codex 模型应请求 /responses'
+  );
+  assert.ok(
+    !calls.some((c) => c.url.endsWith('/chat/completions') && c.body && c.body.model === 'gpt-5.3-codex'),
+    'codex 模型不应请求 /chat/completions'
+  );
+  console.log('  ✓ codex 模型直接路由到 /responses');
+
+  // 10) /chat/completions 被拒（not accessible）→ 自动改道 /responses
+  const fb = await providers.chat(
+    { type: 'copilot', apiKey: 'ghu_test_token', model: 'gpt-9-locked' },
+    '',
+    [{ role: 'user', content: 'ping' }],
+    null
+  );
+  assert.strictEqual(fb.text, 'pong-responses');
+  assert.ok(calls.some((c) => c.url.endsWith('/responses') && c.body && c.body.model === 'gpt-9-locked'));
+  console.log('  ✓ chat/completions 被拒时自动改走 /responses');
+
+  // 11) 流式 /responses：SSE 增量 + response.completed 结构化输出
+  let sr = '';
+  const sOut = await providers.chatStream(
+    { type: 'copilot', apiKey: 'ghu_test_token', model: 'gpt-5.3-codex' },
+    '',
+    [{ role: 'user', content: 'hi' }],
+    null,
+    (d) => (sr += d)
+  );
+  assert.strictEqual(sOut.text, '你好');
+  assert.strictEqual(sr, '你好');
+  assert.strictEqual(sOut.toolCalls[0].name, 'list_dir');
+  assert.strictEqual(sOut.usage.output_tokens, 3);
+  console.log('  ✓ 流式 Responses API（文本增量 + function_call + usage）');
 
   console.log('Copilot 官方授权测试全部通过');
 })().catch((err) => {

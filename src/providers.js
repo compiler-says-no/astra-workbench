@@ -349,6 +349,211 @@ async function listCopilotModels(provider) {
   return out;
 }
 
+/* ------------------ GitHub Copilot Responses API ------------------ */
+
+// Copilot 的 codex 系列模型不支持 /chat/completions，只支持 Responses API（/responses）。
+// 服务端被拒时会返回：model "xxx" is not accessible via the /chat/completions endpoint
+function isCopilotProvider(provider) {
+  const t = providerType(provider);
+  return t === 'copilot' || t === 'github-copilot';
+}
+
+function usesCopilotResponsesApi(model) {
+  return /codex/i.test(String(model || ''));
+}
+
+function isResponsesEndpointError(err) {
+  return /not accessible via the \/chat\/completions endpoint/i.test(String((err && err.message) || ''));
+}
+
+// 统一消息格式 → Responses API input 项。system 走 instructions 字段，不在这里处理。
+function toCopilotResponsesInput(messages, withImages) {
+  const out = [];
+  for (let i = 0; i < (messages || []).length; i++) {
+    const m = messages[i];
+    if (m.role === 'user') {
+      const parts = [{ type: 'input_text', text: String(m.content ?? '') }];
+      if (withImages && Array.isArray(m.images) && m.images.length) {
+        for (const img of m.images) {
+          parts.push({ type: 'input_image', image_url: `data:${img.mime};base64,${img.data}` });
+        }
+      }
+      out.push({ role: 'user', content: parts });
+    } else if (m.role === 'assistant') {
+      if (m.content) {
+        out.push({ role: 'assistant', content: [{ type: 'output_text', text: String(m.content) }] });
+      }
+      for (const tc of m.toolCalls || []) {
+        out.push({
+          type: 'function_call',
+          call_id: tc.id || genId('call'),
+          name: tc.name,
+          arguments: JSON.stringify(tc.arguments || {}),
+        });
+      }
+    } else if (m.role === 'tool') {
+      // 连续的工具结果先全部输出，再统一追加一条带图片的 user 消息
+      const imgs = [];
+      while (i < messages.length && messages[i].role === 'tool') {
+        const t = messages[i];
+        out.push({
+          type: 'function_call_output',
+          call_id: t.toolCallId || '',
+          output: typeof t.content === 'string' ? t.content : JSON.stringify(t.content),
+        });
+        if (withImages && Array.isArray(t.images) && t.images.length) {
+          for (const img of t.images) imgs.push(img);
+        }
+        i += 1;
+      }
+      i -= 1;
+      if (imgs.length) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'input_text', text: '（以上工具返回了截图，请查看图片。）' },
+            ...imgs.map((img) => ({ type: 'input_image', image_url: `data:${img.mime};base64,${img.data}` })),
+          ],
+        });
+      }
+    }
+  }
+  return out;
+}
+
+// Responses API 的工具定义是扁平结构（name/parameters 直接在顶层），与 chat/completions 不同
+function copilotResponsesToolDefs(tools) {
+  return (tools || []).map((t) => ({
+    type: 'function',
+    name: t.name,
+    description: t.description,
+    parameters: t.parameters,
+  }));
+}
+
+function copilotResponsesBody(provider, system, messages, tools, stream) {
+  const body = {
+    model: provider.model,
+    input: toCopilotResponsesInput(messages, allowImages(provider)),
+    stream: Boolean(stream),
+  };
+  if (system) body.instructions = system;
+  if (tools && tools.length) {
+    body.tools = copilotResponsesToolDefs(tools);
+    body.tool_choice = 'auto';
+  }
+  if (provider.maxTokens) body.max_output_tokens = Number(provider.maxTokens);
+  if (provider.temperature !== undefined && provider.temperature !== null && provider.temperature !== '') {
+    body.temperature = Number(provider.temperature);
+  }
+  return body;
+}
+
+// Responses API 输出解析：output 是事件数组（message / function_call 等）
+function parseCopilotResponsesOutput(data) {
+  let text = '';
+  const toolCalls = [];
+  for (const item of (data && data.output) || []) {
+    if (item && item.type === 'message') {
+      for (const part of item.content || []) {
+        if ((part.type === 'output_text' || typeof part.text === 'string') && part.text) text += part.text;
+      }
+    } else if (item && item.type === 'function_call') {
+      toolCalls.push({
+        id: item.call_id || item.id || genId('call'),
+        name: item.name || '',
+        arguments: safeParseJson(item.arguments),
+      });
+    }
+  }
+  return { text, toolCalls: toolCalls.filter((t) => t.name) };
+}
+
+async function chatCopilotResponses(provider, system, messages, tools) {
+  const auth = await getCopilotAuth(provider);
+  const body = copilotResponsesBody(provider, system, messages, tools, false);
+  const data = await requestJson(`${auth.base}/responses`, {
+    method: 'POST',
+    headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }),
+    body: JSON.stringify(body),
+  });
+  const parsed = parseCopilotResponsesOutput(data);
+  return {
+    text: parsed.text,
+    toolCalls: parsed.toolCalls,
+    usage: data.usage || null,
+    stopReason: data.status || null,
+  };
+}
+
+async function streamCopilotResponses(provider, system, messages, tools, onDelta, signal) {
+  const auth = await getCopilotAuth(provider);
+  const body = copilotResponsesBody(provider, system, messages, tools, true);
+  let text = '';
+  let usage = null;
+  let finalData = null;
+  let failMsg = null;
+
+  const handleEvent = (ev) => {
+    if (!ev || !ev.type) return;
+    if (ev.type === 'response.output_text.delta' && typeof ev.delta === 'string' && ev.delta) {
+      text += ev.delta;
+      if (onDelta) onDelta(ev.delta);
+    } else if ((ev.type === 'response.completed' || ev.type === 'response.incomplete') && ev.response) {
+      finalData = ev.response;
+      if (ev.response.usage) usage = ev.response.usage;
+    } else if (ev.type === 'response.failed' || ev.type === 'error') {
+      failMsg =
+        (ev.response && ev.response.error && ev.response.error.message) ||
+        (ev.error && ev.error.message) ||
+        '模型返回错误';
+    }
+  };
+
+  const res = await streamRequest(
+    `${auth.base}/responses`,
+    { method: 'POST', headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }), body: JSON.stringify(body) },
+    300000,
+    (line) => {
+      if (!line.startsWith('data:')) return;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') return;
+      let ev;
+      try {
+        ev = JSON.parse(payload);
+      } catch (_) {
+        return;
+      }
+      handleEvent(ev);
+    },
+    signal
+  );
+
+  if (failMsg) throw new Error(failMsg);
+
+  // 某些网关忽略 stream 参数，直接返回完整 JSON
+  if (res.json) {
+    const parsed = parseCopilotResponsesOutput(res.json);
+    if (parsed.text && !text) {
+      text = parsed.text;
+      if (onDelta) onDelta(parsed.text);
+    }
+    return { text, toolCalls: parsed.toolCalls, usage: res.json.usage || null, stopReason: res.json.status || null };
+  }
+
+  // 流式收尾：function_call 等结构化输出统一从 response.completed 里取，避免逐事件拼装漏项
+  if (finalData) {
+    const parsed = parseCopilotResponsesOutput(finalData);
+    if (parsed.text && !text) {
+      text = parsed.text;
+      if (onDelta) onDelta(parsed.text);
+    }
+    return { text, toolCalls: parsed.toolCalls, usage, stopReason: finalData.status || null };
+  }
+
+  return { text, toolCalls: [], stopReason: null, usage };
+}
+
 /* ------------------------------ OpenAI 兼容 ------------------------------ */
 
 function toOpenAIMessages(system, messages, withImages) {
@@ -448,10 +653,23 @@ async function openAICommonBody(provider, base, messages, tools, stream) {
 }
 
 async function chatOpenAI(provider, system, messages, tools) {
-  const isCopilot = providerType(provider) === 'copilot' || providerType(provider) === 'github-copilot';
+  const isCopilot = isCopilotProvider(provider);
   const base = isCopilot ? '' : normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  // codex 等模型只支持 Responses API，直接改道，不先撞 /chat/completions
+  if (isCopilot && usesCopilotResponsesApi(provider.model)) {
+    return chatCopilotResponses(provider, system, messages, tools);
+  }
   const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, false);
-  const data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
+  let data;
+  try {
+    data = await requestJson(req.url, { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) });
+  } catch (err) {
+    // 服务端提示该模型不支持 /chat/completions 时自动改走 /responses
+    if (isCopilot && isResponsesEndpointError(err)) {
+      return chatCopilotResponses(provider, system, messages, tools);
+    }
+    throw err;
+  }
   const choice = data.choices && data.choices[0];
   const msg = (choice && choice.message) || {};
   const toolCalls = (msg.tool_calls || []).map((tc) => ({
@@ -468,8 +686,12 @@ async function chatOpenAI(provider, system, messages, tools) {
 }
 
 async function streamOpenAI(provider, system, messages, tools, onDelta, signal) {
-  const isCopilot = providerType(provider) === 'copilot' || providerType(provider) === 'github-copilot';
+  const isCopilot = isCopilotProvider(provider);
   const base = isCopilot ? '' : normalizeBase(provider.baseUrl || 'https://api.openai.com/v1');
+  // codex 等模型只支持 Responses API，直接改道，不先撞 /chat/completions
+  if (isCopilot && usesCopilotResponsesApi(provider.model)) {
+    return streamCopilotResponses(provider, system, messages, tools, onDelta, signal);
+  }
   const req = await openAICommonBody(provider, base, toOpenAIMessages(system, messages, allowImages(provider)), tools, true);
   let text = '';
   const acc = {};
@@ -501,24 +723,33 @@ async function streamOpenAI(provider, system, messages, tools, onDelta, signal) 
     if (choice.finish_reason) stopReason = choice.finish_reason;
   };
 
-  const res = await streamRequest(
-    req.url,
-    { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
-    300000,
-    (line) => {
-      if (!line.startsWith('data:')) return;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
-      let data;
-      try {
-        data = JSON.parse(payload);
-      } catch (_) {
-        return;
-      }
-      handleChunk(data);
-    },
-    signal
-  );
+  let res;
+  try {
+    res = await streamRequest(
+      req.url,
+      { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
+      300000,
+      (line) => {
+        if (!line.startsWith('data:')) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === '[DONE]') return;
+        let data;
+        try {
+          data = JSON.parse(payload);
+        } catch (_) {
+          return;
+        }
+        handleChunk(data);
+      },
+      signal
+    );
+  } catch (err) {
+    // 服务端提示该模型不支持 /chat/completions 时自动改走 /responses（此刻尚未输出任何增量，可安全重试）
+    if (isCopilot && isResponsesEndpointError(err)) {
+      return streamCopilotResponses(provider, system, messages, tools, onDelta, signal);
+    }
+    throw err;
+  }
 
   if (res.json) {
     const choice = res.json.choices && res.json.choices[0];
@@ -912,5 +1143,11 @@ module.exports = {
     toGeminiContents,
     cleanGeminiSchema,
     copilotBaseFromTokenPayload,
+    usesCopilotResponsesApi,
+    isResponsesEndpointError,
+    toCopilotResponsesInput,
+    copilotResponsesBody,
+    copilotResponsesToolDefs,
+    parseCopilotResponsesOutput,
   },
 };
