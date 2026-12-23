@@ -10,8 +10,8 @@ const path = require('path');
 let passed = 0;
 function ok(cond, name) { assert.ok(cond, name); passed += 1; console.log('✓', name); }
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'speech.js'), 'utf8');
-const onboard = fs.readFileSync(path.join(__dirname, '..', 'public', 'onboard.js'), 'utf8');
+const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'speech.js'), 'utf8').replace(/\r\n/g, '\n');
+const onboard = fs.readFileSync(path.join(__dirname, '..', 'public', 'onboard.js'), 'utf8').replace(/\r\n/g, '\n');
 
 // ---- PS 脚本结构（静态断言：Windows 真机在 CI/用户机上验证） ----
 ok(/add_AudioLevelUpdated/.test(src), 'System.Speech 异步识别采样 AudioLevel');
@@ -56,7 +56,7 @@ ok(/language mode\|ConstrainedLanguage\|not supported in this language/.test(src
 ok(/受限语言模式/.test(src) && /astra-stt-win\.exe/.test(src), '受限模式给出可读提示并指向编译助手');
 
 // ---- 防乱码协议：PS 脚本段纯 ASCII，中文提示全部在 Node 生成 ----
-const psBlock = (src.match(/const ps = `([\s\S]*?)`;\n  return new Promise/) || [])[1] || '';
+const psBlock = (src.match(/const ps = `([\s\S]*?)`;\r?\n  return new Promise/) || [])[1] || '';
 ok(psBlock.length > 500, '提取到 Windows PS 语音脚本段');
 {
   const nonAscii = [...psBlock].filter((c) => c.charCodeAt(0) > 127);
