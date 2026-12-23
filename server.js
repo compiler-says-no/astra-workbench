@@ -13,6 +13,8 @@ const mcp = require('./src/mcp');
 const screen = require('./src/screen');
 const ctx = require('./src/agent-context');
 const speech = require('./src/speech');
+// 公司网络代理支持：检测到 HTTPS_PROXY/系统代理时包装全局 fetch（Copilot 授权/模型/聊天都受益）
+try { const _pf = require('./src/proxy-fetch').installProxyFetch(); if (_pf.installed) console.log('[proxy] 已启用代理 fetch：' + _pf.proxy); } catch (_) {}
 const bridgeSettings = require('./bridge/lib/settings');
 const bridgeClientConfig = require('./bridge/lib/config');
 const bridgeProtocol = require('./bridge/lib/protocol');

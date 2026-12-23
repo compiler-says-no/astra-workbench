@@ -37,4 +37,32 @@ ok(!/\$detail\.Count -gt 0 \?/.test(src), 'PS 脚本不含 PS7 三目运算符')
 ok(/r && r\.error[\s\S]{0,180}String\(r\.error\)\.slice\(0, 220\)/.test(onboard), 'runMicTest 透出后端 r.error（此前被吞）');
 ok(/out\.textContent = '没听到内容，再试一次'/.test(onboard), '无 error 时的兜底文案保留');
 
+// ---- 编译助手绕开 PowerShell 受限模式 ----
+ok(/function findWinSttHelper/.test(src) && /astra-stt-win\.exe/.test(src), 'win32 优先查找编译版 STT 助手 exe');
+ok(/const helper = findWinSttHelper\(\)[\s\S]{0,120}transcribeWindowsHelper/.test(src), 'transcribe win32 分支：有助手用助手，否则回退 PS');
+ok(fs.existsSync(path.join(__dirname, '..', 'src', 'stt-win.cs')), 'C# STT 助手源码存在');
+const cs = fs.readFileSync(path.join(__dirname, '..', 'src', 'stt-win.cs'), 'utf8');
+ok(/SpeechRecognitionEngine/.test(cs) && /RecognizeAsync/.test(cs) && /AudioLevelUpdated/.test(cs), 'C# 助手用 System.Speech 异步识别+音量采样');
+ok(/UTF8Encoding/.test(cs), 'C# 助手 UTF-8 输出（无控制台代码页乱码）');
+const build = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-desktop.js'), 'utf8');
+ok(/function buildWinSttHelper/.test(build) && /csc\.exe/.test(build) && /System\.Speech\.dll/.test(build), '构建脚本在 Windows 用 csc 编译助手');
+
+// ---- base64 输出 + 受限模式检测 ----
+ok(/ToBase64String\(\[System\.Text\.Encoding\]::UTF8\.GetBytes\(\$json\)\)/.test(src), 'PS 输出 base64(UTF-8 JSON) 规避代码页乱码');
+ok(/language mode\|ConstrainedLanguage\|not supported in this language/.test(src), '检测 PowerShell 受限语言模式');
+ok(/受限语言模式/.test(src) && /astra-stt-win\.exe/.test(src), '受限模式给出可读提示并指向编译助手');
+
+// ---- parseWinOutput 单元测试 ----
+const speech = require('../src/speech');
+const obj = { text: '打开系统设置', error: '', engine: 'system.speech', maxAudioLevel: 42 };
+const b64 = Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
+const parsed = speech.parseWinOutput(b64 + '\n');
+ok(parsed && parsed.text === '打开系统设置' && parsed.maxAudioLevel === 42, 'parseWinOutput 解码 base64 UTF-8 JSON（中文不乱码）');
+const plain = speech.parseWinOutput('{"text":"你好","error":""}\n');
+ok(plain && plain.text === '你好', 'parseWinOutput 回退解析原始 JSON 行');
+const errObj = { text: '', error: '麦克风没有声音信号', engine: '' };
+const parsedErr = speech.parseWinOutput(Buffer.from(JSON.stringify(errObj), 'utf8').toString('base64'));
+ok(parsedErr && parsedErr.error === '麦克风没有声音信号', 'parseWinOutput 解码 base64 错误对象');
+ok(speech.parseWinOutput('noise\nnot json') === null, 'parseWinOutput 噪声返回 null');
+
 console.log('\nWindows 语音诊断测试全部通过（' + passed + ' 项）');

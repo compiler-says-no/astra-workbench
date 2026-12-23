@@ -9,3 +9,6 @@ data/
 .Astra借鉴DeskDive优先级表.ref/
 Astra借鉴DeskDive优先级表.xlsx
 Astra借鉴DeskDive优先级表.pdf
+
+# Windows STT 助手编译产物（构建时生成）
+src/astra-stt-win.exe

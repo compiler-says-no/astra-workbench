@@ -25,6 +25,42 @@ function pickResultLine(out) {
   return null;
 }
 
+// 编译版 Windows STT 助手（独立 exe，绕开 PowerShell 受限语言模式）。随 win 包发布在 src/ 下。
+function findWinSttHelper() {
+  const candidates = [process.env.ASTRA_STT_WIN_BIN, path.join(__dirname, 'astra-stt-win.exe')].filter(Boolean);
+  return candidates.find((p) => { try { return fs.existsSync(p); } catch (_) { return false; } }) || null;
+}
+
+function transcribeWindowsHelper(bin, opts = {}) {
+  const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    let child;
+    const finish = (r) => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
+    try {
+      child = spawn(bin, [String(seconds), locale], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (e) {
+      return finish({ error: '无法启动语音识别助手：' + (e && e.message ? e.message : String(e)) });
+    }
+    const timer = setTimeout(() => { try { child.kill(); } catch (_) {} finish({ error: 'Windows 语音识别超时' }); }, (seconds + 25) * 1000);
+    child.stdout.on('data', (d) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d) => (err += d.toString('utf8')));
+    child.on('error', (e) => finish({ error: '无法启动语音识别助手：' + (e && e.message ? e.message : String(e)) }));
+    child.on('close', () => {
+      const j = pickResultLine(out);
+      if (j) {
+        if (j.error) return finish({ error: String(j.error) });
+        return finish({ text: String(j.text || '').trim() });
+      }
+      const detail = String(err || out || '').trim().slice(0, 200);
+      finish({ error: 'Windows 语音识别助手没有返回结果' + (detail ? '：' + detail : '') });
+    });
+  });
+}
+
 function transcribeWindows(opts = {}) {
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   const timeoutSec = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
@@ -122,8 +158,11 @@ if (-not $obj) {
   } catch { $winrtErr = $_.Exception.Message }
 }
 if (-not $obj) {
-  # 两个引擎都没识别出文本：按音量采样区分「麦克风无信号」和「有声音但识别不出」
-  if ($maxAudioLevel -lt 0) {
+  # 受限语言模式（企业 AppLocker/WDAC 策略）：Add-Type 被禁，两个引擎都加载不了
+  $clm = ($sysErr + ' ' + $winrtErr) -match 'language mode|ConstrainedLanguage|not supported in this language'
+  if ($clm) {
+    $hint = '此电脑的 PowerShell 处于受限语言模式（Constrained Language Mode，多由企业 AppLocker/WDAC 安全策略启用），系统语音识别引擎被禁止加载。请改用随包附带的语音识别助手（astra-stt-win.exe），或联系 IT 调整策略。'
+  } elseif ($maxAudioLevel -lt 0) {
     $hint = '没有找到可用的 ' + $locale + ' 桌面语音识别器，请到「设置 → 时间和语言 → 语言和区域 → 中文(中华人民共和国) → 语言选项 → 语音识别」下载语音识别语言包，并在「设置 → 隐私和安全性 → 语音」开启语音识别后重试。'
   } elseif ($maxAudioLevel -eq 0) {
     $hint = '麦克风没有声音信号：请确认默认录音设备是你要用的麦克风，并到「设置 → 隐私和安全性 → 麦克风」打开「麦克风访问」和「允许桌面应用访问麦克风」后重试。'
@@ -140,7 +179,13 @@ if (-not $obj) {
   if ($detail.Count -gt 0) { $msg = $msg + '（' + ($detail -join '；') + '）' }
   $obj = @{ text = ''; error = $msg; engine = '' }
 }
-Write-Output ($obj | ConvertTo-Json -Compress)
+# 输出 base64(UTF-8 JSON)：彻底规避控制台代码页（GBK/OEM）导致的中文乱码；失败时回退原始 JSON
+$json = ($obj | ConvertTo-Json -Compress)
+try {
+  Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($json)))
+} catch {
+  Write-Output $json
+}
 `;
   return new Promise((resolve) => {
     let out = '';
@@ -160,7 +205,7 @@ Write-Output ($obj | ConvertTo-Json -Compress)
     child.stderr.on('data', (d) => (err += d.toString('utf8')));
     child.on('error', (e) => finish({ error: 'Windows 语音识别不可用：' + e.message }));
     child.on('close', () => {
-      const j = parseJsonLine(out);
+      const j = parseWinOutput(out);
       if (j) {
         if (j.error) return finish({ error: String(j.error) });
         return finish({ text: String(j.text || '').trim() });
@@ -169,6 +214,19 @@ Write-Output ($obj | ConvertTo-Json -Compress)
       finish({ error: 'Windows 语音识别没有返回结果（可能缺少语音识别语言包）' + (detail ? '：' + detail : '') });
     });
   });
+}
+
+// Windows PS 输出解析：优先 base64(UTF-8 JSON)（规避控制台代码页乱码），回退原始 JSON 行
+function parseWinOutput(out) {
+  const lines = String(out || '').trim().split(/\r?\n/).filter(Boolean);
+  const last = lines[lines.length - 1] || '';
+  if (last && last[0] !== '{' && /^[A-Za-z0-9+/=]+$/.test(last)) {
+    try {
+      const j = JSON.parse(Buffer.from(last, 'base64').toString('utf8'));
+      if (j && typeof j === 'object' && ('error' in j || 'text' in j)) return j;
+    } catch (_) { /* 不是 base64 JSON，回退 */ }
+  }
+  return parseJsonLine(out);
 }
 
 function parseJsonLine(out) {
@@ -345,7 +403,11 @@ async function transcribe(opts = {}) {
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   if (opts.engine === 'whisper' && process.platform === 'darwin') return await transcribeWhisper({ seconds, locale, whisperModel: opts.whisperModel });
 
-  if (process.platform === 'win32') return await transcribeWindows({ seconds, locale });
+  if (process.platform === 'win32') {
+    const helper = findWinSttHelper();
+    if (helper) return await transcribeWindowsHelper(helper, { seconds, locale });
+    return await transcribeWindows({ seconds, locale });
+  }
   if (process.platform !== 'darwin') {
     return { error: '内置语音输入目前只支持 macOS 和 Windows；Linux 可以先在输入框打字。' };
   }
@@ -464,6 +526,6 @@ async function transcribeStream(opts = {}) {
   });
 }
 
-module.exports = { transcribe, transcribeStream, transcribeWhisper, transcribeWavFile };
+module.exports = { transcribe, transcribeStream, transcribeWhisper, transcribeWavFile, parseWinOutput, findWinSttHelper };
 // keep path require referenced for older node bundlers
 void path;

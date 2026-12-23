@@ -171,7 +171,44 @@ async function buildMac() {
   return dmg;
 }
 
+// 编译 Windows 语音识别助手（独立 exe，绕开 PowerShell 受限语言模式）。
+// 仅在 Windows 且有 .NET Framework csc.exe 时编译；macOS 上构建 win zip 时跳过（运行时回退 PowerShell）。
+function buildWinSttHelper() {
+  const src = path.join(ROOT, 'src', 'stt-win.cs');
+  const out = path.join(ROOT, 'src', 'astra-stt-win.exe');
+  if (!fs.existsSync(src)) return;
+  if (process.platform !== 'win32') {
+    console.log('  ⚠ 非 Windows 环境，跳过 STT 助手编译（win 包内不含 astra-stt-win.exe，运行时回退 PowerShell）');
+    return;
+  }
+  const cscCandidates = [
+    path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+  ];
+  const csc = cscCandidates.find((p) => fs.existsSync(p));
+  if (!csc) {
+    console.warn('  ⚠ 未找到 .NET Framework csc.exe，跳过 STT 助手编译');
+    return;
+  }
+  // System.Speech.dll 在 GAC，csc 按简单名不一定能解析；优先用参考 assemblies 完整路径
+  const refCandidates = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Reference Assemblies', 'Microsoft', 'Framework', '.NETFramework', 'v4.8', 'System.Speech.dll'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Reference Assemblies', 'Microsoft', 'Framework', '.NETFramework', 'v4.7.2', 'System.Speech.dll'),
+    'System.Speech.dll',
+  ];
+  const ref = refCandidates.find((p) => p === 'System.Speech.dll' || fs.existsSync(p));
+  try {
+    console.log('▶ 编译 Windows 语音识别助手（astra-stt-win.exe）…');
+    run(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + out, '/r:' + ref, src]);
+    console.log('  ✅ ' + out);
+  } catch (err) {
+    console.warn('  ⚠ STT 助手编译失败，win 包将回退 PowerShell：' + String(err.message || err).slice(0, 200));
+    try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch (_) {}
+  }
+}
+
 async function buildWin() {
+  buildWinSttHelper();
   console.log('\n▶ 构建 Windows (x64) 应用…');
   rmrf(path.join(DIST, `${APP_NAME}-win32-x64`));
   const paths = await packager({

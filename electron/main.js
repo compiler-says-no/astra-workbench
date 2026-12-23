@@ -20,6 +20,8 @@ const os = require('os');
 const { execFile, spawn } = require('child_process');
 const voicePref = require('../src/voice');
 const astraScreen = require('../src/screen');
+// 公司网络代理支持（与 server.js 一致；installProxyFetch 幂等）
+try { require('../src/proxy-fetch').installProxyFetch(); } catch (_) {}
 const { isRepeatedVoiceNoise, isActionableVoiceTask, voiceListenPrompt } = require('./voice-intent');
 
 const APP_NAME = 'Astra 工作台';

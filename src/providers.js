@@ -205,7 +205,11 @@ async function fetchCopilotJson(url, options, timeoutMs, ctx) {
   } catch (err) {
     clearTimeout(timer);
     if (err && err.name === 'AbortError') throw new Error((ctx || 'GitHub Copilot') + '请求超时，请检查网络');
-    throw new Error((ctx || 'GitHub Copilot') + '网络请求失败：' + (err && err.message ? err.message : String(err)));
+    const m = err && err.message ? err.message : String(err);
+    const proxyHint = /fetch failed|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|network|ECONNRESET|EPROTO|certificate/i.test(m)
+      ? '（若在公司网络/需要代理：设置环境变量 HTTPS_PROXY=http://代理地址:端口 后重启应用；Windows 也会自动读取系统代理）'
+      : '';
+    throw new Error((ctx || 'GitHub Copilot') + '网络请求失败：' + m + proxyHint);
   }
   clearTimeout(timer);
   let data = null;
