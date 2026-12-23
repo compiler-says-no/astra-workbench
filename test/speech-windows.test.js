@@ -46,6 +46,9 @@ ok(/SpeechRecognitionEngine/.test(cs) && /RecognizeAsync/.test(cs) && /AudioLeve
 ok(/UTF8Encoding/.test(cs), 'C# 助手 UTF-8 输出（无控制台代码页乱码）');
 const build = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build-desktop.js'), 'utf8');
 ok(/function buildWinSttHelper/.test(build) && /csc\.exe/.test(build) && /System\.Speech\.dll/.test(build), '构建脚本在 Windows 用 csc 编译助手');
+ok(/waveInGetNumDevs/.test(cs) && /waveInGetDevCapsW/.test(cs), 'C# 助手枚举录音设备（默认设备/静音诊断）');
+ok(/本机录音设备/.test(cs) && /测试麦克风/.test(cs), '无信号错误包含设备清单与「声音设置 → 输入」分步指引');
+ok(/AudioSignalProblemOccurred/.test(cs), 'C# 助手采集音频信号问题事件');
 
 // ---- base64 输出 + 受限模式检测 ----
 ok(/ToBase64String\(\[System\.Text\.Encoding\]::UTF8\.GetBytes\(\$json\)\)/.test(src), 'PS 输出 base64(UTF-8 JSON) 规避代码页乱码');
