@@ -1026,7 +1026,14 @@ function decodeEntities(s) {
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => {
+      const cp = parseInt(n, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_, n) => {
+      const cp = Number(n);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
 }
 
 function htmlToText(html) {
@@ -1075,51 +1082,159 @@ async function webFetchTool(url) {
   }
 }
 
+const SEARCH_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36';
+
+async function fetchSearchPage(url, headers, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
+  try {
+    const res = await fetch(url, { signal: controller.signal, headers });
+    const html = await res.text();
+    return { status: res.status, html };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractSearchHref(attrs) {
+  const m = String(attrs || '').match(/href\s*=\s*["']([^"']+)["']/i);
+  return m ? m[1] : '';
+}
+
+function normalizeSearchLink(link) {
+  let l = String(link || '').trim();
+  const uddg = l.match(/[?&]uddg=([^&]+)/);
+  if (uddg) {
+    try {
+      l = decodeURIComponent(uddg[1]);
+    } catch (_) {
+      /* ignore */
+    }
+  }
+  if (l.startsWith('//')) l = 'https:' + l;
+  return l;
+}
+
+// DuckDuckGo html 版解析（result__a / result__snippet）
+function parseDuckHtmlResults(html, want) {
+  const snippets = [];
+  const sre = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
+  let sm;
+  while ((sm = sre.exec(html)) && snippets.length < 30) {
+    snippets.push(htmlToText(sm[1]).replace(/\s+/g, ' ').trim());
+  }
+  const out = [];
+  const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
+  let m;
+  let idx = 0;
+  while ((m = re.exec(html)) && out.length < want) {
+    out.push({
+      title: htmlToText(m[2]).replace(/\s+/g, ' ').trim(),
+      link: normalizeSearchLink(m[1]),
+      snippet: snippets[idx] || '',
+    });
+    idx += 1;
+  }
+  return out;
+}
+
+// DuckDuckGo html 版：同一 IP 连续快速请求会返回 HTTP 202 反爬挑战页（页面无结果可解析）
+async function searchDuckHtml(q, want) {
+  const r = await fetchSearchPage(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+    'User-Agent': SEARCH_UA,
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  });
+  return { status: r.status, results: r.status === 200 ? parseDuckHtmlResults(r.html, want) : [] };
+}
+
+// DuckDuckGo lite 版解析（result-link / result-snippet，属性顺序不固定）
+function parseDuckLiteResults(html, want) {
+  const snippets = [];
+  const sre = /<td[^>]*result-snippet[^>]*>([\s\S]*?)<\/td>/g;
+  let sm;
+  while ((sm = sre.exec(html)) && snippets.length < 30) {
+    snippets.push(htmlToText(sm[1]).replace(/\s+/g, ' ').trim());
+  }
+  const out = [];
+  const re = /<a\s+([^>]*result-link[^>]*)>([\s\S]*?)<\/a>/g;
+  let m;
+  let idx = 0;
+  while ((m = re.exec(html)) && out.length < want) {
+    out.push({
+      title: htmlToText(m[2]).replace(/\s+/g, ' ').trim(),
+      link: normalizeSearchLink(extractSearchHref(m[1])),
+      snippet: snippets[idx] || '',
+    });
+    idx += 1;
+  }
+  return out;
+}
+
+async function searchDuckLite(q, want) {
+  const r = await fetchSearchPage(`https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`, {
+    'User-Agent': SEARCH_UA,
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  });
+  return { status: r.status, results: r.status === 200 ? parseDuckLiteResults(r.html, want) : [] };
+}
+
+// Bing 网页版解析（b_algo 块）
+function parseBingResults(html, want) {
+  const blocks = html.split(/<li class="b_algo"/i).slice(1);
+  const out = [];
+  for (const b of blocks) {
+    if (out.length >= want) break;
+    const am = b.match(/<h2[^>]*>\s*<a\s+([^>]*)>([\s\S]*?)<\/a>/i) || b.match(/<a\s+([^>]*)>([\s\S]*?)<\/a>/i);
+    if (!am) continue;
+    const link = normalizeSearchLink(extractSearchHref(am[1]));
+    if (!/^https?:/i.test(link)) continue;
+    const pm = b.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+    out.push({
+      title: htmlToText(am[2]).replace(/\s+/g, ' ').trim(),
+      link,
+      snippet: pm ? htmlToText(pm[1]).replace(/\s+/g, ' ').trim() : '',
+    });
+  }
+  return out;
+}
+
+async function searchBing(q, want) {
+  const r = await fetchSearchPage(
+    `https://www.bing.com/search?q=${encodeURIComponent(q)}&count=${Math.max(want, 10)}`,
+    {
+      'User-Agent': SEARCH_UA,
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    }
+  );
+  return { status: r.status, results: r.status === 200 ? parseBingResults(r.html, want) : [] };
+}
+
 async function webSearchTool(query, count) {
   const q = String(query || '').trim();
   if (!q) return '错误：query 不能为空';
   const want = Math.min(Math.max(Number(count) || 6, 1), 10);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
-  try {
-    const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
-        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      },
-    });
-    clearTimeout(timer);
-    const html = await res.text();
-    const results = [];
-    const re = /<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g;
-    let m;
-    const snippets = [];
-    const sre = /class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
-    let sm;
-    while ((sm = sre.exec(html)) && snippets.length < 30) {
-      snippets.push(htmlToText(sm[1]).replace(/\s+/g, ' ').trim());
+  const backends = [
+    ['duckduckgo', searchDuckHtml],
+    ['duckduckgo-lite', searchDuckLite],
+    ['bing', searchBing],
+  ];
+  const tried = [];
+  for (const [name, fn] of backends) {
+    try {
+      const r = await fn(q, want);
+      tried.push(`${name} HTTP ${r.status} 0 条`);
+      if (r.results.length) {
+        return clip(
+          r.results.map((x, i) => `${i + 1}. ${x.title}\n   ${x.link}\n   ${x.snippet}`).join('\n\n'),
+          12000
+        );
+      }
+    } catch (err) {
+      tried.push(`${name} ${err.name === 'AbortError' ? '超时' : err.message}`);
     }
-    let idx = 0;
-    while ((m = re.exec(html)) && results.length < want) {
-      let link = m[1];
-      const uddg = link.match(/[?&]uddg=([^&]+)/);
-      if (uddg) link = decodeURIComponent(uddg[1]);
-      if (link.startsWith('//')) link = 'https:' + link;
-      const title = htmlToText(m[2]).replace(/\s+/g, ' ').trim();
-      const snippet = snippets[idx] || '';
-      results.push(`${results.length + 1}. ${title}\n   ${link}\n   ${snippet}`);
-      idx += 1;
-    }
-    if (!results.length) {
-      return `没有搜索到相关结果（HTTP ${res.status}）。如果网络受限，可以改用 web_fetch 直接抓取指定网址。`;
-    }
-    return clip(results.join('\n\n'), 12000);
-  } catch (err) {
-    clearTimeout(timer);
-    return `搜索失败：${err.name === 'AbortError' ? '超时' : err.message}。可尝试改用 web_fetch 直接抓取网址。`;
   }
+  return `没有搜索到相关结果（${tried.join('；')}）。如果网络受限，可以改用 web_fetch 直接抓取指定网址。`;
 }
 
 /* ------------------------------ 执行入口 ------------------------------ */
