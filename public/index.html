@@ -140,6 +140,14 @@
         <div class="modal-body settings-body">
           <section class="sec settings-sec active" data-panel="model">
             <div class="sec-title">模型配置 <span class="sec-sub">API Key 只保存在你本机浏览器里</span></div>
+            <div class="recipe-bar">
+              <span class="recipe-label">工作配方</span>
+              <select id="recipeSelect" aria-label="选择工作配方"></select>
+              <button id="recipeApply" class="btn" type="button">套用配方</button>
+              <button id="recipeSave" class="btn" type="button">存为当前配方</button>
+              <button id="recipeDelete" class="btn danger-ghost" type="button">删除配方</button>
+              <span id="recipeStatus" class="pf-hint"></span>
+            </div>
             <div id="profileTabs" class="profile-tabs"></div>
             <div class="form-grid">
               <label>显示名称

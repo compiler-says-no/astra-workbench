@@ -4,6 +4,8 @@
 /* ------------------------------ 常量与预设 ------------------------------ */
 
 const LS_KEY = 'astra_workbench_v1';
+const RECIPE_KEY = 'astra.recipes.v1';
+const RECIPE_SETTING_FIELDS = ['autoApprove', 'agentMode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist'];
 
 const PRESETS = {
   copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
@@ -209,6 +211,11 @@ const el = {
   testResult: $('testResult'),
   presetSelect: $('presetSelect'),
   addProfile: $('addProfile'),
+  recipeSelect: $('recipeSelect'),
+  recipeApply: $('recipeApply'),
+  recipeSave: $('recipeSave'),
+  recipeDelete: $('recipeDelete'),
+  recipeStatus: $('recipeStatus'),
   setWorkspace: $('setWorkspace'),
   setSystemExtra: $('setSystemExtra'),
   setMaxRounds: $('setMaxRounds'),
@@ -925,6 +932,68 @@ function renderAll() {
   renderTopbar();
   renderChat();
   updateComposer();
+}
+
+/* ------------------------------ 工作配方（本地 Preset） ------------------------------ */
+
+function loadRecipes() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RECIPE_KEY) || '[]');
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRecipes(list) {
+  try {
+    localStorage.setItem(RECIPE_KEY, JSON.stringify(list));
+  } catch (_) {
+    /* 存储空间满时忽略 */
+  }
+}
+
+function collectRecipeSnapshot(name) {
+  const s = state.settings;
+  const settings = {};
+  for (const f of RECIPE_SETTING_FIELDS) settings[f] = s[f];
+  return {
+    id: 'rc_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    name: name || '未命名配方',
+    profileId: state.activeProfileId || '',
+    lightProfileId: s.lightProfileId || '',
+    settings,
+  };
+}
+
+function refreshRecipeOptions(activeId) {
+  if (!el.recipeSelect) return;
+  const list = loadRecipes();
+  el.recipeSelect.innerHTML = '<option value="">— 选择配方 —</option>' +
+    list.map((r) => `<option value="${esc(r.id)}">${esc(r.name || '未命名配方')}</option>`).join('');
+  if (activeId) el.recipeSelect.value = activeId;
+}
+
+function applyRecipe(recipe) {
+  if (!recipe) return false;
+  if (recipe.profileId && state.profiles.some((p) => p.id === recipe.profileId)) {
+    state.activeProfileId = recipe.profileId;
+  }
+  if (recipe.settings && typeof recipe.settings === 'object') {
+    for (const f of RECIPE_SETTING_FIELDS) {
+      if (f in recipe.settings) state.settings[f] = recipe.settings[f];
+    }
+  }
+  if ('lightProfileId' in recipe) state.settings.lightProfileId = recipe.lightProfileId || '';
+  save();
+  renderAll();
+  const settingsModal = document.getElementById('settingsModal');
+  if (settingsModal && !settingsModal.classList.contains('hidden')) openSettings();
+  return true;
+}
+
+function currentRecipeById(id) {
+  return loadRecipes().find((r) => r.id === id) || null;
 }
 
 function updateComposer() {
@@ -2482,6 +2551,7 @@ function openSettings() {
   loadBridgeClients();
   EDITING_PROFILE_ID = state.activeProfileId || (state.profiles[0] && state.profiles[0].id);
   renderProfileTabs();
+  refreshRecipeOptions();
   loadProfileForm(state.profiles.find((p) => p.id === EDITING_PROFILE_ID));
   el.setWorkspace.value = workspace();
   el.setSystemExtra.value = state.settings.systemExtra || '';
@@ -3067,6 +3137,32 @@ function bindEvents() {
     renderProfileTabs();
     loadProfileForm(np);
     toast(preset.type === 'copilot' ? `已添加「${name}」，点击「使用 GitHub 账号登录」授权即可` : `已添加「${name}」，填写 API Key 后点保存即可`);
+  });
+
+  // 工作配方（本地 Preset）
+  if (el.recipeApply) el.recipeApply.addEventListener('click', () => {
+    const r = currentRecipeById(el.recipeSelect.value);
+    if (!r) { toast('请先选择一个配方'); return; }
+    applyRecipe(r);
+    toast(`已套用配方「${r.name}」`);
+  });
+  if (el.recipeSave) el.recipeSave.addEventListener('click', () => {
+    const name = window.prompt('配方名称（例如：写作 / 编码 / 桌面操作）', '我的配方');
+    if (name === null) return;
+    const list = loadRecipes();
+    const recipe = collectRecipeSnapshot(name.trim() || '未命名配方');
+    list.push(recipe);
+    saveRecipes(list);
+    refreshRecipeOptions(recipe.id);
+    toast(`已保存配方「${recipe.name}」`);
+  });
+  if (el.recipeDelete) el.recipeDelete.addEventListener('click', () => {
+    const r = currentRecipeById(el.recipeSelect.value);
+    if (!r) { toast('请先选择要删除的配方'); return; }
+    if (!window.confirm(`确定删除配方「${r.name}」？`)) return;
+    saveRecipes(loadRecipes().filter((x) => x.id !== r.id));
+    refreshRecipeOptions();
+    toast('已删除配方');
   });
 
   el.saveSettings.addEventListener('click', () => {

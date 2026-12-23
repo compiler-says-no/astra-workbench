@@ -9,6 +9,7 @@ const browser = require('./browser');
 const mcp = require('./mcp');
 const projectInsight = require('./project-insight');
 const systemControl = require('./system-control');
+const mailCalendar = require('./mail-calendar');
 const skills = require('./skills/builtin');
 const recordFlow = require('./record-flow');
 const interpretation = require('./interpretation');
@@ -191,7 +192,7 @@ const TOOLS = [
   {
     name: 'screenshot',
     description:
-      '截取当前整个屏幕并返回截图图片和图像尺寸（宽 x 高，像素）。需要看屏幕、操作桌面软件时第一步先调用它。之后 mouse_click 的 x、y 坐标就使用这张截图的像素坐标（左上角为 0,0）。可选传 x、y、width、height 只截取屏幕的一部分（用于放大查看某个区域，省流量）；区域截图的返回说明会写明图中坐标如何换算成整屏坐标。传 ocr=true 时会额外对截图做文字识别（OCR），适合不支持看图的模型。',
+      '截取当前整个屏幕并返回截图图片和图像尺寸（宽 x 高，像素）。需要看屏幕、操作桌面软件时第一步先调用它。之后 mouse_click 的 x、y 坐标就使用这张截图的像素坐标（左上角为 0,0）。可选传 x、y、width、height 只截取屏幕的一部分（用于放大查看某个区域，省流量）；区域截图的返回说明会写明图中坐标如何换算成整屏坐标。多显示器时传 display（显示器序号，从 0 开始）截取指定显示器；bounds 可直接传 {x,y,width,height} 窗口区域。传 ocr=true 时会额外对截图做文字识别（OCR），适合不支持看图的模型。',
     risky: false,
     parameters: {
       type: 'object',
@@ -200,6 +201,8 @@ const TOOLS = [
         y: { type: 'integer', description: '可选，区域左上角纵坐标（截图像素）' },
         width: { type: 'integer', description: '可选，区域宽度（像素，最小 8）' },
         height: { type: 'integer', description: '可选，区域高度（像素，最小 8）' },
+        display: { type: 'integer', description: '可选，多显示器时指定显示器序号（从 0 开始），默认主屏' },
+        bounds: { type: 'object', description: '可选，窗口/区域矩形 {x,y,width,height}，与 x/y/width/height 二选一' },
         ocr: { type: 'boolean', description: '可选，是否对截图做文字识别（OCR）并返回识别文字' },
       },
       required: [],
@@ -252,6 +255,33 @@ const TOOLS = [
       },
       required: ['from_x', 'from_y', 'to_x', 'to_y'],
     },
+  },
+  {
+    name: 'mouse_drag_path',
+    description:
+      '沿一条多点折线轨迹拖拽鼠标（用于画曲线、绕开遮挡、沿路径拖动）。points 为坐标点数组，至少 2 个：[{x,y}, {x,y}, ...]，首尾为起终点，中间为途经点。坐标使用最近一次 screenshot 的像素坐标。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        points: {
+          type: 'array',
+          description: '轨迹坐标点数组，至少 2 个',
+          items: {
+            type: 'object',
+            properties: { x: { type: 'number' }, y: { type: 'number' } },
+            required: ['x', 'y'],
+          },
+        },
+      },
+      required: ['points'],
+    },
+  },
+  {
+    name: 'list_displays',
+    description: '枚举本机所有显示器（序号、边界坐标和宽高），用于多显示器场景下选择截图或定位跨屏窗口。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'type_text',
@@ -654,6 +684,36 @@ const TOOLS = [
     description: '把文本写入系统剪贴板，便于跨应用粘贴。',
     risky: false,
     parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  },
+  {
+    name: 'mail_compose',
+    description: '在本机邮件客户端新建一封邮件草稿（填好收件人/抄送/主题/正文），不会自动发送；发送需用户在客户端内确认。macOS 走 Mail.app，其他系统走系统默认邮件客户端 mailto。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        to: { type: 'string', description: '收件人邮箱，多个用逗号分隔' },
+        cc: { type: 'string', description: '抄送邮箱，多个用逗号分隔' },
+        subject: { type: 'string', description: '邮件主题' },
+        body: { type: 'string', description: '邮件正文' },
+      },
+    },
+  },
+  {
+    name: 'calendar_create',
+    description: '在本机日历新建一个日程。macOS 直接写入 Calendar.app；Windows/Linux 无统一原生日历通道，会把日程摘要复制到剪贴板并打开日历应用，需手动新建。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '日程标题' },
+        start: { type: 'string', description: '开始时间，建议格式 YYYY-MM-DD HH:MM' },
+        end: { type: 'string', description: '结束时间，留空默认 1 小时后' },
+        location: { type: 'string', description: '地点' },
+        notes: { type: 'string', description: '备注' },
+      },
+      required: ['title', 'start'],
+    },
   },
   {
     name: 'browser_tabs',
@@ -1357,7 +1417,7 @@ async function executeTool(name, args, workspace) {
       }
       case 'screenshot': {
         const region = a.width && a.height ? { x: a.x, y: a.y, width: a.width, height: a.height } : null;
-        const r = await screen.screenshot(region);
+        const r = await screen.screenshot({ region, display: a.display, bounds: a.bounds || null });
         if (r.error) return { error: r.error };
         let text = r.result;
         if (a.ocr && r.images && r.images[0]) {
@@ -1397,6 +1457,13 @@ async function executeTool(name, args, workspace) {
       case 'mouse_drag': {
         const r = await screen.drag(a.from_x, a.from_y, a.to_x, a.to_y);
         return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'mouse_drag_path': {
+        const r = await screen.dragPath(a.points);
+        return r.error ? { error: r.error } : { result: r.result };
+      }
+      case 'list_displays': {
+        return await screen.listDisplays();
       }
       case 'type_text': {
         const r = await screen.typeText(a.text);
@@ -1707,6 +1774,12 @@ async function executeTool(name, args, workspace) {
         const r = await screen.writeClipboard(a.text === undefined ? '' : String(a.text));
         if (r.error) return { error: r.error };
         return { result: `已写入剪贴板（${String(a.text || '').length} 字符）` };
+      }
+      case 'mail_compose': {
+        return await mailCalendar.composeMail(a);
+      }
+      case 'calendar_create': {
+        return await mailCalendar.createCalendar(a);
       }
       case 'browser_tabs': {
         const r = await screen.browserTabs(a.action || 'list', a);

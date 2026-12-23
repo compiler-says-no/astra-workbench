@@ -455,12 +455,137 @@ function buildXlsx(text) {
   ]);
 }
 
+function splitPptSlides(text) {
+  const raw = String(text || '').replace(/\r\n/g, '\n').trim();
+  if (!raw) return [{ title: '', body: [] }];
+  let chunks;
+  if (/\n---\n/.test(raw)) chunks = raw.split(/\n---\n/);
+  else chunks = raw.split(/(?=^#\s+)/m);
+  const slides = [];
+  for (const chunk of chunks) {
+    const lines = chunk.split('\n');
+    let title = '';
+    const body = [];
+    const firstIdx = lines.findIndex((l) => /^#\s+/.test(l.trim()));
+    if (firstIdx >= 0) {
+      title = lines[firstIdx].replace(/^#\s+/, '').trim();
+      lines.forEach((l, i) => { if (i !== firstIdx) body.push(l); });
+    } else {
+      title = (lines[0] || '').trim();
+      body.push(...lines.slice(1));
+    }
+    const cleanedBody = body
+      .map((l) => l.replace(/^\s*[-*]\s+/, '').replace(/^##+\s+/, '').trim())
+      .filter((l) => l !== '');
+    if (title || cleanedBody.length) slides.push({ title, body: cleanedBody });
+  }
+  return slides.length ? slides : [{ title: '', body: [] }];
+}
+
+function buildPptx(text) {
+  const slides = splitPptSlides(text);
+  const slideEntries = [];
+  const slideRels = [];
+  slides.forEach((slide, i) => {
+    const bodyParas = slide.body
+      .map((line) => `<a:p><a:r><a:rPr lang="zh-CN" sz="2000"/><a:t xml:space="preserve">${encodeXml(line)}</a:t></a:r></a:p>`)
+      .join('');
+    const slideXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+      'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+      'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+      '<p:cSld><p:spTree>' +
+      '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>' +
+      '<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>' +
+      '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="685800" y="457200"/><a:ext cx="10820400" cy="1280160"/></a:xfrm></p:spPr>' +
+      `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="zh-CN" sz="3200" b="1"/><a:t xml:space="preserve">${encodeXml(slide.title)}</a:t></a:r></a:p></p:txBody></p:sp>` +
+      '<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content 2"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>' +
+      '<p:spPr><a:xfrm><a:off x="685800" y="1905000"/><a:ext cx="10820400" cy="4267200"/></a:xfrm></p:spPr>' +
+      `<p:txBody><a:bodyPr/><a:lstStyle/>${bodyParas}</p:txBody></p:sp>` +
+      '</p:spTree></p:cSld></p:sld>';
+    slideEntries.push({ name: `ppt/slides/slide${i + 1}.xml`, data: slideXml });
+    slideRels.push(`<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`);
+  });
+  const sldIdLst = slides.map((_, i) => `<p:sldId id="${i + 2}" r:id="rId${i + 1}"/>`).join('');
+  const presRels = slides.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i + 1}.xml"/>`).join('');
+  const presentationXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">' +
+    `<p:sldIdLst>${sldIdLst}</p:sldIdLst></p:presentation>`;
+  const presRelsXml =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    `${presRels}</Relationships>`;
+  const contentTypes =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>' +
+    slideRels.join('') +
+    '</Types>';
+  const rels =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>' +
+    '</Relationships>';
+  return zipWrite([
+    { name: '[Content_Types].xml', data: contentTypes },
+    { name: '_rels/.rels', data: rels },
+    { name: 'ppt/presentation.xml', data: presentationXml },
+    { name: 'ppt/_rels/presentation.xml.rels', data: presRelsXml },
+    ...slideEntries,
+  ]);
+}
+
 function htmlFromText(text) {
   return (
     '<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-size:12pt;line-height:1.7;padding:24px;}pre{white-space:pre-wrap;font-family:inherit;}</style></head><body><pre>' +
     encodeXml(String(text || '')) +
     '</pre></body></html>'
   );
+}
+
+function findPdfBrowser() {
+  if (process.platform === 'win32') {
+    const pf = process.env['ProgramFiles'] || 'C:\\Program Files';
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const candidates = [
+      path.join(pf, 'Microsoft\\Edge\\Application\\msedge.exe'),
+      path.join(pf86, 'Microsoft\\Edge\\Application\\msedge.exe'),
+      path.join(pf, 'Google\\Chrome\\Application\\chrome.exe'),
+      path.join(pf86, 'Google\\Chrome\\Application\\chrome.exe'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  }
+  if (process.platform === 'darwin') {
+    const candidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || null;
+  }
+  for (const bin of ['chromium', 'chromium-browser', 'google-chrome', 'msedge']) {
+    const r = spawnSync('sh', ['-c', `command -v ${bin}`], { encoding: 'utf8' });
+    if (r.status === 0 && String(r.stdout || '').trim()) return String(r.stdout).trim();
+  }
+  return null;
+}
+
+function pdfViaHeadlessBrowser(filePath, html) {
+  const browser = findPdfBrowser();
+  if (!browser) return { ok: false, error: '未在本机找到 Chrome / Edge，无法由浏览器打印 PDF' };
+  const tmpHtml = path.join(require('os').tmpdir(), `astra-pdf-${Date.now()}.html`);
+  fs.writeFileSync(tmpHtml, html, 'utf8');
+  const args = ['--headless', '--disable-gpu', '--no-sandbox', `--print-to-pdf=${filePath}`, '--print-to-pdf-no-header', tmpHtml];
+  const r = spawnSync(browser, args, { encoding: 'utf8', timeout: 30000 });
+  try { fs.unlinkSync(tmpHtml); } catch (_) { /* ignore */ }
+  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 100) return { ok: true };
+  return { ok: false, error: String(r.stderr || r.stdout || 'headless 未产出 PDF').slice(0, 200) };
 }
 
 function createDocument(filePath, content, format) {
@@ -480,32 +605,37 @@ function createDocument(filePath, content, format) {
       return { result: `已生成 Excel 表格 ${filePath}（xlsx，内容按行/制表符或逗号分列）` };
     }
     if (fmt === 'pdf') {
-      if (process.platform !== 'darwin') {
-        return { error: '当前系统暂不支持直接生成 PDF（macOS 可用）；可以先生成 docx 或 html，再另存为 PDF' };
-      }
       const plain = String(content || '')
         .replace(/^#{1,6}\s*/gm, '')
         .replace(/\*\*(.+?)\*\*/g, '$1');
-      const tmpTxt = path.join(require('os').tmpdir(), `astra-doc-${Date.now()}.txt`);
-      fs.writeFileSync(tmpTxt, plain, 'utf8');
-      const r = runSwiftTool('pdf-gen-mac.swift', 'astra-pdfgen', [filePath, tmpTxt]);
-      try {
-        fs.unlinkSync(tmpTxt);
-      } catch (_) {
-        /* ignore */
+      if (process.platform === 'darwin') {
+        const tmpTxt = path.join(require('os').tmpdir(), `astra-doc-${Date.now()}.txt`);
+        fs.writeFileSync(tmpTxt, plain, 'utf8');
+        const r = runSwiftTool('pdf-gen-mac.swift', 'astra-pdfgen', [filePath, tmpTxt]);
+        try {
+          fs.unlinkSync(tmpTxt);
+        } catch (_) {
+          /* ignore */
+        }
+        if (r.ok && fs.existsSync(filePath) && fs.statSync(filePath).size > 100) {
+          return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）` };
+        }
+        return { error: 'PDF 生成失败：' + String((r && r.error) || '未知错误').slice(0, 200) + '（可改用 docx）' };
       }
+      const r = pdfViaHeadlessBrowser(filePath, htmlFromText(plain));
       if (r.ok && fs.existsSync(filePath) && fs.statSync(filePath).size > 100) {
         return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）` };
       }
-      return { error: 'PDF 生成失败：' + String((r && r.error) || '未知错误').slice(0, 200) + '（可改用 docx）' };
+      return { error: '当前系统未能生成 PDF：' + String(r.error || '未知错误') + '（可先生成 docx/html，再另存为 PDF）' };
     }
     if (fmt === 'pptx') {
-      return { error: '暂不支持直接生成 pptx（可先读 pptx，生成请用 docx/xlsx/pdf/md）' };
+      fs.writeFileSync(filePath, buildPptx(content));
+      return { result: `已生成 PPT 演示 ${filePath}（pptx；# 标题分页，--- 分隔幻灯片）` };
     }
-    return { error: `不支持的文档格式：${fmt}（支持 md/txt/html/csv/json、docx、xlsx、pdf）` };
+    return { error: `不支持的文档格式：${fmt}（支持 md/txt/html/csv/json、docx、xlsx、pptx、pdf）` };
   } catch (err) {
     return { error: '生成文档失败：' + (err.message || err) };
   }
 }
 
-module.exports = { readDocument, createDocument, zipRead, zipWrite, buildDocx, buildXlsx, readDocx, readXlsx, readPptx };
+module.exports = { readDocument, createDocument, zipRead, zipWrite, buildDocx, buildXlsx, buildPptx, readDocx, readXlsx, readPptx };

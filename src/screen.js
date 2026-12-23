@@ -187,18 +187,68 @@ async function macBounds() {
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
 }
 
-async function screenshotMac(region) {
+async function macListDisplays() {
+  const script = `
+ObjC.import('CoreGraphics');
+var n = $.CGDisplayCount(0);
+var ids = Ref();
+$.CGGetActiveDisplayList(n, ids, Ref());
+var out = [];
+for (var i = 0; i < n; i++) {
+  var id = ids[i];
+  var b = $.CGDisplayBounds(id);
+  out.push({ id: String(id), index: i, x: Math.round(b.origin.x), y: Math.round(b.origin.y), w: Math.round(b.size.width), h: Math.round(b.size.height) });
+}
+JSON.stringify(out);`;
+  const r = await runCmd('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 8000 });
+  const out = String(r.stdout || '').trim();
+  try {
+    const arr = JSON.parse(out);
+    if (Array.isArray(arr) && arr.length) return arr;
+  } catch (_) { /* 落到单屏兜底 */ }
+  const b = await macBounds();
+  return b ? [{ index: 0, ...b }] : [];
+}
+
+async function listDisplays() {
+  if (IS_MAC) {
+    const displays = await macListDisplays();
+    return { result: `共检测到 ${displays.length} 个显示器`, displays };
+  }
+  if (IS_WIN) {
+    const r = await psRun(
+      "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { $b=$_.Bounds; Write-Output ($b.X.ToString()+','+$b.Y.ToString()+','+$b.Width.ToString()+','+$b.Height.ToString()+','+$_.DeviceName) }",
+      {},
+      8000
+    );
+    const displays = String(r.stdout || '').trim().split(/\r?\n/).filter(Boolean).map((line, i) => {
+      const p = line.split(',');
+      return { index: i, x: Number(p[0]) || 0, y: Number(p[1]) || 0, w: Number(p[2]) || 0, h: Number(p[3]) || 0, device: p[4] || '' };
+    }).filter((d) => d.w > 0 && d.h > 0);
+    if (displays.length) return { result: `共检测到 ${displays.length} 个显示器`, displays };
+    const s = await screenSize();
+    return { result: '检测到 1 个显示器', displays: [{ index: 0, x: 0, y: 0, w: s.w, h: s.h }] };
+  }
+  if (IS_LINUX) {
+    const g = await x11.monitorGeometry();
+    if (g) return { result: '检测到 1 个显示器', displays: [{ index: 0, x: 0, y: 0, w: g.width, h: g.height }] };
+  }
+  return { error: '当前系统暂不支持枚举显示器' };
+}
+
+async function screenshotMac(region, opts = {}) {
   const dir = shotDir();
   const stamp = Date.now();
   const png = path.join(dir, `shot-${stamp}.png`);
   const jpg = path.join(dir, `shot-${stamp}.jpg`);
 
   const hasRegion = region && region.w > 0 && region.h > 0;
+  const dispNum = opts.display != null ? Math.max(1, toInt(opts.display, 0) + 1) : 1;
   let r;
   if (hasRegion) {
     r = await runCmd('screencapture', ['-x', '-R', `${region.x},${region.y},${region.w},${region.h}`, png], { timeout: 15000 });
   } else {
-    r = await runCmd('screencapture', ['-x', '-D', '1', png], { timeout: 15000 });
+    r = await runCmd('screencapture', ['-x', '-D', String(dispNum), png], { timeout: 15000 });
   }
   if (r.code !== 0 || !fs.existsSync(png)) {
     r = await runCmd('screencapture', ['-x', png], { timeout: 15000 });
@@ -311,6 +361,53 @@ if (!$.AXIsProcessTrusted()) {
   if (res.error) return res;
   await sleep(50);
   return { result: `已从 (${toInt(x1, 0)}, ${toInt(y1, 0)}) 拖拽到 (${toInt(x2, 0)}, ${toInt(y2, 0)})` };
+}
+
+function normalizeDragPoints(points) {
+  if (!Array.isArray(points)) return [];
+  return points
+    .map((p) => {
+      if (p && typeof p === 'object') return { x: toInt(p.x, Number(p.fromX)), y: toInt(p.y, Number(p.fromY)) };
+      return null;
+    })
+    .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+    .map((p) => ({ x: p.x, y: p.y }));
+}
+
+async function macDragPath(points) {
+  const pts = normalizeDragPoints(points);
+  if (pts.length < 2) return { error: '轨迹拖拽至少需要 2 个坐标点（[{x,y}, ...]）' };
+  const script = `
+ObjC.import('ApplicationServices');
+ObjC.import('CoreGraphics');
+if (!$.AXIsProcessTrusted()) {
+  JSON.stringify({ error: 'NO_AX' });
+} else {
+  var pts = ${JSON.stringify(pts)};
+  function post(t, x, y) {
+    var e = $.CGEventCreateMouseEvent(null, t, $.CGPointMake(x, y), 0);
+    $.CGEventPost(0, e);
+  }
+  post(5, pts[0].x, pts[0].y); delay(0.06);
+  post(1, pts[0].x, pts[0].y); delay(0.08);
+  for (var s = 0; s < pts.length - 1; s++) {
+    var a = pts[s], b = pts[s + 1];
+    for (var i = 1; i <= 6; i++) {
+      var x = Math.round(a.x + (b.x - a.x) * i / 6);
+      var y = Math.round(a.y + (b.y - a.y) * i / 6);
+      post(6, x, y); delay(0.012);
+    }
+  }
+  post(6, pts[pts.length - 1].x, pts[pts.length - 1].y); delay(0.05);
+  post(2, pts[pts.length - 1].x, pts[pts.length - 1].y); delay(0.05);
+  JSON.stringify({ ok: true });
+}`;
+  const r = await runCmd('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 20000 });
+  const res = parseJxaResult(r, '轨迹拖拽');
+  if (res.error) return res;
+  await sleep(50);
+  const last = pts[pts.length - 1];
+  return { result: `已沿 ${pts.length} 个坐标点完成轨迹拖拽：起 (${pts[0].x}, ${pts[0].y}) → 终 (${last.x}, ${last.y})` };
 }
 
 function parseJxaResult(r, actionName) {
@@ -592,6 +689,39 @@ public class AstraDrag {
   return { result: `已从 (${toInt(x1, 0)}, ${toInt(y1, 0)}) 拖拽到 (${toInt(x2, 0)}, ${toInt(y2, 0)})` };
 }
 
+async function winDragPath(points) {
+  const pts = normalizeDragPoints(points);
+  if (pts.length < 2) return { error: '轨迹拖拽至少需要 2 个坐标点（[{x,y}, ...]）' };
+  const xs = pts.map((p) => p.x).join(',');
+  const ys = pts.map((p) => p.y).join(',');
+  const n = pts.length;
+  const script = `
+${PS_MOUSE_TYPE}
+AstraMouse.SetProcessDPIAware();
+$xs = @(${xs}); $ys = @(${ys});
+AstraMouse.SetCursorPos($xs[0], $ys[0]);
+Start-Sleep -Milliseconds 90;
+AstraMouse.mouse_event(0x0002u, 0, 0, 0, [UIntPtr]::Zero);
+Start-Sleep -Milliseconds 80;
+for ($s = 0; $s -lt ${n} - 1; $s++) {
+  for ($i = 1; $i -le 6; $i++) {
+    $x = [int]($xs[$s] + ($xs[$s + 1] - $xs[$s]) * $i / 6);
+    $y = [int]($ys[$s] + ($ys[$s + 1] - $ys[$s]) * $i / 6);
+    AstraMouse.SetCursorPos($x, $y);
+    AstraMouse.mouse_event(0x0001u, 0, 0, 0, [UIntPtr]::Zero);
+    Start-Sleep -Milliseconds 12;
+  }
+}
+AstraMouse.SetCursorPos($xs[${n} - 1], $ys[${n} - 1]);
+Start-Sleep -Milliseconds 60;
+AstraMouse.mouse_event(0x0004u, 0, 0, 0, [UIntPtr]::Zero);
+`;
+  const r = await psRun(script, {}, 25000);
+  if (r.code !== 0) return { error: '轨迹拖拽失败：' + (r.stderr || r.stdout || '').trim().slice(0, 300) };
+  const last = pts[pts.length - 1];
+  return { result: `已沿 ${pts.length} 个坐标点完成轨迹拖拽：起 (${pts[0].x}, ${pts[0].y}) → 终 (${last.x}, ${last.y})` };
+}
+
 async function winTypeText(text) {
   const ht = await winHelper('type', [], { ASTRA_TEXT: String(text) }, 25000);
   if (ht) {
@@ -724,10 +854,19 @@ function clampRegion(region) {
   return { x, y, w, h };
 }
 
-async function screenshot(region) {
-  const r = clampRegion(region);
-  if (IS_WIN) return screenshotWin(r);
-  if (IS_MAC) return screenshotMac(r);
+function normalizeShot(input) {
+  if (!input || typeof input !== 'object') return { region: null, display: null, bounds: null };
+  if (input.display != null || input.bounds != null) {
+    return { region: input.region || null, display: input.display, bounds: input.bounds || null };
+  }
+  return { region: input, display: null, bounds: null };
+}
+
+async function screenshot(input) {
+  const opts = normalizeShot(input);
+  const r = clampRegion(opts.bounds || opts.region);
+  if (IS_WIN) return screenshotWin(r, opts);
+  if (IS_MAC) return screenshotMac(r, opts);
   if (IS_LINUX) return x11.capture(r);
   return UNSUPPORTED;
 }
@@ -737,6 +876,17 @@ async function drag(fromX, fromY, toX, toY) {
   if (IS_WIN) return winDrag(fromX, fromY, toX, toY);
   if (IS_MAC) return macDrag(fromX, fromY, toX, toY);
   if (IS_LINUX) return x11.drag(fromX, fromY, toX, toY);
+  return UNSUPPORTED;
+}
+
+async function dragPath(points) {
+  if (IS_WIN) return winDragPath(points);
+  if (IS_MAC) return macDragPath(points);
+  if (IS_LINUX) {
+    const pts = normalizeDragPoints(points);
+    if (pts.length < 2) return { error: '轨迹拖拽至少需要 2 个坐标点' };
+    return x11.drag(pts[0].x, pts[0].y, pts[pts.length - 1].x, pts[pts.length - 1].y);
+  }
   return UNSUPPORTED;
 }
 
@@ -1746,5 +1896,6 @@ module.exports = {
   screenshot, click, drag, typeText, keyPress, scroll, mouseMove, mousePosition,
   readClipboard, writeClipboard, ocrImage, ocrImageData, ocrImageBoxes, ocrImageBoxesData,
   getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserAct, browserRead, checkBrowserChannel, SAFARI_JS_GUIDE, CHROME_JS_GUIDE, browserGuideFor, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
+  listDisplays, dragPath,
   x11Capabilities: () => x11.capabilities(),
 };
