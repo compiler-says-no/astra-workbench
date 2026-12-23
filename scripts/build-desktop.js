@@ -270,6 +270,16 @@ async function buildWin() {
   });
   const outDir = paths[0];
   console.log('  产物目录：' + outDir);
+  // 产物完整性门禁：编译助手必须随包（曾因编译静默失败连续三个包缺 exe，受限机器全部回退 PowerShell）
+  for (const helper of ['astra-stt-win.exe', 'astra-win-helper.exe']) {
+    const src = path.join(ROOT, 'src', helper);
+    const packed = path.join(outDir, 'resources', 'app', 'src', helper);
+    if (!fs.existsSync(packed)) {
+      throw new Error('打包产物缺少编译助手 ' + helper + '（编译步骤应已失败阻断；请检查 electron-builder files 配置）');
+    }
+    console.log('  ✅ 包内含 ' + helper + '（' + fs.statSync(packed).size + ' 字节）');
+    void src;
+  }
   fs.writeFileSync(
     path.join(outDir, '使用说明.txt'),
     [
