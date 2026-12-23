@@ -175,7 +175,10 @@ const MAC_MODS = {
   shift: 'shift down',
 };
 
-async function macBounds() {
+let _cachedMacBounds = null;
+
+async function macBounds(force) {
+  if (_cachedMacBounds && !force) return _cachedMacBounds;
   const r = await runCmd('osascript', ['-e', 'tell application "Finder" to get bounds of window of desktop'], { timeout: 8000 });
   const m = r.stdout.trim().match(/(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/);
   if (!m) return null;
@@ -184,8 +187,11 @@ async function macBounds() {
   const x2 = Number(m[3]);
   const y2 = Number(m[4]);
   if (x2 <= x1 || y2 <= y1) return null;
-  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+  _cachedMacBounds = { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+  return _cachedMacBounds;
 }
+
+function invalidateMacBounds() { _cachedMacBounds = null; }
 
 async function macListDisplays() {
   const script = `
@@ -239,57 +245,49 @@ async function listDisplays() {
 async function screenshotMac(region, opts = {}) {
   const dir = shotDir();
   const stamp = Date.now();
-  const png = path.join(dir, `shot-${stamp}.png`);
   const jpg = path.join(dir, `shot-${stamp}.jpg`);
+  const png = path.join(dir, `shot-${stamp}.png`);
 
   const hasRegion = region && region.w > 0 && region.h > 0;
   const dispNum = opts.display != null ? Math.max(1, toInt(opts.display, 0) + 1) : 1;
+  // bounds 与截图命令并行：首轮 osascript 取尺寸的耗时被截图进程掩盖，避免串行叠加
+  const boundsPromise = macBounds();
   let r;
   if (hasRegion) {
-    r = await runCmd('screencapture', ['-x', '-R', `${region.x},${region.y},${region.w},${region.h}`, png], { timeout: 15000 });
+    r = await runCmd('screencapture', ['-x', '-t', 'jpeg', '-R', `${region.x},${region.y},${region.w},${region.h}`, jpg], { timeout: 15000 });
   } else {
-    r = await runCmd('screencapture', ['-x', '-D', String(dispNum), png], { timeout: 15000 });
+    r = await runCmd('screencapture', ['-x', '-t', 'jpeg', '-D', String(dispNum), jpg], { timeout: 15000 });
   }
-  if (r.code !== 0 || !fs.existsSync(png)) {
+  let outFile = fs.existsSync(jpg) ? jpg : null;
+  let mime = 'image/jpeg';
+
+  // 兜底：直出 jpeg 失败时退回 png，再用 sips 转 jpeg（老系统/编码异常才走到）
+  if (!outFile) {
     r = await runCmd('screencapture', ['-x', png], { timeout: 15000 });
-  }
-  if (r.code !== 0 || !fs.existsSync(png)) {
-    return {
-      error: `截图失败：${(r.stderr || 'screencapture 无法执行').trim()}。macOS 需要授予屏幕录制权限：打开「系统设置 → 隐私与安全性 → 屏幕录制」，勾选「Astra 工作台」（开发模式运行的是 Electron / 终端 / Node），授权后完全退出并重新打开应用再重试。`,
-    };
-  }
-
-  const bounds = await macBounds();
-  const args = ['-s', 'format', 'jpeg', '-s', 'formatOptions', '78'];
-  const targetW = hasRegion ? region.w : bounds && bounds.w > 0 ? bounds.w : 0;
-  if (targetW > 0) args.push('--resampleWidth', String(targetW));
-  args.push(png, '--out', jpg);
-  let c = await runCmd('sips', args, { timeout: 15000 });
-  if (c.code !== 0 || !fs.existsSync(jpg)) {
-    c = await runCmd('sips', ['-s', 'format', 'jpeg', png, '--out', jpg], { timeout: 15000 });
-  }
-  const outFile = fs.existsSync(jpg) ? jpg : png;
-  if (outFile === jpg) {
-    try {
-      fs.unlinkSync(png);
-    } catch (_) {
-      /* ignore */
+    if (r.code !== 0 || !fs.existsSync(png)) {
+      return {
+        error: `截图失败：${(r.stderr || 'screencapture 无法执行').trim()}。macOS 需要授予屏幕录制权限：打开「系统设置 → 隐私与安全性 → 屏幕录制」，勾选「Astra 工作台」（开发模式运行的是 Electron / 终端 / Node），授权后完全退出并重新打开应用再重试。`,
+      };
     }
+    const c = await runCmd('sips', ['-s', 'format', 'jpeg', '-s', 'formatOptions', '78', png, '--out', jpg], { timeout: 15000 });
+    outFile = fs.existsSync(jpg) ? jpg : png;
+    mime = outFile.endsWith('.png') ? 'image/png' : 'image/jpeg';
+    if (outFile === jpg) { try { fs.unlinkSync(png); } catch (_) { /* ignore */ } }
   }
 
+  // 尺寸：区域用请求区域，整屏用缓存 bounds；都拿不到才回退 sips 探测
+  const bounds = await boundsPromise;
   let w = hasRegion ? region.w : bounds ? bounds.w : 0;
   let h = hasRegion ? region.h : bounds ? bounds.h : 0;
-  const info = await runCmd('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', outFile], { timeout: 8000 });
-  const mw = info.stdout.match(/pixelWidth:\s*(\d+)/);
-  const mh = info.stdout.match(/pixelHeight:\s*(\d+)/);
-  if (mw && mh) {
-    w = Number(mw[1]);
-    h = Number(mh[1]);
+  if (!w || !h) {
+    const info = await runCmd('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', outFile], { timeout: 8000 });
+    const mw = info.stdout.match(/pixelWidth:\s*(\d+)/);
+    const mh = info.stdout.match(/pixelHeight:\s*(\d+)/);
+    if (mw && mh) { w = Number(mw[1]); h = Number(mh[1]); }
   }
   if (!w || !h) return { error: '截图失败：无法读取截图尺寸' };
 
   let data = '';
-  let mime = outFile.endsWith('.png') ? 'image/png' : 'image/jpeg';
   try {
     data = fs.readFileSync(outFile).toString('base64');
   } finally {
@@ -1896,6 +1894,6 @@ module.exports = {
   screenshot, click, drag, typeText, keyPress, scroll, mouseMove, mousePosition,
   readClipboard, writeClipboard, ocrImage, ocrImageData, ocrImageBoxes, ocrImageBoxesData,
   getAxTree, compileSwiftOnce, openApp, getBrowserDom, browserAct, browserRead, checkBrowserChannel, SAFARI_JS_GUIDE, CHROME_JS_GUIDE, browserGuideFor, browserTabs, screenSize, windowState, windowTile, axAct, axGeometry,
-  listDisplays, dragPath,
+  listDisplays, dragPath, invalidateMacBounds,
   x11Capabilities: () => x11.capabilities(),
 };
