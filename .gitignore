@@ -12,3 +12,4 @@ Astra借鉴DeskDive优先级表.pdf
 
 # Windows STT 助手编译产物（构建时生成）
 src/astra-stt-win.exe
+src/astra-win-helper.exe

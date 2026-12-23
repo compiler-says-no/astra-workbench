@@ -444,6 +444,32 @@ function psRun(script, env, timeout) {
   });
 }
 
+/* ---------------- Windows 编译版屏幕助手 ----------------
+ * 企业受管 Windows 的 PowerShell 常处于受限语言模式（AppLocker/WDAC 禁 Add-Type），
+ * 截图/鼠标/键盘全部失败（"Cannot create type..."）。
+ * 优先 spawn 编译好的 astra-win-helper.exe（src/win-helper.cs，构建时随包编译），
+ * 无助手或解析失败时回退 PowerShell 路径。 */
+let winHelperPathCache = undefined;
+function findWinHelper() {
+  if (winHelperPathCache !== undefined) return winHelperPathCache;
+  const p = path.join(__dirname, 'astra-win-helper.exe');
+  winHelperPathCache = process.platform === 'win32' && fs.existsSync(p) ? p : '';
+  return winHelperPathCache;
+}
+function parseHelperJson(stdout) {
+  const raw = String(stdout || '').trim().split(/\r?\n/).filter(Boolean).pop() || '';
+  try { const j = JSON.parse(raw); return j && typeof j === 'object' ? j : null; } catch (_) { return null; }
+}
+// 返回助手 JSON 结果；无助手返回 null（调用方走 PS 回退）；助手报错返回 {error}
+async function winHelper(cmd, args = [], env = {}, timeout = 15000) {
+  const bin = findWinHelper();
+  if (!bin) return null;
+  const r = await runCmd(bin, [cmd, ...args.map(String)], { env: env || {}, timeout });
+  const j = parseHelperJson(r.stdout);
+  if (!j) return { error: ('助手无有效输出' + (r.stderr ? '：' + String(r.stderr).trim().slice(0, 160) : '')) };
+  return j.error ? { error: String(j.error) } : j;
+}
+
 async function screenshotWin(region) {
   const dir = shotDir();
   const file = path.join(dir, `shot-${Date.now()}.jpg`);
@@ -451,6 +477,13 @@ async function screenshotWin(region) {
   const ry = region && region.h > 0 ? region.y : 0;
   const rw = region && region.w > 0 ? region.w : 0;
   const rh = region && region.h > 0 ? region.h : 0;
+  // 编译助手优先（受限语言模式下 PowerShell Add-Type 被禁）
+  const hs = await winHelper('screenshot', [rx, ry, rw, rh, file], {}, 20000);
+  let hw = 0, hh = 0, hx = 0, hy = 0;
+  if (hs) {
+    if (hs.error || !fs.existsSync(file)) return { error: `截图失败：${hs.error || '助手无输出'}` };
+    hw = Number(hs.w) || 0; hh = Number(hs.h) || 0; hx = Number(hs.x) || 0; hy = Number(hs.y) || 0;
+  } else {
   const script = `
 ${PS_DEFS}
 Add-Type @"
@@ -486,6 +519,8 @@ Write-Output ("{0}x{1}@{2},{3}" -f $rw, $rh, $rx, $ry)
   const h = m ? Number(m[2]) : 0;
   const ox = m ? Number(m[3]) : 0;
   const oy = m ? Number(m[4]) : 0;
+  }
+  const w = hw, h = hh, ox = hx, oy = hy;
   const hasRegion = Boolean(region && region.w > 0 && region.h > 0);
   let data = '';
   try {
@@ -504,6 +539,11 @@ Write-Output ("{0}x{1}@{2},{3}" -f $rw, $rh, $rx, $ry)
 
 async function winClick(x, y, button, count) {
   const btn = button === 'right' ? 2 : button === 'middle' ? 3 : 1;
+  const hc = await winHelper('click', [toInt(x, 0), toInt(y, 0), btn, Math.min(Math.max(toInt(count, 1), 1), 3)], {}, 20000);
+  if (hc) {
+    if (hc.error) return { error: '点击失败：' + hc.error };
+    return { result: `已${count > 1 ? '双击' : button === 'right' ? '右键点击' : '点击'} (${toInt(x, 0)}, ${toInt(y, 0)})` };
+  }
   const script = `
 ${PS_MOUSE_TYPE}
 [AstraMouse]::Click(${toInt(x, 0)}, ${toInt(y, 0)}, ${btn}, ${Math.min(Math.max(toInt(count, 1), 1), 3)})
@@ -514,6 +554,11 @@ ${PS_MOUSE_TYPE}
 }
 
 async function winDrag(x1, y1, x2, y2) {
+  const hd = await winHelper('drag', [toInt(x1, 0), toInt(y1, 0), toInt(x2, 0), toInt(y2, 0)], {}, 25000);
+  if (hd) {
+    if (hd.error) return { error: '拖拽失败：' + hd.error };
+    return { result: `已从 (${toInt(x1, 0)}, ${toInt(y1, 0)}) 拖拽到 (${toInt(x2, 0)}, ${toInt(y2, 0)})` };
+  }
   const script = `
 ${PS_MOUSE_TYPE}
 Add-Type @"
@@ -548,6 +593,11 @@ public class AstraDrag {
 }
 
 async function winTypeText(text) {
+  const ht = await winHelper('type', [], { ASTRA_TEXT: String(text) }, 25000);
+  if (ht) {
+    if (ht.error) return { error: '输入文字失败：' + ht.error };
+    return { result: `已输入 ${String(text).length} 个字符` };
+  }
   const script = `
 ${PS_DEFS}
 Start-Sleep -Milliseconds 60
@@ -617,6 +667,11 @@ async function winKeyPress(keys) {
     return { error: `不认识的按键：${keyRaw}（可用：Enter/Tab/Escape/Backspace/Delete/方向键/Home/End/PageUp/PageDown/F1-F12 或单个字符）` };
   }
   const sendKeys = mods + key;
+  const hk = await winHelper('keys', [], { ASTRA_KEYS: sendKeys }, 20000);
+  if (hk) {
+    if (hk.error) return { error: '按键失败：' + hk.error };
+    return { result: `已按下 ${String(keys).trim()}` };
+  }
   const script = `
 ${PS_DEFS}
 [System.Windows.Forms.SendKeys]::SendWait($env:ASTRA_KEYS)
@@ -631,6 +686,11 @@ async function winScroll(direction, amount) {
   const n = Math.min(Math.max(toInt(amount, 3), 1), 50);
   const wheel = direction === 'up' || direction === 'left' ? 120 : -120;
   const horizontal = direction === 'left' || direction === 'right';
+  const hsc = await winHelper('scroll', [n, wheel, horizontal ? 1 : 0], {}, 20000);
+  if (hsc) {
+    if (hsc.error) return { error: '滚动失败：' + hsc.error };
+    return { result: `已向${direction}滚动 ${n} 格` };
+  }
   const script = horizontal
     ? `
 ${PS_MOUSE_TYPE}
@@ -1333,6 +1393,11 @@ async function mouseMove(x, y, opts = {}) {
   }
   if (IS_WIN) {
     const steps = Math.max(1, Math.min(36, Math.round(duration / 12) || 1));
+    const hmv = await winHelper('move', [px, py, Math.round(duration)], {}, 12000);
+    if (hmv) {
+      if (hmv.error) return { error: hmv.error };
+      return { ok: true, result: duration > 0 ? `已沿自然轨迹移动到 (${px}, ${py})（${duration}ms）` : `已移动到 (${px}, ${py})` };
+    }
     const script = `${PS_DEFS}Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -1381,6 +1446,11 @@ JSON.stringify({ ok: true, x: Math.round(p.x), y: Math.round(p.y) });`;
     try { return JSON.parse((r.stdout || '').trim()); } catch (_) { return { ok: false, error: '读取鼠标位置失败' }; }
   }
   if (IS_WIN) {
+    const hpos = await winHelper('position', [], {}, 6000);
+    if (hpos) {
+      if (hpos.error) return { ok: false, error: hpos.error };
+      return { ok: true, x: Number(hpos.x) || 0, y: Number(hpos.y) || 0 };
+    }
     const script = `${PS_DEFS}[System.Windows.Forms.Cursor]::Position | ForEach-Object { Write-Output ("{0},{1}" -f $_.X, $_.Y) }`;
     const r = await psRun(script, {}, 6000);
     const m = String(r.stdout || '').match(/(-?\d+)\s*,\s*(-?\d+)/);
@@ -1397,6 +1467,11 @@ async function readClipboard() {
     return { text: decodeText(r.stdout || '') };
   }
   if (IS_WIN) {
+    const hcr = await winHelper('clipread', [], {}, 6000);
+    if (hcr) {
+      if (hcr.error) return { error: '读取剪贴板失败：' + hcr.error };
+      try { return { text: Buffer.from(String(hcr.b64 || ''), 'base64').toString('utf8') }; } catch (_) { return { error: '读取剪贴板失败：解码错误' }; }
+    }
     const script = `${PS_UTF8_PREFIX}$s = Get-Clipboard -Raw; if ($null -eq $s) { $s = '' }; [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$s))`;
     const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 6000 });
     if (r.code !== 0) return { error: '读取剪贴板失败：' + decodeText(r.stderr).slice(0, 200) };
@@ -1413,6 +1488,11 @@ async function writeClipboard(text) {
     return { ok: true };
   }
   if (IS_WIN) {
+    const hcw = await winHelper('clipwrite', [], { ASTRA_TEXT: str }, 6000);
+    if (hcw) {
+      if (hcw.error) return { error: '写入剪贴板失败：' + hcw.error };
+      return { ok: true };
+    }
     const b64 = Buffer.from(str, 'utf8').toString('base64');
     const script = `${PS_UTF8_PREFIX}Set-Clipboard -Value ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))); Write-Output 'ok'`;
     const r = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { timeout: 6000 });
@@ -1636,6 +1716,11 @@ async function windowState(stateName, app) {
   }
   if (IS_WIN) {
     const cmd = want === 'maximize' ? 3 : want === 'minimize' ? 6 : 9;
+    const hws = await winHelper('winshow', [nm, cmd], {}, 9000);
+    if (hws) {
+      if (hws.error) return { error: '窗口状态切换失败：' + hws.error };
+      return { ok: true, app: nm, state: want };
+    }
     const script = `${PS_UTF8_PREFIX}Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class WinShowAstra {
@@ -1682,6 +1767,11 @@ async function windowTile(position, app) {
     return { ok: true, app: String(r.stdout || nm || '').trim(), position: pos, window: b };
   }
   if (IS_WIN) {
+    const hwt = await winHelper('wintile', [nm, b.x, b.y, b.w, b.h], {}, 9000);
+    if (hwt) {
+      if (hwt.error) return { error: '窗口并排失败：' + hwt.error };
+      return { ok: true, app: nm, position: pos, window: b };
+    }
     const script = `${PS_UTF8_PREFIX}Add-Type @"
 using System; using System.Runtime.InteropServices;
 public class WinTileAstra {

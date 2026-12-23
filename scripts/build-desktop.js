@@ -207,8 +207,38 @@ function buildWinSttHelper() {
   }
 }
 
+// 编译 Windows 屏幕助手（截图/鼠标/键盘/剪贴板/窗口），绕开 PowerShell 受限语言模式
+function buildWinScreenHelper() {
+  const src = path.join(ROOT, 'src', 'win-helper.cs');
+  const out = path.join(ROOT, 'src', 'astra-win-helper.exe');
+  if (!fs.existsSync(src)) return;
+  if (process.platform !== 'win32') {
+    console.log('  ⚠ 非 Windows 环境，跳过屏幕助手编译（win 包内不含 astra-win-helper.exe，运行时回退 PowerShell）');
+    return;
+  }
+  const cscCandidates = [
+    path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+  ];
+  const csc = cscCandidates.find((p) => fs.existsSync(p));
+  if (!csc) {
+    console.warn('  ⚠ 未找到 .NET Framework csc.exe，跳过屏幕助手编译');
+    return;
+  }
+  try {
+    console.log('▶ 编译 Windows 屏幕助手（astra-win-helper.exe）…');
+    run(csc, ['/nologo', '/target:exe', '/optimize+', '/out:' + out,
+      '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', src]);
+    console.log('  ✅ ' + out);
+  } catch (err) {
+    console.warn('  ⚠ 屏幕助手编译失败，win 包将回退 PowerShell：' + String(err.message || err).slice(0, 200));
+    try { if (fs.existsSync(out)) fs.unlinkSync(out); } catch (_) {}
+  }
+}
+
 async function buildWin() {
   buildWinSttHelper();
+  buildWinScreenHelper();
   console.log('\n▶ 构建 Windows (x64) 应用…');
   rmrf(path.join(DIST, `${APP_NAME}-win32-x64`));
   const paths = await packager({
