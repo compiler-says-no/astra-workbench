@@ -156,5 +156,8 @@ ok(/浏览器网页通道/.test(ob) && /UIA \/ 坐标与 OCR 兜底/.test(ob), '
 ok(/自动化（控制应用 \/ 浏览器）/.test(ob) && /obAutomationOpen/.test(ob) && /openPermission\('automation'\)/.test(ob), 'macOS 权限步补充自动化（控制应用/浏览器）授权说明与直达设置入口');
 ok(/Privacy_Automation/.test(read('electron/main.js')), '主进程支持打开 macOS 自动化隐私面板');
 
+ok(/先判断消息性质再行动/.test(app) && /不要调用任何工具、不要创建任务清单/.test(app), '系统提示词分流：纯对话/提问/描述背景不进入工具执行流程');
+ok(/tried\.join\('；'\)/.test(tools) && /searchDuckLite|searchBing/.test(tools), 'web_search 多后端回退并在失败时汇总各后端状态');
+
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

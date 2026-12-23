@@ -1060,7 +1060,7 @@ async function webFetchTool(url) {
       signal: controller.signal,
       redirect: 'follow',
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; AstraWorkbench/0.1)',
+        'User-Agent': SEARCH_UA,
         Accept: 'text/html,application/xhtml+xml,application/json,text/plain,*/*',
       },
     });
