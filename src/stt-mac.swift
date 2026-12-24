@@ -8,7 +8,7 @@ import Speech
 
 let args = CommandLine.arguments
 let maxSeconds: Double = {
-    if args.count > 1, let v = Double(args[1]) { return min(max(v, 2), 30) }
+    if args.count > 1, let v = Double(args[1]) { return min(max(v, 2), 120) }
     return 8
 }()
 let localeId = args.count > 2 ? args[2] : "zh-CN"

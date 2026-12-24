@@ -52,8 +52,8 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('toolsForMode'), '含模式工具过滤函数');
   ok(appJs.includes('MODE_PROMPTS'), '含模式提示词映射');
   ok(appJs.includes('MODE_MINIMAL_TOOLS'), '含极简工具集');
-  ok(appJs.includes("el.modeSelect.value = MODE_LIST.includes"), '模式下拉回填');
-  ok(html.includes('id="modeSelect"'), 'index.html 含模式下拉');
+  ok(appJs.includes('el.modeBtnLabel.textContent = MODE_LABELS[curMode]'), '模式下拉回填按钮标签');
+  ok(html.includes('id="modeMenu"') && html.includes('id="modeBtn"'), 'index.html 含模式自定义下拉');
   ok(appJs.includes('run_tool_batch') || appJs.includes('MODE_PROMPTS'), 'PTC 批量工具在提示词中被引导');
 
   console.log(`\n模式族测试全部通过（${passed} 项）`);

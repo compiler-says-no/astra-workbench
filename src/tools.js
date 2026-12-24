@@ -492,14 +492,14 @@ const TOOLS = [
   },
   {
     name: 'create_document',
-    description: '把内容生成办公文档保存到指定路径：.docx（Word，支持 #/##/### 标题、- 列表、**加粗**）、.xlsx（Excel，内容按行、单元格用制表符或逗号分隔，首行可做表头）、.md/.html/.csv/.txt/.json，macOS 还支持 .pdf。写已有文件前会自动备份快照。',
+    description: '把内容生成办公文档保存到指定路径：.docx（Word，支持 #/##/### 标题、- 列表、**加粗**）、.xlsx（Excel，内容按行、单元格用制表符或逗号分隔，首行可做表头）、.pptx（PPT，每张幻灯片用 # 标题，片间用 --- 分隔）、.md/.html/.csv/.txt/.json，macOS 还支持 .pdf。写已有文件前会自动备份快照。',
     risky: true,
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: '保存路径，扩展名决定格式，如 report.docx、data.xlsx、notes.md' },
-        content: { type: 'string', description: '文档内容（docx 用 Markdown 风格文本；xlsx 用 TSV/CSV 文本）' },
-        format: { type: 'string', description: '可选，显式指定格式：docx/xlsx/pdf/md/html/csv/txt' },
+        path: { type: 'string', description: '保存路径，扩展名决定格式，如 report.docx、data.xlsx、deck.pptx、notes.md' },
+        content: { type: 'string', description: '文档内容（docx 用 Markdown 风格文本；xlsx 用 TSV/CSV 文本；pptx 每片 # 标题、--- 分隔幻灯片）' },
+        format: { type: 'string', description: '可选，显式指定格式：docx/xlsx/pptx/pdf/md/html/csv/txt' },
       },
       required: ['path', 'content'],
     },

@@ -134,8 +134,9 @@ ok(/sameToolStreak >= 3/.test(app) && /连续.*完全相同的工具调用/.test
 ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /project_analyze/.test(app) && /项目语义概览/.test(read('src/project-insight.js')), '主对话：分析目录/项目时使用一次语义扫描并给出概览');
 
 
-// v0.14.4：Skydive 模式顶部 Switch 开关
-ok(/id="skydiveModeChk"/.test(html) && /Skydive<\/span>/.test(html) && /syncModeSwitch/.test(sky) && /skydiveModeChk/.test(sky) && /modeChk\.checked\) \{ openModal\(\)/.test(sky), 'Skydive 模式顶部 Switch 开关与面板打开/关闭状态同步');
+// v0.14.4：Skydive 模式顶部 Switch 开关（总闸）：默认关、按钮联动禁用
+ok(/id="skydiveModeChk"/.test(html) && /id="skydiveBtn"[^>]*\bdisabled\b/.test(html), 'Skydive 总开关默认关闭、入口按钮默认禁用');
+ok(/btn\.disabled = !modeChk\.checked/.test(sky) && /if \(btn\.disabled\) return; openModal\(\)/.test(sky), '关闭开关禁用按钮，开启后点击才打开弹框');
 
 
 // v0.17.1：浏览器定位器与页面内原生操作通道（不依赖截图坐标）
@@ -163,10 +164,19 @@ ok(/api\/copilot\/whoami/.test(read('server.js')) && /copilotWhoAmI|async functi
 ok(/function profileDisplayName/.test(app) && /p\.account/.test(app), 'Copilot 多账户：档案展示携带 GitHub 账户名');
 ok(/tried\.join\('；'\)/.test(tools) && /searchDuckLite|searchBing/.test(tools), 'web_search 多后端回退并在失败时汇总各后端状态');
 
-ok(/id="voiceBtn"/.test(html) && /captureMainVoice/.test(app) && /d\.skydive\.stt\(8\)/.test(app), '主对话输入条提供语音输入按钮，普通对话/Agent 模式可识别回填');
+ok(/id="voiceBtn"/.test(html) && /captureMainVoice/.test(app) && /sttStream/.test(app) && /stopMainVoice/.test(app), '主对话输入条提供语音输入按钮，开关式长聆听、可手动停止并回填');
 ok(/\/api\/stt/.test(app), '主对话语音在网页端回退到本地 /api/stt 转写');
 ok(/iconVisible/.test(preload) && /skydive:icon-visible/.test(main) && /setSkyIconVisible/.test(main), '浮窗显隐经 IPC 接通主进程');
 ok(/iconVisible\(modeChk\.checked\)/.test(sky) && /skyIconForcedHidden/.test(main), 'Skydive 开关联动待命浮窗：关则隐藏并停待命聆听，开则显示并恢复');
+
+// 开关绑定不被缺失的浮窗按钮中断；关闭分支彻底复位待命定时器与状态
+ok(/if \(btn\) btn\.addEventListener\('click', \(\) => \{ if \(btn\.disabled\) return; openModal\(\); \}\)/.test(sky), 'bind 中浮窗按钮缺失不中断开关绑定');
+ok(/voiceStandby\.started = false/.test(main) && /voiceStandby\.processingTimer\)/.test(main) && /voiceStandby\.ttsTimer\)/.test(main) && /cancelVoiceResume\(\)/.test(main), '关闭 Skydive 开关时复位待命状态并清理恢复/播报定时器');
+
+// macOS 激活策略 / Dock 图标：主工作台 regular 显示 Dock 图标，待命模式 accessory 隐藏 Dock 图标
+ok(/function setDockVisible\(/.test(main) && /setActivationPolicy\('regular'\)/.test(main) && /setActivationPolicy\('accessory'\)/.test(main), '提供 Dock 显隐：主工作台 regular、待命 accessory');
+ok(/setDockVisible\(true\)/.test(main), '关闭 Skydive / 唤回主面板时恢复 Dock 图标');
+ok(/setDockVisible\(false\)/.test(main), '进入待命模式时隐藏 Dock 图标');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

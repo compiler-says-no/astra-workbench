@@ -7,7 +7,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const providers = require('./src/providers');
 const { chat, chatStream } = providers;
-const { listTools, executeTool } = require('./src/tools');
+const { listTools, executeTool, resolvePath } = require('./src/tools');
 const runtimeLock = require('./src/runtime-lock');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
@@ -22,6 +22,7 @@ const toolContract = require('./src/tool-contract');
 const toolPolicy = require('./src/tool-policy');
 const diagnosticsService = require('./src/diagnostics');
 const helperDaemon = require('./src/helper-daemon');
+const termSession = require('./src/term-session');
 global.__astraRuntimeMetrics = global.__astraRuntimeMetrics || { active: 0, queued: 0, timeouts: 0, total: 0 };
 function noteModelError(err) { if (/timeout|timed out|超时/i.test(String(err && err.message || err))) global.__astraRuntimeMetrics.timeouts += 1; }
 
@@ -527,6 +528,69 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { schemaVersion: 1, tools: listTools() });
     }
 
+    // ── 右侧面板：常驻终端会话 ──
+    if (req.method === 'GET' && pathname === '/api/term/shells') {
+      return sendJson(res, 200, { shells: termSession.listShells(), platform: process.platform });
+    }
+    if (req.method === 'POST' && pathname === '/api/term/session') {
+      const body = await readJsonBody(req);
+      const started = termSession.start({
+        shell: body.shell,
+        cwd: body.cwd,
+        workspace: body.workspace || os.homedir(),
+      });
+      if (started.error) return sendJson(res, 500, started);
+      return sendJson(res, 200, started);
+    }
+    if (req.method === 'POST' && pathname === '/api/term/write') {
+      const body = await readJsonBody(req);
+      const r = termSession.write(String(body.sessionId || ''), body.data);
+      return sendJson(res, r.error ? 500 : 200, r);
+    }
+    if (req.method === 'POST' && pathname === '/api/term/resize') {
+      const body = await readJsonBody(req);
+      const r = termSession.resize(String(body.sessionId || ''), body.cols, body.rows);
+      return sendJson(res, r.error ? 500 : 200, r);
+    }
+    if (req.method === 'GET' && pathname === '/api/term/output') {
+      const sid = url.searchParams.get('sessionId') || '';
+      const r = termSession.output(sid, Number(url.searchParams.get('offset') || 0));
+      return sendJson(res, r.error ? 404 : 200, r);
+    }
+    if (req.method === 'POST' && pathname === '/api/term/close') {
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, termSession.close(String(body.sessionId || '')));
+    }
+
+    // 右侧面板：工作区目录浏览（结构化列表，供文件树渲染）
+    if (req.method === 'GET' && pathname === '/api/files') {
+      const workspace = url.searchParams.get('workspace') || process.cwd();
+      const rel = url.searchParams.get('path') || '';
+      const dir = resolvePath(workspace, rel);
+      let entries;
+      try {
+        const skip = new Set(['node_modules', '.git', '.DS_Store', 'dist', 'out', 'build', 'bin', 'obj']);
+        const names = fs.readdirSync(dir, { withFileTypes: true });
+        entries = names
+          .filter((n) => !n.name.startsWith('.') && !skip.has(n.name))
+          .map((n) => {
+            const full = path.join(dir, n.name);
+            let size = 0;
+            let isDir = n.isDirectory();
+            try {
+              const st = fs.statSync(full);
+              size = st.size;
+              isDir = st.isDirectory();
+            } catch (_) {}
+            return { name: n.name, path: full, isDir, size, ext: isDir ? '' : path.extname(n.name).slice(1) };
+          })
+          .sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1));
+      } catch (err) {
+        return sendJson(res, 200, { dir, error: err.message || String(err), entries: [] });
+      }
+      return sendJson(res, 200, { dir, entries });
+    }
+
     if (req.method === 'GET' && pathname === '/api/helper/status') {
       return sendJson(res, 200, helperDaemon.status());
     }
@@ -934,6 +998,7 @@ const server = http.createServer(async (req, res) => {
         'X-Accel-Buffering': 'no',
       });
       let closed = false;
+      let cancelStream = null;
       const send = (obj) => {
         if (closed) return;
         try {
@@ -944,6 +1009,7 @@ const server = http.createServer(async (req, res) => {
       };
       res.on('close', () => {
         closed = true;
+        if (typeof cancelStream === 'function') { try { cancelStream(); } catch (_) {} }
       });
       try {
         const r = await speech.transcribeStream({
@@ -953,6 +1019,7 @@ const server = http.createServer(async (req, res) => {
           whisperModel: body.whisperModel,
           mixed: body.mixed !== false,
           onPartial: (text) => send({ type: 'partial', text }),
+          registerCancel: (fn) => { cancelStream = fn; },
         });
         if (r.error) send({ type: 'error', error: r.error });
         else send({ type: 'final', text: r.text || '' });
@@ -1187,6 +1254,11 @@ process.on('exit', () => {
   }
   try {
     helperDaemon.daemon.stop();
+  } catch (_) {
+    /* ignore */
+  }
+  try {
+    termSession.closeAll();
   } catch (_) {
     /* ignore */
   }

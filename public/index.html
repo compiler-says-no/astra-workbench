@@ -7,6 +7,7 @@
   <link rel="icon" type="image/png" href="/icon-192.png?v=0.8.2" />
   <link rel="apple-touch-icon" href="/icon-192.png?v=0.8.2" />
   <link rel="stylesheet" href="/style.css" />
+  <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="theme-color" content="#0b0e17" />
 </head>
@@ -30,6 +31,7 @@
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path d="M15.5 8.5a5 5 0 0  1 0 7M18.4 6a9 9 0 0 1 0 12"/></symbol>
     <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
     <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
@@ -39,6 +41,8 @@
     <symbol id="i-terminal" viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-5h5v5"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
     <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15l-5-4-4 4-2-2-5 5"/></symbol>
     <symbol id="i-mouse" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="6"/><path d="M12 6v5"/></symbol>
     <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
@@ -47,6 +51,10 @@
     <symbol id="i-tool" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0 5 5l-8.2 8.2a2.2 2.2 0 0 1-3.1-3.1l8.2-8.2"/><path d="M6 18l1.5 1.5"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></symbol>
+    <symbol id="i-doc-office" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 12h8M8 16h8M8 8h4"/></symbol>
+    <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><rect x="3" y="3" width="11" height="11" rx="2"/><path d="M10 14h11v7H10z" opacity=".55"/></symbol>
+    <symbol id="i-side-panel" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M14 4v16" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
   </svg>
   <div id="app">
     <!-- 侧栏 -->
@@ -74,16 +82,8 @@
           <div id="convTitle" class="conv-title">新对话</div>
         </div>
         <div class="top-right">
-          <button id="workspaceBtn" class="chip" title="点击修改工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg> <span id="workspaceLabel">…</span></button>
-          <button id="traceBtn" class="chip" title="轨迹：查看本次对话的目标、回复、工具调用与子代理事件流，可搜索/导出"><svg class="ui-ico"><use href="#i-replay"/></svg> <span>轨迹</span></button>
           <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
           <div class="mode-seg" role="group" aria-label="运行模式">
-            <select id="modeSelect" class="mode-select" title="主对话运行模式：标准（全量工具）/ PTC（程序化批量编排）/ 极简（仅命令与文件）/ 创造（全量 + 运行时检视）" aria-label="主对话运行模式">
-              <option value="standard">标准</option>
-              <option value="ptc">PTC</option>
-              <option value="minimal">极简</option>
-              <option value="creative">创造</option>
-            </select>
             <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
               <input type="checkbox" id="agentModeChk" />
               <span class="switch-track"></span>
@@ -95,40 +95,91 @@
               <span class="switch-label">Skydive</span>
             </label>
           </div>
-          <label class="switch auto-approve-switch" title="自动批准：开启后工具调用不再逐条询问，直接执行（谨慎使用）" aria-label="自动批准">
-            <input type="checkbox" id="autoApproveChk" />
-            <span class="switch-track"></span>
-            <span class="switch-label">自动批准</span>
-          </label>
-          <button id="skydiveBtn" class="skydive-icon-btn" aria-label="Skydive 模式" title="Skydive 模式：AI 实时看屏并快速操作你的电脑"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
-          <div class="model-select-wrap" id="modelWrap">
-            <button id="modelBtn" class="model-btn" type="button" title="切换当前模型" aria-haspopup="listbox" aria-expanded="false">
-              <span id="modelBtnLabel" class="model-btn-label">…</span>
-              <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
-            </button>
-            <div id="modelMenu" class="model-menu hidden" role="listbox" aria-label="选择模型"></div>
-          </div>
+          <button id="skydiveBtn" class="skydive-icon-btn" disabled aria-label="Skydive 模式" title="先开启 Skydive 总开关，再点击进入桌面操控面板"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
+          <button id="sidePanelToggle" class="skydive-icon-btn" title="打开侧边栏" aria-label="切换右侧面板"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-side-panel"/></svg></button>
         </div>
       </header>
 
+      <div class="view-tabs">
+        <button id="tabChat" class="view-tab active" type="button" data-view="chat">对话记录</button>
+        <button id="tabTrace" class="view-tab" type="button" data-view="trace">轨迹</button>
+        <div class="view-tab-actions" id="traceViewActions">
+          <input id="traceSearch" class="trace-search" type="search" placeholder="搜索轨迹内容…" />
+          <button id="traceExport" class="btn btn-mini" title="导出当前轨迹为 Markdown">导出</button>
+        </div>
+      </div>
       <section id="chat" class="chat"></section>
+      <section id="traceView" class="trace-view hidden">
+        <div class="trace-filters" id="traceFilters">
+          <button class="trace-chip active" data-src="all">全部</button>
+          <button class="trace-chip" data-src="system">系统/目标</button>
+          <button class="trace-chip" data-src="user">对话</button>
+          <button class="trace-chip" data-src="assistant">回复</button>
+          <button class="trace-chip" data-src="tool">工具</button>
+          <button class="trace-chip" data-src="subagent">子代理</button>
+        </div>
+        <div id="traceList" class="trace-list"></div>
+      </section>
       <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" type="button" title="回到最新消息"><svg class="ui-ico"><use href="#i-arrow-down"/></svg><span>回到最新</span></button>
 
       <footer class="composer-wrap">
         <div id="slashMenu" class="slash-menu hidden"></div>
         <div id="attachList" class="attach-list"></div>
-        <div class="composer">
-          <button id="attachBtn" class="attach-btn" title="添加图片或文本文件" aria-label="添加附件"><svg class="ui-ico"><use href="#i-paperclip"/></svg></button>
-          <button id="voiceBtn" class="attach-btn" title="语音输入：点击后说话，识别结果填入输入框（普通对话 / Agent 模式均可用）" aria-label="语音输入"><svg class="ui-ico"><use href="#i-mic"/></svg></button>
-          <input id="fileInput" type="file" multiple hidden />
-          <textarea id="input" rows="2" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
-          <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span>发送</span></button>
+        <div class="composer-top">
+          <div class="ctl-select" id="workspaceWrap">
+            <button id="workspaceBtn" class="ctl-btn" type="button" title="切换工作目录" aria-haspopup="listbox" aria-expanded="false">
+              <svg class="ui-ico"><use href="#i-folder"/></svg><span id="workspaceLabel" class="ctl-btn-label">…</span>
+              <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div id="workspaceMenu" class="ctl-menu hidden" role="listbox" aria-label="选择工作目录"></div>
+          </div>
+          <div class="ctl-select" id="modeWrap">
+            <button id="modeBtn" class="ctl-btn" type="button" title="运行模式：标准（全量工具）/ PTC（程序化编排）/ 极简（命令与文件）/ 创造（全量 + 运行时检视）" aria-haspopup="listbox" aria-expanded="false">
+              <svg class="ui-ico"><use href="#i-spark"/></svg><span id="modeBtnLabel" class="ctl-btn-label">标准</span>
+              <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+            </button>
+            <div id="modeMenu" class="ctl-menu hidden" role="listbox" aria-label="运行模式"></div>
+          </div>
         </div>
-        <div class="composer-tools">
-          <button type="button" class="tool-chip" data-action="model" title="切换当前模型"><svg class="ui-ico"><use href="#i-model"/></svg><span>模型</span></button>
-          <button type="button" class="tool-chip" data-action="workspace" title="切换工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg><span>工作区</span></button>
-          <button type="button" class="tool-chip" data-action="skills" title="技能与插件：已注册技能会自动匹配，MCP 插件在此管理"><svg class="ui-ico"><use href="#i-plugins"/></svg><span>技能/插件</span></button>
-          <button type="button" class="tool-chip" data-action="permission" title="权限：自动批准与命令黑白名单"><svg class="ui-ico"><use href="#i-shield"/></svg><span>权限</span></button>
+        <div class="composer">
+          <input id="fileInput" type="file" multiple hidden />
+          <div id="skillChips" class="skill-chips hidden"></div>
+          <textarea id="input" rows="2" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
+          <div class="composer-bottom">
+            <div class="composer-bottom-left">
+              <div class="ctl-select composer-add" id="addWrap">
+                <button id="addBtn" class="ctl-btn" type="button" title="添加附件或文件夹" aria-label="添加更多" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-plus"/></svg>
+                </button>
+                <div id="addMenu" class="ctl-menu hidden" role="listbox" aria-label="添加更多"></div>
+              </div>
+              <div class="ctl-select" id="skillsWrap">
+                <button id="skillsBtn" class="ctl-btn" type="button" title="技能与插件" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-plugins"/></svg><span class="ctl-btn-label">技能/插件</span>
+                  <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+                </button>
+                <div id="skillsMenu" class="ctl-menu hidden" role="listbox" aria-label="技能与插件"></div>
+              </div>
+              <div class="ctl-select" id="permWrap">
+                <button id="permBtn" class="ctl-btn" type="button" title="权限：仅可查看 / 工作区内修改 / 完全权限" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-shield"/></svg><span id="permBtnLabel" class="ctl-btn-label">工作区内修改</span>
+                  <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+                </button>
+                <div id="permMenu" class="ctl-menu hidden" role="listbox" aria-label="权限策略"></div>
+              </div>
+            </div>
+            <div class="composer-bottom-right">
+              <div class="ctl-select composer-model" id="modelWrap">
+                <button id="modelBtn" class="ctl-btn" type="button" title="切换当前模型" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-model"/></svg><span id="modelBtnLabel" class="ctl-btn-label">…</span><span id="modelTier" class="model-tier hidden"></span>
+                  <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+                </button>
+                <div id="modelMenu" class="ctl-menu hidden" role="listbox" aria-label="选择模型"></div>
+              </div>
+              <button id="voiceBtn" class="attach-btn voice-btn" title="语音输入：点击后说话，识别结果填入输入框（普通对话 / Agent 模式均可用）" aria-label="语音输入"><svg class="ui-ico"><use href="#i-mic"/></svg></button>
+              <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span>发送</span></button>
+            </div>
+          </div>
         </div>
         <div class="composer-foot">
           <button id="continueBtn" class="btn hidden"><svg class="ui-ico"><use href="#i-play"/></svg> 继续上次任务</button>
@@ -137,6 +188,73 @@
         </div>
       </footer>
     </main>
+
+    <div id="panelSplitter" class="panel-splitter" title="拖拽调整面板宽度" aria-hidden="true"></div>
+    <aside id="sidePanel" class="side-panel">
+      <div class="side-panel-head">
+        <div class="side-tabs" id="sideTabs" role="tablist"></div>
+        <div class="side-head-actions">
+          <button id="panelMaxToggle" class="icon-btn" title="面板最大化 / 还原（⌘⇧J）" aria-label="面板最大化"><svg class="ui-ico"><use href="#i-maximize"/></svg></button>
+          <button id="sidePanelClose" class="icon-btn" title="收起侧边栏" aria-label="收起面板"><svg class="ui-ico"><use href="#i-side-panel"/></svg></button>
+        </div>
+      </div>
+      <div id="sidePanes" class="side-panes">
+        <section class="side-pane" data-pane="home">
+          <div class="side-cards">
+            <button class="side-card" type="button" data-goto="files">
+              <span class="sc-ico sc-ico-accent"><svg class="ui-ico"><use href="#i-folder"/></svg></span>
+              <span class="sc-body"><b>工作区文件</b><span>浏览会话工作区的文件</span></span>
+              <span class="sc-key">⌘P</span>
+            </button>
+            <div class="side-card term-card" data-goto="terminal" role="button" tabindex="0">
+              <span class="sc-ico"><svg class="ui-ico"><use href="#i-terminal"/></svg></span>
+              <span class="sc-body">
+                <span class="sc-title-row">
+                  <b>新建终端</b>
+                  <button type="button" class="term-arrow" data-term-arrow title="选择终端类型并直接打开" aria-haspopup="listbox" aria-expanded="false">
+                    <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
+                  </button>
+                </span>
+                <span>在会话工作区运行命令</span>
+              </span>
+              <span class="term-shell-cur" data-term-cur></span>
+              <div class="ctl-menu term-type-menu hidden" role="listbox" aria-label="选择终端类型"></div>
+            </div>
+            <button class="side-card" type="button" data-goto="browser">
+              <span class="sc-ico"><svg class="ui-ico"><use href="#i-globe"/></svg></span>
+              <span class="sc-body"><b>浏览器</b><span>浏览网页</span></span>
+              <span class="sc-key">⌘T</span>
+            </button>
+            <button class="side-card" type="button" data-goto="more">
+              <span class="sc-ico"><svg class="ui-ico"><use href="#i-grid"/></svg></span>
+              <span class="sc-body"><b>更多工具</b><span>其他本机能力入口</span></span>
+            </button>
+          </div>
+        </section>
+
+        <section class="side-pane" data-pane="files">
+          <div class="side-pane-toolbar">
+            <button id="fileUpBtn" class="btn btn-mini" title="返回上级目录"><svg class="ui-ico"><use href="#i-chevron-left"/></svg>上级</button>
+            <span id="fileCwd" class="side-path"></span>
+          </div>
+          <div id="fileTree" class="file-tree"></div>
+          <div id="filePreview" class="file-preview hidden"></div>
+        </section>
+
+        <!-- 终端 / 浏览器多开模板：首次打开时克隆独立节点 -->
+        <section class="side-pane side-template" data-template="terminal">
+          <div class="term-xterm"></div>
+        </section>
+        <section class="side-pane side-template" data-template="browser">
+          <div class="browser-bar">
+            <input class="browser-url" type="text" autocomplete="off" spellcheck="false" placeholder="输入网址，Enter 打开" />
+            <button class="btn btn-mini browser-go" title="打开">前往</button>
+            <button class="btn btn-mini browser-external" title="在系统浏览器打开">外部打开</button>
+          </div>
+          <webview class="browser-webview" allowpopups></webview>
+        </section>
+      </div>
+    </aside>
   </div>
 
   <!-- 设置弹窗 -->
@@ -467,28 +585,6 @@
     </div>
   </div>
 
-  <div id="traceModal" class="modal-mask hidden">
-    <div class="modal modal-trace">
-      <div class="modal-head">
-        <h2>轨迹 · Trajectory</h2>
-        <div class="trace-head-actions">
-          <input id="traceSearch" class="trace-search" type="search" placeholder="搜索轨迹内容…" />
-          <button id="traceExport" class="btn btn-mini" title="导出当前轨迹为 Markdown">导出</button>
-          <button id="closeTrace" class="icon-btn" aria-label="关闭轨迹"><svg class="ui-ico"><use href="#i-close"/></svg></button>
-        </div>
-      </div>
-      <div class="trace-filters" id="traceFilters">
-        <button class="trace-chip active" data-src="all">全部</button>
-        <button class="trace-chip" data-src="system">系统/目标</button>
-        <button class="trace-chip" data-src="user">对话</button>
-        <button class="trace-chip" data-src="assistant">回复</button>
-        <button class="trace-chip" data-src="tool">工具</button>
-        <button class="trace-chip" data-src="subagent">子代理</button>
-      </div>
-      <div id="traceList" class="trace-list"></div>
-    </div>
-  </div>
-
   <div id="feedbackModal" class="modal-mask hidden">
     <div class="modal modal-feedback">
       <div class="modal-head">
@@ -776,6 +872,8 @@
   <script src="/runtime-monitor.js"></script>
   <script src="/perf-metrics.js"></script>
   <script src="/workflow-miner.js"></script>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/xterm-fit.js"></script>
   <script src="/app.js"></script>
   <script src="/skydive-duplex.js"></script>
   <script src="/skydive.js"></script>

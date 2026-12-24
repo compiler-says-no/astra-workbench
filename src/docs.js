@@ -3,7 +3,7 @@
 /**
  * 零依赖文档读写：
  * - 读：txt/md/csv/json/html 等文本；docx / xlsx / pptx（纯 JS 解析 OOXML）；pdf（macOS PDFKit 或 pdftotext）；macOS 还支持 doc/rtf/odt（textutil）
- * - 写：md/txt/html/csv 直接写；docx、xlsx（纯 JS 生成标准 OOXML zip）；pdf（macOS CoreGraphics/PDFKit 小工具生成）
+ * - 写：md/txt/html/csv 直接写；docx、xlsx、pptx（纯 JS 生成标准 OOXML zip）；pdf（macOS CoreGraphics/PDFKit 小工具生成）
  */
 
 const fs = require('fs');

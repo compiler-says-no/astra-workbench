@@ -44,6 +44,38 @@ const IGNORE = [
   /^\/tmp_/,
 ];
 
+// 将 node-pty 原生终端模块随包带入（packager 默认忽略 node_modules，需手动同步运行时依赖）。
+// 仅拷当前平台所需 prebuild，剔除测试/类型/文档等无关文件。
+function syncNodePty(appDir) {
+  const src = path.join(ROOT, 'node_modules', 'node-pty');
+  if (!fs.existsSync(src)) {
+    console.warn('  ⚠ 未找到 node_modules/node-pty，终端将回退到管道方案（交互体验受限）');
+    return;
+  }
+  const dest = path.join(appDir, 'node_modules', 'node-pty');
+  rmrf(dest);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const keepTop = ['lib', 'prebuilds', 'package.json'];
+  fs.mkdirSync(dest, { recursive: true });
+  for (const name of keepTop) {
+    const sp = path.join(src, name);
+    if (fs.existsSync(sp)) fs.cpSync(sp, path.join(dest, name), { recursive: true });
+  }
+  const prebuildDir = path.join(dest, 'prebuilds');
+  if (fs.existsSync(prebuildDir)) {
+    const want = process.platform === 'darwin' ? 'darwin-' : 'win32-';
+    for (const dir of fs.readdirSync(prebuildDir)) {
+      if (!dir.startsWith(want)) rmrf(path.join(prebuildDir, dir));
+    }
+  }
+  if (process.platform === 'darwin') {
+    const archDir = process.arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
+    const helper = path.join(prebuildDir, archDir, 'spawn-helper');
+    if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+  }
+  console.log('  ✓ 已随包带入 node-pty 原生终端模块');
+}
+
 function buildMacNative() {
   const src = path.join(ROOT, 'electron', 'native', 'mac_window.mm');
   const out = path.join(ROOT, 'electron', 'native', 'mac_window.node');
@@ -102,6 +134,7 @@ async function buildMac() {
   });
   const appPath = path.join(paths[0], `${APP_NAME}.app`);
   if (!fs.existsSync(appPath)) throw new Error('未找到打包产物：' + appPath);
+  syncNodePty(path.join(appPath, 'Contents', 'Resources', 'app'));
 
   // P1：优先使用固定本机签名证书（如 Apple Development），这样每次重新打包后 macOS TCC
   // （屏幕录制 / 辅助功能 / 麦克风 / 语音识别）权限不会因 ad-hoc 签名变化而失效；找不到证书时回退 ad-hoc。
@@ -270,6 +303,7 @@ async function buildWin() {
   });
   const outDir = paths[0];
   console.log('  产物目录：' + outDir);
+  syncNodePty(path.join(outDir, 'resources', 'app'));
   // 产物完整性门禁：编译助手必须随包（曾因编译静默失败连续三个包缺 exe，受限机器全部回退 PowerShell）
   for (const helper of ['astra-stt-win.exe', 'astra-win-helper.exe']) {
     const src = path.join(ROOT, 'src', helper);

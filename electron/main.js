@@ -42,8 +42,8 @@ let skyIconState = { state: 'idle', detail: '' };
 let skyIconPinTimer = null;
 // 由 Skydive 开关强制隐藏浮窗：为 true 时，hide 事件与定时置顶兜底都不得自动把小图标重新弹出
 let skyIconForcedHidden = false;
-// 默认启动即进入 SkyDive 待命模式（悬浮小图标 + 语音聆听）；设置 ASTRA_SHOW_WINDOW=1 可强制启动显示主窗口
-let launchToIcon = process.env.ASTRA_SHOW_WINDOW !== '1';
+// 默认启动显示主窗口、不进入 SkyDive 待命（小图标 + 语音聆听关闭）；仅当 ASTRA_SHOW_ICON=1 才进入待命
+let launchToIcon = process.env.ASTRA_SHOW_ICON === '1';
 let voiceQuitting = false;
 
 // 首次启动向导：未写入完成标记前，启动时显示主窗口走设置向导，而不是直接进入待命模式
@@ -211,6 +211,7 @@ function createWindow(opts = {}) {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      webviewTag: true,
       // Skydive 模式运行时主窗口会最小化/隐藏，必须关闭后台节流让快速循环保持全速
       backgroundThrottling: false,
     },
@@ -220,7 +221,10 @@ function createWindow(opts = {}) {
   // 避免工作台自己的界面被模型截进输入（见 skydive:minimize-main / restore-main）。
 
   mainWindow.once('ready-to-show', () => {
-    if (!launchToIcon) mainWindow.show();
+    if (!launchToIcon) {
+      setDockVisible(true);
+      mainWindow.show();
+    }
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
@@ -992,6 +996,7 @@ function destroySkyIconWindow() {
 }
 
 function ensureSkyIconWindow() {
+  if (skyIconForcedHidden) return;
   if (skyIconWin && !skyIconWin.isDestroyed()) return;
   const wa = screen.getPrimaryDisplay().workArea;
   const width = SKY_ICON_W;
@@ -1056,7 +1061,7 @@ function ensureSkyIconWindow() {
         skyIconWin.webContents.send('skyicon:state', skyIconState);
         // 透明区域默认点击穿透，鼠标移到呼吸灯/输入框上时由页面关闭穿透
         try { skyIconWin.setIgnoreMouseEvents(true, { forward: true }); } catch (_) {}
-        if (!skyIconWin.isVisible()) skyIconWin.showInactive();
+        if (!skyIconForcedHidden && !skyIconWin.isVisible()) skyIconWin.showInactive();
         pinSkyIconOnTop();
         setTimeout(pinSkyIconOnTop, 120);
         setTimeout(pinSkyIconOnTop, 600);
@@ -1087,11 +1092,28 @@ function ensureSkyIconWindow() {
   }, 1500);
 }
 
+// macOS 激活策略 / Dock 图标显隐：主工作台模式在 Dock 显示图标；待命（悬浮小图标）模式退为后台 agent、隐藏 Dock 图标
+function setDockVisible(visible) {
+  if (process.platform !== 'darwin') return;
+  try {
+    if (visible) {
+      app.setActivationPolicy('regular');
+      if (app.dock && typeof app.dock.show === 'function') app.dock.show();
+    } else {
+      app.setActivationPolicy('accessory');
+      if (app.dock && typeof app.dock.hide === 'function') app.dock.hide();
+    }
+  } catch (_) {
+    /* ignore */
+  }
+}
+
 // Skydive 开关联动浮窗：显示时创建/唤出小图标并恢复待命聆听；隐藏时收起小图标并暂停待命聆听
 async function setSkyIconVisible(show) {
   skyIconForcedHidden = !show;
   if (show) {
     ensureSkyIconWindow();
+    setDockVisible(false);
     try { await skyIconReady; } catch (_) {}
     if (skyIconWin && !skyIconWin.isDestroyed()) {
       try { skyIconWin.showInactive(); } catch (_) {}
@@ -1099,8 +1121,20 @@ async function setSkyIconVisible(show) {
     }
     voiceStandby.started = true;
     refreshVoiceStandby();
-  } else if (skyIconWin && !skyIconWin.isDestroyed()) {
-    try { skyIconWin.hide(); } catch (_) {}
+  } else {
+    // 关闭 Skydive 模式：回到主工作台，恢复 Dock 图标
+    setDockVisible(true);
+    // 关闭 Skydive 模式：彻底销毁悬浮小图标窗口并清掉置顶定时器，避免残留窗口被失焦/置顶兜底重新拉起
+    destroySkyIconWindow();
+    // 关闭 Skydive 模式：彻底复位待命聆听，清掉所有恢复/处理定时器，避免被定时回调重新拉起
+    voiceStandby.started = false;
+    voiceStandby.panelOpen = false;
+    voiceStandby.running = false;
+    voiceStandby.blocked = false;
+    voiceStandby.blockedReason = '';
+    if (voiceStandby.processingTimer) { clearTimeout(voiceStandby.processingTimer); voiceStandby.processingTimer = null; }
+    if (voiceStandby.ttsTimer) { clearTimeout(voiceStandby.ttsTimer); voiceStandby.ttsTimer = null; }
+    cancelVoiceResume();
     stopVoiceLoop();
   }
 }
@@ -1259,7 +1293,7 @@ async function guardFront() {
     setImmediate(() => {
       // 只保留顶部监听小图标；控制条仅在用户勾选显示时才恢复
       if (barEnabledInMain() && barWin && !barWin.isDestroyed() && !barWin.isVisible()) barWin.showInactive();
-      if (skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.isVisible()) skyIconWin.showInactive();
+      if (!skyIconForcedHidden && skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.isVisible()) skyIconWin.showInactive();
     });
     const again = await readFrontmostApp();
     return { self: true, checked: true, switched: again && again.self ? 'still-front' : switched };
@@ -1279,6 +1313,7 @@ function showMainPanel() {
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
+  setDockVisible(true);
   mainWindow.show();
   mainWindow.focus();
   if (process.platform === 'darwin') {
@@ -2034,6 +2069,7 @@ function setupSkydiveIpc() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     try { mainWindow.setContentProtection(false); } catch (_) {}
     if (mainWindow.isMinimized()) mainWindow.restore();
+    setDockVisible(true);
     mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin') {
@@ -2165,7 +2201,6 @@ function setupSkydiveIpc() {
   ipcMain.handle('skydive:onboarding-state', () => ({ onboarded: hasOnboarded() }));
   ipcMain.handle('skydive:onboarded', () => {
     markOnboarded();
-    enterStandbyMode();
     return { ok: true };
   });
   // 登录时自动打开（macOS Login Item）
@@ -2182,6 +2217,26 @@ function setupSkydiveIpc() {
   ipcMain.handle('skydive:reset-onboarding', () => {
     clearOnboarded();
     return { ok: true };
+  });
+  // 原生文件夹选择：返回用户选中的工作目录路径，取消则返回 null
+  ipcMain.handle('app:pick-directory', async () => {
+    try {
+      const opts = { title: '选择工作目录', properties: ['openDirectory'] };
+      const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const { canceled, filePaths } = parent
+        ? await dialog.showOpenDialog(parent, opts)
+        : await dialog.showOpenDialog(opts);
+      if (canceled || !filePaths || !filePaths[0]) return { ok: true, dir: null };
+      return { ok: true, dir: filePaths[0] };
+    } catch (e) {
+      const msg = e && e.message ? e.message : String(e);
+      try {
+        const logDir = path.join(app.getPath('userData'), 'data');
+        fs.mkdirSync(logDir, { recursive: true });
+        fs.appendFileSync(path.join(logDir, 'dialog.log'), `${new Date().toISOString()} pick-directory: ${msg}\n`);
+      } catch (_) { /* 诊断日志失败不影响主流程 */ }
+      return { ok: false, dir: null, error: msg };
+    }
   });
   ipcMain.on('skydive:set-voice-standby', (_e, on) => {
     voiceStandby.enabled = Boolean(on);
@@ -2408,12 +2463,14 @@ if (!gotLock) {
     if (launchToIcon) {
       try {
         ensureSkyIconWindow();
+        setDockVisible(false);
         await skyIconReady;
         voiceStandby.started = true;
         refreshVoiceStandby();
       } catch (_) {
         // 小图标创建失败时兜底：显示主窗口 + 面板
         launchToIcon = false;
+        setDockVisible(true);
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.show();
           mainWindow.webContents.send('skydive:open-panel');

@@ -13,7 +13,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const br = require('./browser-read');
 const x11 = require('./screen-x11');
 
@@ -26,15 +26,28 @@ function sleep(ms) {
 }
 
 // Windows 子进程可能按 OEM 代码页（中文系统为 GBK）输出；UTF-8 出现替换字符时用 GBK 兜底
+// 子进程输出可能按 OEM 代码页（中文系统 GBK）或 UTF-16 编码；UTF-8 出现替换字符时依次兜底
 function decodeText(buf) {
   const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+  // 先按 BOM 判定编码
+  if (raw.length >= 3 && raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf) {
+    return raw.slice(3).toString('utf8');
+  }
+  if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+    return raw.slice(2).toString('utf16le');
+  }
+  if (raw.length >= 2 && raw[0] === 0xfe && raw[1] === 0xff) {
+    return raw.slice(2).swap16().toString('utf16le');
+  }
   const utf8 = raw.toString('utf8');
-  if (!IS_WIN || !utf8) return utf8;
-  if (!utf8.includes('\uFFFD')) return utf8;
-  try {
-    const gbk = new TextDecoder('gbk').decode(raw);
-    if (gbk && !gbk.includes('\uFFFD')) return gbk;
-  } catch (_) {}
+  if (!utf8 || !utf8.includes('\uFFFD')) return utf8;
+  const tries = ['gbk', 'utf16le', 'utf16be', 'latin1'];
+  for (const enc of tries) {
+    try {
+      const dec = new TextDecoder(enc).decode(raw);
+      if (dec && !dec.includes('\uFFFD')) return dec;
+    } catch (_) {}
+  }
   return utf8;
 }
 
@@ -1626,9 +1639,13 @@ JSON.stringify({ ok: true, x: Math.round(p.x), y: Math.round(p.y) });`;
 
 async function readClipboard() {
   if (IS_MAC) {
-    const r = await runCmd('pbpaste', [], { timeout: 4000 });
-    if (r.code !== 0) return { error: '读取剪贴板失败：' + (r.stderr || '').slice(0, 200) };
-    return { text: decodeText(r.stdout || '') };
+    // 直接取原始字节再交给 decodeText 做多编码回退，避免首轮 UTF-8 解码产生替换字符后丢失原始字节
+    const r = spawnSync('pbpaste', ['-Prefer', 'txt'], {
+      maxBuffer: 2000000,
+      env: { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8', LC_ALL: process.env.LC_ALL || 'en_US.UTF-8' },
+    });
+    if (r.status !== 0) return { error: '读取剪贴板失败：' + decodeText(r.stderr || '').slice(0, 200) };
+    return { text: decodeText(r.stdout || Buffer.alloc(0)) };
   }
   if (IS_WIN) {
     const hcr = await winHelper('clipread', [], {}, 6000);

@@ -556,6 +556,7 @@ async function transcribe(opts = {}) {
 // P0：流式识别（macOS 逐行读取 partial；其他平台或非 macOS 退化为一次性识别）
 async function transcribeStream(opts = {}) {
   const onPartial = typeof opts.onPartial === 'function' ? opts.onPartial : () => {};
+  const registerCancel = typeof opts.registerCancel === 'function' ? opts.registerCancel : () => {};
   if (opts.engine === 'whisper' && process.platform === 'darwin') {
     const r = await transcribeWhisper(opts);
     if (!r.error && r.text) {
@@ -568,7 +569,7 @@ async function transcribeStream(opts = {}) {
     if (!r.error && r.text) onPartial(r.text);
     return r;
   }
-  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 30);
+  const seconds = Math.min(Math.max(Number(opts.seconds) || 8, 2), 120);
   const locale = typeof opts.locale === 'string' && /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(opts.locale) ? opts.locale : 'zh-CN';
   const c = screen.compileSwiftOnce('stt-mac.swift', 'astra-stt');
   if (c.error) return { error: '语音识别不可用：' + c.error };
@@ -576,6 +577,13 @@ async function transcribeStream(opts = {}) {
     let done = false;
     const finish = (r) => { if (done) return; done = true; resolve(r); };
     let child;
+    const cancel = () => {
+      if (done) return;
+      try { child.kill('SIGTERM'); } catch (_) {}
+      setTimeout(() => { try { child.kill('SIGKILL'); } catch (_) {} }, 300);
+      finish(lastPartial ? { text: lastPartial } : { error: '已手动停止' });
+    };
+    try { registerCancel(cancel); } catch (_) {}
     try {
       child = spawn(c.bin, [String(seconds), locale], { stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {

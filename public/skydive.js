@@ -6627,8 +6627,6 @@ function setBtnIco(btn, name, label) {
     applyPlatformCopy();
     bindVoiceConversationMode();
     const btn = $('skydiveBtn');
-    if (!btn) return;
-    btn.addEventListener('click', () => openModal());
     const modeChk = $('skydiveModeChk');
     if (modeChk) {
       const syncIcon = () => {
@@ -6637,13 +6635,21 @@ function setBtnIco(btn, name, label) {
           d.skydive.iconVisible(modeChk.checked);
         }
       };
+      const syncEnabled = () => {
+        if (btn) btn.disabled = !modeChk.checked;
+        if (!modeChk.checked && state.open) closeModal();
+        syncIcon();
+      };
       modeChk.addEventListener('change', () => {
-        if (modeChk.checked) { openModal(); syncIcon(); }
-        else { if (state.open) closeModal(); syncIcon(); }
+        if (modeChk.checked) { if (btn) btn.disabled = false; syncIcon(); }
+        else syncEnabled();
       });
-      // 启动后按开关初始状态同步一次浮窗显隐（默认关则不弹待命小图标）
-      syncIcon();
+      // 启动后按开关初始状态同步一次：默认关 → 按钮禁用、浮窗隐藏
+      syncEnabled();
+    } else if (btn) {
+      btn.disabled = true;
     }
+    if (btn) btn.addEventListener('click', () => { if (btn.disabled) return; openModal(); });
     els().close.addEventListener('click', closeModal);
     els().start.addEventListener('click', () => startSkydive());
     els().pause.addEventListener('click', togglePause);
@@ -6846,6 +6852,9 @@ function setBtnIco(btn, name, label) {
       }
       if (typeof desktop().skydive.onOpenPanel === 'function') {
         openPanelUnsubscribe = desktop().skydive.onOpenPanel((payload) => {
+          // 模式开关已关闭时，忽略主进程的开面板请求，避免面板/图标被重新拉起
+          const chk = $('skydiveModeChk');
+          if (chk && !chk.checked) return;
           openModal(payload && payload.warning ? payload.warning : '');
         });
       }

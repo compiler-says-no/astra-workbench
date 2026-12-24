@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('astraDesktop', {
   isDesktop: true,
   platform: process.platform,
+  pickDirectory: () => ipcRenderer.invoke('app:pick-directory'),
   skydive: {
     overlayShow: (payload) => ipcRenderer.invoke('skydive:overlay-show', payload),
     overlayAnnotate: (payload) => ipcRenderer.invoke('skydive:overlay-annotate', payload),
