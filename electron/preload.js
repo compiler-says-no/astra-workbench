@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('astraDesktop', {
     completeOnboarding: () => ipcRenderer.invoke('skydive:onboarded'),
     resetOnboarding: () => ipcRenderer.invoke('skydive:reset-onboarding'),
     setVoiceStandby: (on) => ipcRenderer.send('skydive:set-voice-standby', Boolean(on)),
+    iconVisible: (on) => ipcRenderer.send('skydive:icon-visible', Boolean(on)),
     voiceMode: (mode) => ipcRenderer.invoke('skydive:voice-mode', { mode }),
     onVoiceState: (cb) => {
       const listener = (_event, payload) => cb(payload || {});

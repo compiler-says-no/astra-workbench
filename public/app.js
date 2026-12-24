@@ -165,6 +165,7 @@ const el = {
   chat: $('chat'),
   input: $('input'),
   sendBtn: $('sendBtn'),
+  voiceBtn: $('voiceBtn'),
   newChatBtn: $('newChatBtn'),
   settingsBtn: $('settingsBtn'),
   workspaceBtn: $('workspaceBtn'),
@@ -1898,6 +1899,47 @@ async function runAgent(conv) {
   }
 }
 
+// 主对话语音输入：普通对话 / Agent 模式均可点击，识别结果填入输入框，不自动发送
+let mainVoiceBusy = false;
+async function captureMainVoice() {
+  if (mainVoiceBusy) return;
+  const btn = el.voiceBtn;
+  if (!btn) return;
+  mainVoiceBusy = true;
+  const prevHtml = btn.innerHTML;
+  btn.disabled = true;
+  btn.classList.add('listening');
+  btn.innerHTML = '<svg class="ui-ico"><use href="#i-mic"/></svg> …';
+  try {
+    let r;
+    const d = window.astraDesktop;
+    if (d && d.skydive && typeof d.skydive.stt === 'function') {
+      r = await d.skydive.stt(8);
+    } else {
+      r = await postJson('/api/stt', { seconds: 8, locale: 'zh-CN', mixed: true });
+    }
+    if (r && r.error) {
+      toast('语音识别失败：' + String(r.error));
+      return;
+    }
+    const text = r && r.text ? String(r.text).trim() : '';
+    if (!text) {
+      toast('没有听清，请靠近麦克风再试一次');
+      return;
+    }
+    el.input.value = text;
+    autoResizeInput();
+    el.input.focus();
+  } catch (err) {
+    toast('语音识别出错：' + (err && err.message ? err.message : String(err)));
+  } finally {
+    mainVoiceBusy = false;
+    btn.disabled = false;
+    btn.classList.remove('listening');
+    btn.innerHTML = prevHtml;
+  }
+}
+
 function sendMessage() {
   const text = el.input.value.trim();
   const atts = PENDING_ATTACHMENTS.slice();
@@ -2801,6 +2843,8 @@ function bindEvents() {
     if (conv && conv.running) stopCurrent();
     else sendMessage();
   });
+
+  if (el.voiceBtn) el.voiceBtn.addEventListener('click', captureMainVoice);
 
   el.input.addEventListener('input', autoResizeInput);
   el.input.addEventListener('keydown', (e) => {

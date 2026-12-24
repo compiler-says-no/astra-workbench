@@ -429,6 +429,8 @@ textarea { resize: vertical; }
   background: #141825; color: var(--muted); cursor: pointer; font-size: 15px;
 }
 .attach-btn:hover { border-color: var(--accent); color: #fff; }
+.attach-btn.listening { border-color: rgba(248, 113, 113, 0.7); color: #fecaca; background: rgba(248, 113, 113, 0.16); animation: sdPulse 1s infinite; }
+.attach-btn:disabled { opacity: 0.7; cursor: default; }
 .attach-list { max-width: 860px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 6px; }
 .attach-chip {
   display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 8px;

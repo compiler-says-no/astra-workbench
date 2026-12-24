@@ -40,6 +40,8 @@ let skyIconWin = null;
 let skyIconReady = null;
 let skyIconState = { state: 'idle', detail: '' };
 let skyIconPinTimer = null;
+// 由 Skydive 开关强制隐藏浮窗：为 true 时，hide 事件与定时置顶兜底都不得自动把小图标重新弹出
+let skyIconForcedHidden = false;
 // 默认启动即进入 SkyDive 待命模式（悬浮小图标 + 语音聆听）；设置 ASTRA_SHOW_WINDOW=1 可强制启动显示主窗口
 let launchToIcon = process.env.ASTRA_SHOW_WINDOW !== '1';
 let voiceQuitting = false;
@@ -1030,7 +1032,7 @@ function ensureSkyIconWindow() {
   skyIconWin.on('blur', () => setTimeout(pinSkyIconOnTop, 30));
   skyIconWin.on('moved', () => pinSkyIconOnTop());
   skyIconWin.on('hide', () => {
-    if (voiceQuitting) return;
+    if (voiceQuitting || skyIconForcedHidden) return;
     setTimeout(() => {
       pinSkyIconOnTop();
       if (skyIconWin && !skyIconWin.isDestroyed() && !skyIconWin.isVisible()) {
@@ -1079,10 +1081,28 @@ function ensureSkyIconWindow() {
     if (px !== x || py !== y) {
       try { skyIconWin.setPosition(x, y, false); } catch (_) {}
     }
-    if (!skyIconWin.isVisible()) {
+    if (!skyIconWin.isVisible() && !skyIconForcedHidden) {
       try { skyIconWin.showInactive(); } catch (_) {}
     }
   }, 1500);
+}
+
+// Skydive 开关联动浮窗：显示时创建/唤出小图标并恢复待命聆听；隐藏时收起小图标并暂停待命聆听
+async function setSkyIconVisible(show) {
+  skyIconForcedHidden = !show;
+  if (show) {
+    ensureSkyIconWindow();
+    try { await skyIconReady; } catch (_) {}
+    if (skyIconWin && !skyIconWin.isDestroyed()) {
+      try { skyIconWin.showInactive(); } catch (_) {}
+      pinSkyIconOnTop();
+    }
+    voiceStandby.started = true;
+    refreshVoiceStandby();
+  } else if (skyIconWin && !skyIconWin.isDestroyed()) {
+    try { skyIconWin.hide(); } catch (_) {}
+    stopVoiceLoop();
+  }
 }
 
 let macWindowNative = null;
@@ -2171,6 +2191,10 @@ function setupSkydiveIpc() {
       voiceStandby.blockedReason = '';
     }
     refreshVoiceStandby();
+  });
+
+  ipcMain.on('skydive:icon-visible', (_e, on) => {
+    void setSkyIconVisible(Boolean(on));
   });
 
   ipcMain.handle('skydive:request-screen', async () => {

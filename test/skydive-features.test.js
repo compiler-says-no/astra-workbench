@@ -135,7 +135,7 @@ ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /pro
 
 
 // v0.14.4：Skydive 模式顶部 Switch 开关
-ok(/id="skydiveModeChk"/.test(html) && /Skydive<\/span>/.test(html) && /syncModeSwitch/.test(sky) && /skydiveModeChk/.test(sky) && /if \(modeChk\.checked\) openModal\(\)/.test(sky), 'Skydive 模式顶部 Switch 开关与面板打开/关闭状态同步');
+ok(/id="skydiveModeChk"/.test(html) && /Skydive<\/span>/.test(html) && /syncModeSwitch/.test(sky) && /skydiveModeChk/.test(sky) && /modeChk\.checked\) \{ openModal\(\)/.test(sky), 'Skydive 模式顶部 Switch 开关与面板打开/关闭状态同步');
 
 
 // v0.17.1：浏览器定位器与页面内原生操作通道（不依赖截图坐标）
@@ -162,6 +162,11 @@ ok(/AGENT_MODE_PROMPT/.test(app) && /优先于工作原则第 0 条/.test(app) &
 ok(/api\/copilot\/whoami/.test(read('server.js')) && /copilotWhoAmI|async function copilotWhoAmI/.test(read('src/providers.js')), 'Copilot 多账户：服务端提供账户身份查询（whoami）');
 ok(/function profileDisplayName/.test(app) && /p\.account/.test(app), 'Copilot 多账户：档案展示携带 GitHub 账户名');
 ok(/tried\.join\('；'\)/.test(tools) && /searchDuckLite|searchBing/.test(tools), 'web_search 多后端回退并在失败时汇总各后端状态');
+
+ok(/id="voiceBtn"/.test(html) && /captureMainVoice/.test(app) && /d\.skydive\.stt\(8\)/.test(app), '主对话输入条提供语音输入按钮，普通对话/Agent 模式可识别回填');
+ok(/\/api\/stt/.test(app), '主对话语音在网页端回退到本地 /api/stt 转写');
+ok(/iconVisible/.test(preload) && /skydive:icon-visible/.test(main) && /setSkyIconVisible/.test(main), '浮窗显隐经 IPC 接通主进程');
+ok(/iconVisible\(modeChk\.checked\)/.test(sky) && /skyIconForcedHidden/.test(main), 'Skydive 开关联动待命浮窗：关则隐藏并停待命聆听，开则显示并恢复');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

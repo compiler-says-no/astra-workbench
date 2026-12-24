@@ -6631,10 +6631,18 @@ function setBtnIco(btn, name, label) {
     btn.addEventListener('click', () => openModal());
     const modeChk = $('skydiveModeChk');
     if (modeChk) {
+      const syncIcon = () => {
+        const d = desktop();
+        if (d && d.skydive && typeof d.skydive.iconVisible === 'function') {
+          d.skydive.iconVisible(modeChk.checked);
+        }
+      };
       modeChk.addEventListener('change', () => {
-        if (modeChk.checked) openModal();
-        else if (state.open) closeModal();
+        if (modeChk.checked) { openModal(); syncIcon(); }
+        else { if (state.open) closeModal(); syncIcon(); }
       });
+      // 启动后按开关初始状态同步一次浮窗显隐（默认关则不弹待命小图标）
+      syncIcon();
     }
     els().close.addEventListener('click', closeModal);
     els().start.addEventListener('click', () => startSkydive());
