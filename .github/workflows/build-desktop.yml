@@ -81,6 +81,10 @@ jobs:
           node-version: 22
       - name: Install dependencies
         run: npm ci
+      - name: Inspect node-pty install (diagnostic)
+        shell: pwsh
+        run: |
+          node -e "const fs=require('fs'),p='node_modules/node-pty';if(!fs.existsSync(p)){console.log('node-pty MISSING');process.exit(1)}console.log('top:',fs.readdirSync(p).join(','));console.log('lib:',fs.existsSync(p+'/lib')?fs.readdirSync(p+'/lib').length:'MISSING');console.log('prebuilds:',fs.existsSync(p+'/prebuilds')?fs.readdirSync(p+'/prebuilds').join(','):'MISSING');console.log('buildRelease:',fs.existsSync(p+'/build/Release')?fs.readdirSync(p+'/build/Release').join(','):'MISSING')"
       - name: Run tests on Windows
         run: npm test
       - name: Real Windows service / UTF-8 / screenshot / UIA smoke

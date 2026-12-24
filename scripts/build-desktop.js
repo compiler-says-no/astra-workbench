@@ -46,21 +46,41 @@ const IGNORE = [
 
 // 将 node-pty 原生终端模块随包带入（packager 默认忽略 node_modules，需手动同步运行时依赖）。
 // 仅拷当前平台所需 prebuild，剔除测试/类型/文档等无关文件。
+// 拷贝后做完整性门禁：JS 层（lib/index.js）与当前平台原生二进制必须在包内，缺失直接报错，
+// 不再静默出一个终端只能走管道降级的包。
 function syncNodePty(appDir) {
   const src = path.join(ROOT, 'node_modules', 'node-pty');
   if (!fs.existsSync(src)) {
-    console.warn('  ⚠ 未找到 node_modules/node-pty，终端将回退到管道方案（交互体验受限）');
-    return;
+    throw new Error('未找到 node_modules/node-pty，终端将回退管道；请先 npm ci（node-pty 为运行时依赖）');
   }
   const dest = path.join(appDir, 'node_modules', 'node-pty');
   rmrf(dest);
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const keepTop = ['lib', 'prebuilds', 'package.json'];
   fs.mkdirSync(dest, { recursive: true });
+
+  // 诊断：拷贝前先记录开发目录里 node-pty 的真实结构（CI Windows 排障用）
+  const srcTop = fs.readdirSync(src);
+  const srcLib = fs.existsSync(path.join(src, 'lib')) ? fs.readdirSync(path.join(src, 'lib')).length : 'MISSING';
+  const srcPre = fs.existsSync(path.join(src, 'prebuilds')) ? fs.readdirSync(path.join(src, 'prebuilds')) : 'MISSING';
+  console.log('  [node-pty] src top: ' + srcTop.join(','));
+  console.log('  [node-pty] src lib files: ' + srcLib + '；prebuilds: ' + (Array.isArray(srcPre) ? srcPre.join(',') : srcPre));
+
   for (const name of keepTop) {
     const sp = path.join(src, name);
     if (fs.existsSync(sp)) fs.cpSync(sp, path.join(dest, name), { recursive: true });
   }
+
+  // Windows 上 post-install 会把 conpty/winpty 二进制落到 build/Release；
+  // 若 prebuilds 目录缺失，把 build/Release 一并补入，避免原生模块落空。
+  const buildRelease = path.join(src, 'build', 'Release');
+  if (fs.existsSync(buildRelease)) {
+    const destBuildRelease = path.join(dest, 'build', 'Release');
+    fs.mkdirSync(path.dirname(destBuildRelease), { recursive: true });
+    fs.cpSync(buildRelease, destBuildRelease, { recursive: true });
+    console.log('  [node-pty] 已补入 build/Release 原生二进制');
+  }
+
   const prebuildDir = path.join(dest, 'prebuilds');
   if (fs.existsSync(prebuildDir)) {
     const want = process.platform === 'darwin' ? 'darwin-' : 'win32-';
@@ -72,6 +92,27 @@ function syncNodePty(appDir) {
     const archDir = process.arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64';
     const helper = path.join(prebuildDir, archDir, 'spawn-helper');
     if (fs.existsSync(helper)) fs.chmodSync(helper, 0o755);
+  }
+
+  // 完整性门禁
+  const problems = [];
+  if (!fs.existsSync(path.join(dest, 'lib', 'index.js'))) problems.push('缺少 lib/index.js（JS 层）');
+  const platPrefix = process.platform === 'darwin' ? 'darwin-' : 'win32-';
+  const preDir = fs.existsSync(prebuildDir) ? fs.readdirSync(prebuildDir) : [];
+  const platDir = preDir.find((d) => d.startsWith(platPrefix));
+  if (!platDir) {
+    problems.push(`缺少当前平台 prebuild（${platPrefix}*），现存: ${preDir.join(',') || '空'}`);
+  } else {
+    const binExt = process.platform === 'win32' ? /\.(node|dll|exe)$/ : /\.node$/;
+    const bins = [];
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else bins.push(e.name); } };
+    walk(path.join(prebuildDir, platDir));
+    if (!bins.some((b) => binExt.test(b))) problems.push(`prebuild ${platDir} 内无原生二进制（.node/.dll/.exe）`);
+  }
+  if (problems.length) {
+    const dump = (d) => { try { return fs.readdirSync(d).join(','); } catch (_) { return 'N/A'; } };
+    throw new Error('node-pty 随包校验失败：' + problems.join('；') +
+      `\n  src=${src}（lib=${dump(path.join(src, 'lib'))}） dest=${dest}（lib=${dump(path.join(dest, 'lib'))} prebuilds=${dump(prebuildDir)}）`);
   }
   console.log('  ✓ 已随包带入 node-pty 原生终端模块');
 }
