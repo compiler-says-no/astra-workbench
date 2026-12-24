@@ -5,7 +5,7 @@
 
 const LS_KEY = 'astra_workbench_v1';
 const RECIPE_KEY = 'astra.recipes.v1';
-const RECIPE_SETTING_FIELDS = ['permission', 'agentMode', 'mode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist', 'disabledSkills', 'selectedSkills'];
+const RECIPE_SETTING_FIELDS = ['permission', 'agentMode', 'mode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist', 'disabledSkills', 'selectedSkills', 'enabledMcp'];
 
 const PRESETS = {
   copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
@@ -16,7 +16,7 @@ const PRESETS = {
   claude: { name: 'Anthropic Claude', type: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5', vision: true },
   gemini: { name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-4-carbon', vision: true },
   openai: { name: 'OpenAI 兼容', type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra', vision: true },
-  custom: { name: '自定义接口', type: 'openai', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5', vision: false },
+  custom: { name: '自定义接口', type: 'openai', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5', vision: false, complex: false },
 };
 
 // 旧版本预设模型 → 新模型（老用户存档自动升级；只在模型名仍等于旧预设时才改）
@@ -83,6 +83,47 @@ const PERM_SUBS = {
 };
 const PERM_ICONS = { view: 'check', ask: 'edit', full: 'shield' };
 const PERM_VIEW_TOOLS = ['read_file', 'list_dir', 'search_files', 'grep_content', 'web_fetch', 'web_search', 'read_document', 'ocr_image', 'read_clipboard', 'agent_context', 'working_context', 'project_analyze'];
+
+// 依赖模型视觉 / 屏幕理解的工具：纯文本模型（vision=false）不下发
+const VISION_TOOLS = new Set([
+  'screenshot', 'ocr_image', 'mouse_click', 'ax_act', 'mouse_drag', 'mouse_drag_path',
+  'list_displays', 'type_text', 'key_press', 'scroll',
+  'overlay_highlight', 'overlay_circle', 'overlay_rectangle', 'overlay_arrow',
+  'overlay_text', 'overlay_spotlight', 'overlay_clear',
+]);
+
+// 重编排 / 子 Agent / 异步流程 / 流程录制 / 同传 / 跨设备：能力较弱的模型（complex=false）不下发
+const COMPLEX_TOOLS = new Set([
+  'spawn_subagents', 'delegate_agent',
+  'acp_list', 'acp_start', 'acp_prompt', 'acp_progress', 'acp_cancel',
+  'record_flow_blocks', 'record_flow_save', 'record_flow_list', 'record_flow_remove',
+  'run_tool_batch',
+  'interpretation_start', 'interpretation_entry', 'interpretation_translate',
+  'interpretation_update', 'interpretation_stop', 'interpretation_recording',
+  'interpretation_list', 'interpretation_history', 'interpretation_minutes',
+  'transfer_data',
+]);
+
+// 按当前模型能力裁剪：不支持函数调用则不下发工具；纯文本去视觉/桌面；弱模型去复杂编排
+function toolsForModel(profile, name) {
+  if (!profile) return true;
+  if (profile.toolUse === false) return false;
+  if (profile.vision === false && VISION_TOOLS.has(name)) return false;
+  if (profile.complex === false && COMPLEX_TOOLS.has(name)) return false;
+  return true;
+}
+
+// MCP 插件白名单：enabledMcp 为空表示全发（兼容旧存档）；否则只发白名单内 server 的 mcp__ 工具
+function sanitizeMcpName(s) {
+  return String(s || '').replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 24);
+}
+function mcpDisabled(name) {
+  if (!String(name).startsWith('mcp__')) return false;
+  const allow = state.settings.enabledMcp;
+  if (!Array.isArray(allow) || allow.length === 0) return false;
+  const seg = String(name).split('__')[1];
+  return !allow.includes(seg);
+}
 
 function toolsForPermission(name) {
   const p = state.settings.permission;
@@ -186,6 +227,7 @@ let CURRENT_ABORT = null;
 let EDITING_PROFILE_ID = null;
 let FORM_MODELS = [];
 let mcpSummary = '';
+let mcpServers = []; // [{ name, status, toolCount }] 已连接的 MCP Server 供勾选白名单
 let PENDING_ATTACHMENTS = []; // [{ kind:'image'|'text', name, mime?, data?, text? }]
 let PROJECT_MEMORY = '';
 let CONV_FILTER = '';
@@ -308,6 +350,7 @@ const el = {
   modelFetchHint: $('modelFetchHint'),
   pfMaxTokens: $('pfMaxTokens'),
   pfVision: $('pfVision'),
+  pfComplex: $('pfComplex'),
   saveProfile: $('saveProfile'),
   testProfile: $('testProfile'),
   deleteProfile: $('deleteProfile'),
@@ -491,6 +534,8 @@ function defaultState() {
     models: [],
     maxTokens: '',
     vision: PRESETS[key].vision !== false,
+    toolUse: PRESETS[key].toolUse !== false,
+    complex: PRESETS[key].complex !== false,
   }));
   return {
     profiles,
@@ -509,6 +554,7 @@ function defaultState() {
       recentWorkspaces: [],
       disabledSkills: [],
       selectedSkills: [],
+      enabledMcp: [],
       panelWidth: 320,
       termShell: '',
     },
@@ -571,6 +617,11 @@ function loadState() {
         const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
         p.vision = key ? PRESETS[key].vision !== false : true;
       }
+      if (p.complex === undefined) {
+        const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
+        p.complex = key ? PRESETS[key].complex !== false : true;
+      }
+      if (p.toolUse === undefined) p.toolUse = true;
       const legacy = LEGACY_MODELS[p.model];
       if (legacy) {
         p.model = legacy.model;
@@ -594,6 +645,8 @@ function loadState() {
           models: [],
           maxTokens: '',
           vision: PRESETS[key].vision !== false,
+          toolUse: PRESETS[key].toolUse !== false,
+          complex: PRESETS[key].complex !== false,
         });
       }
     }
@@ -986,8 +1039,9 @@ function removeSkillChip(key) {
   save(); renderTopbar();
 }
 
-function skillOptHtml({ active, label, code, sub, icon, attrId }) {
-  return `<button type="button" class="ctl-opt skill-opt${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-action="toggle-skill" data-skill="${esc(attrId)}">
+function skillOptHtml({ active, label, code, sub, icon, attrId, action = 'toggle-skill' }) {
+  const dataAttr = action === 'toggle-mcp' ? `data-mcp="${esc(attrId)}"` : `data-skill="${esc(attrId)}"`;
+  return `<button type="button" class="ctl-opt skill-opt${active ? ' active' : ''}" role="option" aria-selected="${active ? 'true' : 'false'}" data-action="${action}" ${dataAttr}">
     <span class="ctl-opt-ico">${ico(icon)}</span>
     <span class="skill-opt-main"><span class="skill-opt-title">${esc(label)}</span>${code ? `<span class="skill-opt-code">${esc(code)}</span>` : ''}</span>
     ${sub ? `<span class="skill-opt-sub">${esc(sub)}</span>` : ''}
@@ -1012,6 +1066,21 @@ function renderSkillsMenu() {
       rows.push(skillOptHtml({
         active: groupEnabled(g),
         label: g.label, code: g.code, sub: g.sub, icon: g.icon, attrId: g.id,
+      }));
+    }
+  }
+  // MCP 外部插件：勾选白名单（留空 = 全部下发）
+  const readyMcp = mcpServers.filter((x) => x.status === 'ready');
+  if (readyMcp.length) {
+    const allow = state.settings.enabledMcp;
+    const allOn = !Array.isArray(allow) || allow.length === 0;
+    rows.push(`<div class="ctl-menu-group">外部插件（MCP）</div>`);
+    for (const s of readyMcp) {
+      const seg = sanitizeMcpName(s.name);
+      rows.push(skillOptHtml({
+        active: allOn || allow.includes(seg),
+        label: s.name, code: 'mcp', sub: `${s.toolCount} 个外部工具`, icon: 'plugins', attrId: seg,
+        action: 'toggle-mcp',
       }));
     }
   }
@@ -2101,7 +2170,8 @@ async function runAgent(conv) {
         /* 压缩失败不阻塞主流程 */
       }
       const modeFilter = toolsForMode(state.settings.mode);
-      const toolDefs = TOOLS.filter((t) => modeFilter(t.name) && toolsForPermission(t.name) && !skillDisabled(t.name))
+      const profile = activeProfile();
+      const toolDefs = TOOLS.filter((t) => modeFilter(t.name) && toolsForPermission(t.name) && !skillDisabled(t.name) && toolsForModel(profile, t.name) && !mcpDisabled(t.name))
         .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
 
       // 轻量诊断：记录本轮实际下发给模型的工具清单（不进入模型上下文），便于在轨迹里核对工具是否被过滤
@@ -3367,6 +3437,7 @@ function loadProfileForm(p) {
   el.pfPriceIn.value = p.priceIn != null && p.priceIn !== '' ? p.priceIn : '';
   el.pfPriceOut.value = p.priceOut != null && p.priceOut !== '' ? p.priceOut : '';
   el.pfVision.checked = p.vision !== false;
+  el.pfComplex.checked = p.complex !== false;
   el.testResult.textContent = '';
   el.testResult.className = 'test-result';
   renderModelPicker(Array.isArray(p.models) ? p.models : [], p.model || '');
@@ -3425,6 +3496,7 @@ function formToProfile() {
     priceIn: Math.max(0, Number(el.pfPriceIn.value) || 0),
     priceOut: Math.max(0, Number(el.pfPriceOut.value) || 0),
     vision: el.pfVision.checked,
+    complex: el.pfComplex.checked,
   };
 }
 
@@ -3449,6 +3521,7 @@ async function loadMcpInfo() {
     if (el.setMcpConfig) el.setMcpConfig.value = JSON.stringify(d.config || { servers: {} }, null, 2);
     renderMcpStatus(d.status || []);
     const list = Array.isArray(d.status) ? d.status : [];
+    mcpServers = list.map((x) => ({ name: x.name, status: x.status, toolCount: x.toolCount || 0 }));
     mcpSummary = list.length
       ? list.map((x) => (x.status === 'ready' ? `${x.name} 就绪（${x.toolCount}）` : `${x.name} ${x.status === 'starting' ? '启动中' : '失败'}`)).join(' ｜ ')
       : '未配置 MCP Server';
@@ -4630,6 +4703,19 @@ function bindEvents() {
         toast(g ? (sel.includes(id) ? `已启用「${g.label}」` : `已关闭「${g.label}」`) : '');
         return;
       }
+      if (action === 'toggle-mcp') {
+        const seg = opt.getAttribute('data-mcp');
+        let allow = Array.isArray(state.settings.enabledMcp) ? state.settings.enabledMcp : [];
+        // 从“全量下发”切换到白名单：先把所有就绪 MCP 快照进白名单，再逐项勾选
+        if (allow.length === 0) allow = mcpServers.filter((x) => x.status === 'ready').map((x) => sanitizeMcpName(x.name));
+        const on = allow.includes(seg);
+        if (on) allow.splice(allow.indexOf(seg), 1); else allow.push(seg);
+        state.settings.enabledMcp = allow;
+        save(); renderTopbar(); closeCtlMenus();
+        const s = mcpServers.find((x) => sanitizeMcpName(x.name) === seg);
+        toast(s ? (allow.includes(seg) ? `已启用「${s.name}」` : `已关闭「${s.name}」`) : '');
+        return;
+      }
       closeCtlMenus();
       if (mode) { state.settings.mode = MODE_LIST.includes(mode) ? mode : 'standard'; save(); renderTopbar(); toast(`已切换到 ${MODE_LABELS[state.settings.mode]} 模式`); return; }
       if (ws) { setWorkspaceDir(ws); return; }
@@ -4798,6 +4884,7 @@ function bindEvents() {
       models: [],
       maxTokens: '',
       vision: preset.vision !== false,
+      complex: preset.complex !== false,
     };
     state.profiles.push(np);
     EDITING_PROFILE_ID = np.id;

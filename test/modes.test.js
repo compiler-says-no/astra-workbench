@@ -50,6 +50,9 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     ok(appJs.includes(`'${c}'`), `模式常量含 ${c}`);
   }
   ok(appJs.includes('toolsForMode'), '含模式工具过滤函数');
+ok(appJs.includes('function toolsForModel'), '含按模型能力裁剪函数');
+ok(appJs.includes('VISION_TOOLS') && appJs.includes('COMPLEX_TOOLS'), '视觉/复杂工具集合定义');
+ok(appJs.includes('function mcpDisabled'), '含 MCP 插件白名单过滤函数');
   ok(appJs.includes('MODE_PROMPTS'), '含模式提示词映射');
   ok(appJs.includes('MODE_MINIMAL_TOOLS'), '含极简工具集');
   ok(appJs.includes('el.modeBtnLabel.textContent = MODE_LABELS[curMode]'), '模式下拉回填按钮标签');

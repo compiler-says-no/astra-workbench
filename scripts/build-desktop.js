@@ -30,6 +30,21 @@ function rmrf(p) {
   fs.rmSync(p, { recursive: true, force: true });
 }
 
+// 手写递归拷贝（copyFileSync 逐文件落地），绕开 fs.cpSync 在 Windows 打包路径上静默不落地的问题
+function copyDirRecursive(srcDir, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const e of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const sp = path.join(srcDir, e.name);
+    const dp = path.join(destDir, e.name);
+    if (e.isDirectory()) {
+      copyDirRecursive(sp, dp);
+    } else {
+      // 符号链接按跟随链接读取内容复制，避免 Windows 上创建链接失败
+      fs.copyFileSync(sp, dp);
+    }
+  }
+}
+
 const IGNORE = [
   /^\/dist($|\/)/,
   /^\/node_modules($|\/)/,
@@ -68,7 +83,10 @@ function syncNodePty(appDir) {
 
   for (const name of keepTop) {
     const sp = path.join(src, name);
-    if (fs.existsSync(sp)) fs.cpSync(sp, path.join(dest, name), { recursive: true });
+    if (!fs.existsSync(sp)) continue;
+    const dp = path.join(dest, name);
+    if (fs.statSync(sp).isDirectory()) copyDirRecursive(sp, dp);
+    else fs.copyFileSync(sp, dp);
   }
 
   // Windows 上 post-install 会把 conpty/winpty 二进制落到 build/Release；
@@ -76,8 +94,7 @@ function syncNodePty(appDir) {
   const buildRelease = path.join(src, 'build', 'Release');
   if (fs.existsSync(buildRelease)) {
     const destBuildRelease = path.join(dest, 'build', 'Release');
-    fs.mkdirSync(path.dirname(destBuildRelease), { recursive: true });
-    fs.cpSync(buildRelease, destBuildRelease, { recursive: true });
+    copyDirRecursive(buildRelease, destBuildRelease);
     console.log('  [node-pty] 已补入 build/Release 原生二进制');
   }
 
