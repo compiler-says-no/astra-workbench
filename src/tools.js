@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { spawn } = require('child_process');
 const screen = require('./screen');
 const docs = require('./docs');
@@ -430,6 +431,19 @@ const TOOLS = [
         },
       },
       required: ['calls'],
+    },
+  },
+  {
+    name: 'run_script',
+    description: 'PTC 脚本沙箱：在隔离的 JS 沙箱里执行你写的编排脚本，可用条件、循环、变量自由组合已注册工具。脚本内可用：tool(name, args) 调用工具（返回 { result, error, images }）、log(...) 记录日志、args 读取传入参数；最后一个表达式或 return 的值作为脚本返回结果。沙箱访问不到 require / process / 全局对象；脚本限时 10 秒。适合需要先判断上一步结果再决定下一步、循环批量处理等 run_tool_batch 表达不了的编排逻辑。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        script: { type: 'string', description: 'JS 脚本语句/函数体，可 async 调用 tool(...)' },
+        args: { type: 'object', description: '注入脚本的参数对象（可选）' },
+      },
+      required: ['script'],
     },
   },
   {
@@ -1720,6 +1734,43 @@ async function executeTool(name, args, workspace) {
         }
         const okCount = results.filter((r) => r.ok).length;
         return { result: `批次完成：${okCount}/${results.length} 成功`, batch: results };
+      }
+      case 'run_script': {
+        const script = String(a.script || '');
+        if (!script.trim()) return { error: 'script 不能为空' };
+        const inputArgs = (a.args && typeof a.args === 'object') ? a.args : {};
+        const logs = [];
+        const pushLog = (...items) => {
+          logs.push(items.map((x) => (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(' '));
+        };
+        const sandboxTool = async (name, toolArgs) => {
+          if (name === 'run_script' || name === 'run_tool_batch') return { error: '沙箱内不允许嵌套编排工具' };
+          return await executeTool(name, toolArgs || {}, workspace);
+        };
+        const sandbox = {
+          tool: sandboxTool,
+          log: pushLog,
+          args: inputArgs,
+          console: { log: pushLog },
+        };
+        vm.createContext(sandbox);
+        let fn;
+        try {
+          fn = vm.runInContext('(async (__args, __tool, __log) => { ' + script + ' })', sandbox);
+        } catch (compileErr) {
+          return { error: '脚本编译失败：' + compileErr.message };
+        }
+        const timeoutMs = 10000;
+        let returned;
+        try {
+          const call = fn(inputArgs, sandboxTool, pushLog);
+          const timer = new Promise((_, rej) => setTimeout(() => rej(new Error(`脚本超时（${timeoutMs}ms）`)), timeoutMs));
+          returned = await Promise.race([call, timer]);
+        } catch (runErr) {
+          return { error: '脚本执行失败：' + runErr.message, logs };
+        }
+        const safeReturn = returned == null ? null : returned;
+        return { result: `脚本执行完成，日志 ${logs.length} 条`, script: { return: safeReturn, logs } };
       }
       case 'list_backups': {
         const idx = loadBackupIndex().slice().reverse();

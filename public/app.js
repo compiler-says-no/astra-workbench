@@ -130,10 +130,10 @@ const AGENT_MODE_PROMPT = `
 const PTC_MODE_PROMPT = `
 
 [PTC 程序化工具调用模式：已启用]
-- 工具能力与标准模式一致，但优先用 run_tool_batch 把多个同类/串联的工具调用一次编排好、批量执行，减少逐工具往返。
-- 先把任务拆成确定的工具调用序列，能合并的批量合并（如批量改名、连续读多个文件、整套流程）；批次内按顺序执行，逐项核对结果。
-- 逻辑不清、需要先看屏幕或探索结果才能决定下一步的，仍按单步工具调用，不要强行编批。
-- 批次内不要嵌套 run_tool_batch；高危动作仍按权限规则确认。`;
+- 工具能力与标准模式一致。简单的固定串联序列优先用 run_tool_batch 一次编排批量执行，减少逐工具往返。
+- 需要条件判断、循环、变量复用（先看某步结果再决定下一步、批量遍历一组目标）时，用 run_script 在隔离 JS 沙箱里写编排脚本：脚本内 tool(name, args) 调用工具并返回 { result, error, images }，log(...) 记日志，args 读入参数，最后表达式/return 为返回值；沙箱访问不到 require/process/全局对象，限时 10 秒。
+- 先把任务拆成确定的工具调用序列；逻辑不清、需要先看屏幕或探索结果才能决定下一步的，仍按单步工具调用，不要强行编批。
+- 批次/脚本内不要嵌套 run_tool_batch 或 run_script；高危动作仍按权限规则确认。`;
 
 const MINIMAL_MODE_PROMPT = `
 
@@ -2740,16 +2740,18 @@ function buildTrace(conv) {
   const events = [];
   if (!conv) return events;
   let seq = 0;
-  const push = (source, title, detail, status) => events.push({ id: `tr${seq++}`, source, title, detail: String(detail || ''), status: status || '' });
+  const push = (source, title, detail, status, meta) => events.push({ id: `tr${seq++}`, source, title, detail: String(detail || ''), status: status || '', ...(meta || {}) });
   if (conv.goal && conv.goal.text) push('system', '任务目标', conv.goal.text + (conv.goal.criteria ? `\n验收标准：${conv.goal.criteria}` : ''));
   if (conv.summary) push('system', '较早内容摘要', conv.summary);
-  for (const m of (conv.messages || [])) {
-    if (m.role === 'user') push('user', '用户', m.content || '');
-    else if (m.role === 'assistant') push('assistant', '助手回复', m.content || '');
+  const msgs = conv.messages || [];
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === 'user') push('user', '用户', m.content || '', '', { msgIndex: i, kind: 'user' });
+    else if (m.role === 'assistant') push('assistant', '助手回复', m.content || '', '', { msgIndex: i, kind: 'assistant' });
     else if (m.role === 'tool') {
       const src = (m.name === 'spawn_subagents' || m.name === 'delegate_agent') ? 'subagent' : 'tool';
       const args = m.args && typeof m.args === 'object' ? `参数：${JSON.stringify(m.args)}\n` : '';
-      push(src, `工具 ${m.name || ''}`, args + String(m.content || ''), m.status);
+      push(src, `工具 ${m.name || ''}`, args + String(m.content || ''), m.status, { msgIndex: i, kind: 'tool', name: m.name });
     }
   }
   return events;
@@ -2768,8 +2770,13 @@ function renderTrace() {
   el.traceList.innerHTML = rows.map((e) => {
     const label = TRACE_SOURCE_LABEL[e.source] || e.source;
     const status = e.status ? ` · ${e.status}` : '';
+    const actions = e.kind === 'tool'
+      ? `<button class="trace-act" data-act="replay" data-idx="${e.msgIndex}">重放</button><button class="trace-act" data-act="fork" data-idx="${e.msgIndex}">分叉</button>`
+      : (e.kind === 'user' || e.kind === 'assistant')
+        ? `<button class="trace-act" data-act="resume" data-idx="${e.msgIndex}">继续</button><button class="trace-act" data-act="fork" data-idx="${e.msgIndex}">分叉</button>`
+        : '';
     return `<div class="trace-item ${e.source}">
-      <div class="trace-item-head"><span class="trace-badge ${e.source}">${label}</span><span class="trace-title">${esc(e.title)}${status}</span></div>
+      <div class="trace-item-head"><span class="trace-badge ${e.source}">${label}</span><span class="trace-title">${esc(e.title)}${status}</span><span class="trace-actions">${actions}</span></div>
       <pre class="trace-detail">${esc(e.detail.slice(0, 2000))}</pre>
     </div>`;
   }).join('');
@@ -2790,6 +2797,58 @@ function openTrace() {
 }
 
 function closeTracePanel() { el.traceModal.classList.add('hidden'); }
+
+// 轨迹回放：从此处继续（截断到该条）/ 分叉新对话 / 重放该工具调用
+function resumeTraceAt(msgIndex) {
+  const conv = activeConv();
+  if (!conv) return;
+  conv.messages = conv.messages.slice(0, msgIndex + 1);
+  conv.running = false;
+  save(); renderChat(); closeTracePanel();
+  el.input.focus();
+  toast('已回到该节点，可继续补充');
+}
+
+function forkTraceAt(msgIndex) {
+  const conv = activeConv();
+  if (!conv) return;
+  const copy = structuredClone(conv);
+  copy.id = uid('conv');
+  copy.messages = copy.messages.slice(0, msgIndex + 1);
+  copy.title = (conv.title || '新对话') + '（分叉）';
+  copy.running = false;
+  state.conversations.unshift(copy);
+  state.activeConversationId = copy.id;
+  save(); renderAll(); closeTracePanel();
+  el.input.focus();
+  toast('已从该节点分叉为新对话');
+}
+
+async function replayTraceTool(msgIndex) {
+  const conv = activeConv();
+  if (!conv) return;
+  const m = conv.messages[msgIndex];
+  if (!m || m.role !== 'tool') { toast('该事件不可重放'); return; }
+  toast('正在重放工具：' + (m.name || ''));
+  try {
+    const r = await postJson('/api/tool', { name: m.name, args: m.args || {}, workspace: state.settings.workspace });
+    if (r.error) { toast('重放失败：' + r.error); return; }
+    conv.messages.push({
+      role: 'tool',
+      toolCallId: uid('call'),
+      name: m.name,
+      args: m.args || {},
+      content: r.result == null ? '' : String(r.result),
+      status: 'done',
+      images: Array.isArray(r.images) ? r.images : [],
+    });
+    if (m.name === 'set_goal' && r.goal) conv.goal = r.goal;
+    save(); renderChat();
+    toast('重放完成');
+  } catch (err) {
+    toast('重放失败：' + err.message);
+  }
+}
 
 function exportTrace() {
   const conv = activeConv();
@@ -3357,6 +3416,16 @@ function bindEvents() {
   if (el.traceSearch) el.traceSearch.addEventListener('input', () => {
     traceQuery = el.traceSearch.value || '';
     renderTrace();
+  });
+  if (el.traceList) el.traceList.addEventListener('click', (e) => {
+    const act = e.target.closest('.trace-act');
+    if (!act) return;
+    const idx = Number(act.dataset.idx);
+    const action = act.dataset.act;
+    if (Number.isNaN(idx)) return;
+    if (action === 'resume') resumeTraceAt(idx);
+    else if (action === 'fork') forkTraceAt(idx);
+    else if (action === 'replay') replayTraceTool(idx);
   });
   if (el.traceExport) el.traceExport.addEventListener('click', exportTrace);
   if (el.closeFeedback) el.closeFeedback.addEventListener('click', closeFeedbackPanel);
