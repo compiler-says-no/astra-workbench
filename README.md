@@ -157,9 +157,10 @@ GitHub Copilot 属于需要账号授权的云端服务（不是本地模型）�
 
 | 安装包 | 适用系统 | 用法 |
 | --- | --- | --- |
-| `dist/Astra-Workbench-0.11.1-mac-arm64.dmg` | macOS（Apple Silicon） | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。 |
-| `dist/Astra-Workbench-0.11.1-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
-| `dist/Astra-Workbench-0.11.1-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
+| `Astra-Workbench-<版本>-mac-arm64.dmg` | macOS（Apple 芯片 / M 系列）原生 | 打开 DMG，把「Astra 工作台」拖进「应用程序」。首次打开若提示未验证开发者：右键应用 → 打开。本包优先使用本机 Apple Development 证书签名（保留系统权限），未做苹果公证。Apple 芯片 Mac 请优先选这个包，**不需要 Rosetta**。 |
+| `Astra-Workbench-<版本>-mac-x64.dmg` | macOS（Intel）原生 | 同上。若在 Apple 芯片 Mac 上安装本包，运行时由 **Rosetta** 转译（首次打开系统会提示安装 Rosetta，联网按提示确认即可）；Apple 芯片用户建议改用上面的 arm64 包。 |
+| `Astra-Workbench-<版本>-win-x64-setup.exe` | Windows 10/11 x64 | 双击按向导安装到 `%LOCALAPPDATA%\Programs\Astra 工作台`，自动创建桌面与开始菜单快捷方式，可在「设置 → 应用」里卸载。SmartScreen 提示未知发布者时点「更多信息 → 仍要运行」。 |
+| `Astra-Workbench-<版本>-win-x64-portable.zip` | Windows 10/11 x64 | 免安装版：解压后双击「Astra 工作台.exe」（文件夹里有使用说明）。 |
 
 使用说明：
 
@@ -174,7 +175,7 @@ GitHub Copilot 属于需要账号授权的云端服务（不是本地模型）�
   npm run build:all    # macOS + Windows 都构建
   ```
 - Windows 安装包提供 `scripts/windows-smoke.ps1` 真实环境检查：启动本地服务，验证中文、截图、UIA、语音入口与鼠标键盘接口；GitHub Actions 在 `windows-latest` 执行非交互检查并上传报告。ARM64 虚拟机的语音与键鼠仍需按 `docs/windows-smoke.md` 完成交互验收。
-- 当前 Windows 包为 x64，macOS 包为 arm64；Intel Mac 可在 Intel 机器上执行 `npm run build:mac` 生成 x64 包。
+- 当前 Windows 包为 x64；macOS 同时出 `arm64`（Apple 芯片原生）与 `x64`（Intel 原生）两个 DMG。x64 包在 Apple 芯片 Mac 上需借助 Rosetta 运行（见 [Apple 官方说明](https://support.apple.com/zh-cn/102527)）；需要通用单包（universal，同时含两种架构）可在打包脚本把 packager `arch` 改为 `universal`，原生窗口模块已按 arm64 + x86_64 双架构编译。
 
 ## 八、Skydive 模式（v0.5 桌面端 · 一期 + 二期 + 三期 + 感知优化）
 
