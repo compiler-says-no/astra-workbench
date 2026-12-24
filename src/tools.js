@@ -165,6 +165,38 @@ const TOOLS = [
     },
   },
   {
+    name: 'search_files',
+    description: '按文件名在目录树下查找文件/子目录，支持 glob（* ?）与大小写不敏感子串匹配；自动跳过 node_modules、.git、dist、build 等依赖与构建目录。适合“找某个配置/脚本/组件在哪”。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: '文件名片段（大小写不敏感）或 glob，如 *.config.js、report、login*.ts' },
+        path: { type: 'string', description: '可选，起始目录，不传则从工作目录开始' },
+        limit: { type: 'integer', description: '可选，最多返回条数，默认 50' },
+        include_dirs: { type: 'boolean', description: '可选，是否也匹配子目录名，默认 true' },
+      },
+      required: ['pattern'],
+    },
+  },
+  {
+    name: 'grep_content',
+    description: '在文本文件里按内容搜索（支持正则或普通文本），返回“文件:行号: 匹配行”及可选上下文；自动跳过二进制、超大文件与依赖/构建目录。适合“某个函数/字符串/配置项在哪些文件出现”。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: '搜索内容：普通文本或 JavaScript 正则表达式，如 fetch(、error_code|ErrorCode' },
+        path: { type: 'string', description: '可选，起始目录，不传则从工作目录开始' },
+        glob: { type: 'string', description: '可选，文件名 glob 过滤，如 *.js、*.md' },
+        case_insensitive: { type: 'boolean', description: '可选，是否忽略大小写，默认 false' },
+        context: { type: 'integer', description: '可选，匹配行上下各显示几行，默认 0' },
+        limit: { type: 'integer', description: '可选，最多返回匹配条数，默认 50' },
+      },
+      required: ['pattern'],
+    },
+  },
+  {
     name: 'web_fetch',
     description: '抓取一个网页或文档的文本内容（自动去掉 HTML 标签），返回纯文本，最多约 15000 字符。适合查资料、看文档、读新闻。',
     risky: false,
@@ -356,6 +388,48 @@ const TOOLS = [
         },
       },
       required: ['todos'],
+    },
+  },
+  {
+    name: 'set_goal',
+    description: '设定或更新当前任务的总目标与验收标准，独立于待办清单。长任务、上下文被压缩或中途打断后，系统会一直把该目标带回给你，避免偏离最初要达成的结果。开始一个明确任务时调用一次；目标或验收标准变化时再更新。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: '本次任务要达成的最终目标（一句话说清结果）' },
+        criteria: { type: 'string', description: '可选，验收标准：怎样算完成、可核对的条件' },
+      },
+      required: ['goal'],
+    },
+  },
+  {
+    name: 'inspect_runtime',
+    description: '查看当前运行时：已注册工具清单、已加载技能、操作系统与工作目录。只读取信息，不执行任何操作。创造模式用于了解当前可组合哪些能力。',
+    risky: false,
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'run_tool_batch',
+    description: '程序化批量编排：一次传入多个工具调用，按给定顺序依次执行，逐项返回成功/失败与结果。适合步骤多、逻辑清晰的批量或串联任务（如批量改名、整套流程），减少逐工具往返。批次内仍遵守现有权限与高危确认规则；不要在批次里再嵌套本工具。',
+    risky: true,
+    parameters: {
+      type: 'object',
+      properties: {
+        calls: {
+          type: 'array',
+          description: '按顺序执行的工具调用数组',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: '工具名' },
+              args: { type: 'object', description: '工具参数' },
+            },
+            required: ['name'],
+          },
+        },
+      },
+      required: ['calls'],
     },
   },
   {
@@ -1078,6 +1152,103 @@ function listDirTool(p, recursive) {
   return clip(rows.length ? rows.join('\n') : '(空目录)', 20000);
 }
 
+/* ------------------------------ 文件检索 ------------------------------ */
+const SEARCH_SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'coverage', '.next', '.nuxt', 'venv', '.venv', '__pycache__', '.cache', '.idea', '.vscode', 'target', 'bin', 'obj']);
+const TEXT_EXTS = new Set(['js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'json', 'md', 'markdown', 'html', 'htm', 'css', 'scss', 'less', 'py', 'rb', 'go', 'rs', 'java', 'c', 'cc', 'cpp', 'h', 'hpp', 'sh', 'bash', 'ps1', 'bat', 'yml', 'yaml', 'toml', 'ini', 'cfg', 'env', 'txt', 'xml', 'sql', 'csv', 'swift', 'cs', 'gradle', 'properties', 'vue', 'svelte', 'php', 'pl', 'lua', 'kt', 'dart', 'r', 'm', 'mm']);
+const SEARCH_MAX_FILE = 1024 * 1024; // 1MB
+
+function globToRegExp(glob) {
+  const esc = String(glob).replace(/[.+^${()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${esc}$`, 'i');
+}
+
+function matchFileName(name, pattern) {
+  const p = String(pattern || '');
+  if (!p) return false;
+  if (p.includes('*') || p.includes('?')) {
+    try { return globToRegExp(p).test(name); } catch (_) { /* fall through to substring */ }
+  }
+  return name.toLowerCase().includes(p.toLowerCase());
+}
+
+function searchFilesTool(root, pattern, limit, includeDirs) {
+  const rows = [];
+  const cap = Math.max(1, limit || 50);
+  const walk = (dir) => {
+    if (rows.length >= cap) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      if (rows.length >= cap) return;
+      if (SEARCH_SKIP_DIRS.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        if (includeDirs !== false && matchFileName(e.name, pattern)) rows.push(`d ${full}/`);
+        walk(full);
+      } else if (matchFileName(e.name, pattern)) {
+        rows.push(`- ${full}`);
+      }
+    }
+  };
+  walk(root);
+  return clip(rows.length ? rows.join('\n') : `未找到匹配「${pattern}」的文件`, 20000);
+}
+
+function isTextFile(name) {
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  return TEXT_EXTS.has(ext);
+}
+
+function grepContentTool(root, pattern, opts) {
+  const cap = Math.max(1, opts.limit || 50);
+  const ctx = Math.max(0, opts.context || 0);
+  let re;
+  try {
+    re = new RegExp(pattern, opts.case_insensitive ? 'i' : '');
+  } catch (_) {
+    re = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), opts.case_insensitive ? 'i' : '');
+  }
+  const globRe = opts.glob ? globToRegExp(opts.glob) : null;
+  const rows = [];
+  let hits = 0;
+  const scanFile = (file) => {
+    let text;
+    try {
+      const st = fs.statSync(file);
+      if (st.size > SEARCH_MAX_FILE) return;
+      text = fs.readFileSync(file, 'utf8');
+    } catch (_) { return; }
+    const lines = text.split(/\r?\n/);
+    let lastHit = -ctx - 1;
+    lines.forEach((line, i) => {
+      if (hits >= cap) return;
+      if (re.test(line)) {
+        hits += 1;
+        const from = Math.max(0, i - ctx);
+        const to = Math.min(lines.length - 1, i + ctx);
+        for (let k = from; k <= to; k++) {
+          if (k > lastHit) rows.push(`${file}:${k + 1}: ${lines[k]}`);
+        }
+        lastHit = to;
+      }
+    });
+  };
+  const walk = (dir) => {
+    if (hits >= cap) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const e of entries) {
+      if (hits >= cap) return;
+      if (SEARCH_SKIP_DIRS.has(e.name)) continue;
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (isTextFile(e.name) && (!globRe || globRe.test(e.name))) scanFile(full);
+    }
+  };
+  walk(root);
+  return clip(rows.length ? rows.join('\n') : `未在文本文件中匹配到「${pattern}」`, 20000);
+}
+
 function decodeEntities(s) {
   return s
     .replace(/&nbsp;/gi, ' ')
@@ -1409,6 +1580,16 @@ async function executeTool(name, args, workspace) {
         const p = resolvePath(workspace, a.path || '.');
         return { result: `目录：${p}\n` + listDirTool(p, Boolean(a.recursive)) };
       }
+      case 'search_files': {
+        if (!a.pattern) return { error: '缺少 pattern 参数' };
+        const p = resolvePath(workspace, a.path || '.');
+        return { result: searchFilesTool(p, a.pattern, a.limit, a.include_dirs) };
+      }
+      case 'grep_content': {
+        if (!a.pattern) return { error: '缺少 pattern 参数' };
+        const p = resolvePath(workspace, a.path || '.');
+        return { result: grepContentTool(p, a.pattern, { glob: a.glob, case_insensitive: a.case_insensitive, context: a.context, limit: a.limit }) };
+      }
       case 'web_fetch': {
         return { result: await webFetchTool(a.url) };
       }
@@ -1504,6 +1685,41 @@ async function executeTool(name, args, workspace) {
           .filter((t) => t.content);
         const done = norm.filter((t) => t.status === 'completed').length;
         return { result: `已更新任务清单：共 ${norm.length} 项，已完成 ${done} 项。`, todos: norm };
+      }
+      case 'set_goal': {
+        if (!a.goal || typeof a.goal !== 'string') return { error: '缺少 goal 参数' };
+        const goal = {
+          text: a.goal.slice(0, 1000),
+          criteria: typeof a.criteria === 'string' ? a.criteria.slice(0, 1000) : '',
+          updatedAt: Date.now(),
+        };
+        return {
+          result: `已记录任务目标：${goal.text}${goal.criteria ? `\n验收标准：${goal.criteria}` : ''}`,
+          goal,
+        };
+      }
+      case 'inspect_runtime': {
+        const skillsList = skills.listSkills().map((s) => ({ name: s.name, title: s.title, description: s.description }));
+        const runtime = {
+          tools: listTools().map((t) => t.name),
+          skills: skillsList,
+          platform: process.platform,
+          cwd: workspace || process.cwd(),
+        };
+        return { result: `已注册工具 ${runtime.tools.length} 个、技能 ${skillsList.length} 个（${process.platform}，工作目录 ${runtime.cwd}）`, runtime };
+      }
+      case 'run_tool_batch': {
+        const calls = Array.isArray(a.calls) ? a.calls : [];
+        if (!calls.length) return { error: 'calls 不能为空' };
+        const results = [];
+        for (const c of calls) {
+          if (!c || typeof c.name !== 'string') { results.push({ name: '(invalid)', ok: false, error: '缺少工具名' }); continue; }
+          if (c.name === 'run_tool_batch') { results.push({ name: c.name, ok: false, error: '批次内不允许嵌套 run_tool_batch' }); continue; }
+          const r = await executeTool(c.name, c.args || {}, workspace);
+          results.push({ name: c.name, ok: !r.error, result: r.error ? undefined : r.result, error: r.error || undefined });
+        }
+        const okCount = results.filter((r) => r.ok).length;
+        return { result: `批次完成：${okCount}/${results.length} 成功`, batch: results };
       }
       case 'list_backups': {
         const idx = loadBackupIndex().slice().reverse();

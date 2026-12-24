@@ -5,7 +5,7 @@
 
 const LS_KEY = 'astra_workbench_v1';
 const RECIPE_KEY = 'astra.recipes.v1';
-const RECIPE_SETTING_FIELDS = ['autoApprove', 'agentMode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist'];
+const RECIPE_SETTING_FIELDS = ['autoApprove', 'agentMode', 'mode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist'];
 
 const PRESETS = {
   copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
@@ -61,6 +61,15 @@ const TOOL_ICONS = {
 
 const SCREEN_TOOLS = ['screenshot', 'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll'];
 
+// 主对话运行模式：standard 全量；ptc 全量但走程序化批量编排；minimal 仅命令/文件；creative 全量 + 运行时检视
+const MODE_MINIMAL_TOOLS = ['run_command', 'read_file', 'write_file', 'edit_file', 'list_dir', 'search_files', 'grep_content'];
+const MODE_LIST = ['standard', 'ptc', 'minimal', 'creative'];
+
+function toolsForMode(mode) {
+  if (mode === 'minimal') return (name) => MODE_MINIMAL_TOOLS.includes(name);
+  return () => true;
+}
+
 const STATUS_TEXT = {
   awaiting: '等待批准',
   running: '执行中…',
@@ -103,6 +112,7 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 - 如果截图失败（例如缺少权限），把报错原因告诉用户并给出解决步骤，不要反复重试。
 
 ## 项目分析与停滞处理
+- 找文件先用 search_files（按文件名/glob），找代码或文本内容用 grep_content（正则/子串，可带 glob 与上下文）；不要一上来就 list_dir 逐层翻，也不要把检索责任甩给 run_command grep。
 - 分析项目/目录/仓库时，第一轮只调用一次 project_analyze，直接使用其技术栈、入口、模块关系、测试和 Git 结果；确需深入时再读最多 2 个关键文件。禁止反复 working_context、list_dir 或重读相同文件。
 - 工具连续无新信息时，先总结证据与阻塞原因，让用户选择下一步；不得用重复调用凑步骤。
 - 达到时间、成本或轮数预算时，必须保留阶段总结和可继续的上下文。`;
@@ -116,6 +126,29 @@ const AGENT_MODE_PROMPT = `
 - 需要查资料就调 web_search / web_fetch，需要操作文件就调文件工具，需要看屏幕就 screenshot 并用屏幕控制工具执行，需要多步骤就先用 update_todos 建任务清单并逐项推进。
 - 多步任务持续执行直到完成或被预算/风险打断；中途有阶段性结论时简要汇报后继续，不要停下来问「是否继续」。
 - 只有不可逆的高风险操作（付款、删除、对外发送）才必须先确认。`;
+
+const PTC_MODE_PROMPT = `
+
+[PTC 程序化工具调用模式：已启用]
+- 工具能力与标准模式一致，但优先用 run_tool_batch 把多个同类/串联的工具调用一次编排好、批量执行，减少逐工具往返。
+- 先把任务拆成确定的工具调用序列，能合并的批量合并（如批量改名、连续读多个文件、整套流程）；批次内按顺序执行，逐项核对结果。
+- 逻辑不清、需要先看屏幕或探索结果才能决定下一步的，仍按单步工具调用，不要强行编批。
+- 批次内不要嵌套 run_tool_batch；高危动作仍按权限规则确认。`;
+
+const MINIMAL_MODE_PROMPT = `
+
+[极简模式：已启用]
+- 本模式只开放 shell 与文件编辑两类工具，其余工具不可用；不要请求不存在的网页检索、屏幕控制、技能或子代理工具。
+- 用 run_command 跑命令，用 read_file / write_file / edit_file / list_dir / search_files / grep_content 处理文件；保持回答简洁。`;
+
+const CREATIVE_MODE_PROMPT = `
+
+[创造模式：已启用]
+- 继承标准模式全部能力，额外可用 inspect_runtime 查看当前已注册工具、已加载技能、平台与工作目录。
+- 可以先 inspect_runtime 摸清运行时能力，再组合现有工具/技能完成任务；如发现可复用的流程，可通过录制闭环存为新技能。
+- 不要臆造未注册的工具或插件；需要新能力时先说明现有缺口。`;
+
+const MODE_PROMPTS = { ptc: PTC_MODE_PROMPT, minimal: MINIMAL_MODE_PROMPT, creative: CREATIVE_MODE_PROMPT };
 
 /* ------------------------------ 全局状态 ------------------------------ */
 
@@ -169,9 +202,23 @@ const el = {
   newChatBtn: $('newChatBtn'),
   settingsBtn: $('settingsBtn'),
   workspaceBtn: $('workspaceBtn'),
+  traceBtn: $('traceBtn'),
+  traceModal: $('traceModal'),
+  closeTrace: $('closeTrace'),
+  traceList: $('traceList'),
+  traceSearch: $('traceSearch'),
+  traceFilters: $('traceFilters'),
+  traceExport: $('traceExport'),
+  feedbackModal: $('feedbackModal'),
+  slashMenu: $('slashMenu'),
+  closeFeedback: $('closeFeedback'),
+  feedbackText: $('feedbackText'),
+  feedbackCopy: $('feedbackCopy'),
+  feedbackSubmit: $('feedbackSubmit'),
   workspaceLabel: $('workspaceLabel'),
   autoApproveChk: $('autoApproveChk'),
   agentModeChk: $('agentModeChk'),
+  modeSelect: $('modeSelect'),
   modelWrap: $('modelWrap'),
   modelBtn: $('modelBtn'),
   modelBtnLabel: $('modelBtnLabel'),
@@ -369,6 +416,7 @@ function defaultState() {
       maxRounds: 25,
       autoApprove: false,
       agentMode: false,
+      mode: 'standard',
       compressChars: 60000,
       cmdBlacklist: '',
       cmdWhitelist: '',
@@ -722,6 +770,7 @@ function renderTopbar() {
   el.workspaceBtn.title = '工作目录：' + workspace() + '（点击修改）';
   el.autoApproveChk.checked = Boolean(state.settings.autoApprove);
   if (el.agentModeChk) el.agentModeChk.checked = Boolean(state.settings.agentMode);
+  if (el.modeSelect) el.modeSelect.value = MODE_LIST.includes(state.settings.mode) ? state.settings.mode : 'standard';
   if (conv && conv.usage && conv.usage.calls) {
     const cost = Number(conv.usage.cost) > 0 ? ` · 约 ¥${conv.usage.cost < 0.01 ? conv.usage.cost.toFixed(4) : conv.usage.cost.toFixed(2)}` : '';
     el.usageInfo.textContent = `用量${conv.usage.estimated ? '(估)' : ''}：入 ${formatTokens(conv.usage.input)} / 出 ${formatTokens(conv.usage.output)} tokens${cost}`;
@@ -847,6 +896,11 @@ function todoPanelHtml(todos) {
   return `<div class="todo-panel"><h4>${ico('list')} 任务清单</h4><ul>${items}</ul></div>`;
 }
 
+function goalPanelHtml(goal) {
+  if (!goal || !goal.text) return '';
+  return `<div class="goal-panel"><h4>${ico('spark')} 任务目标</h4><p class="goal-text">${esc(goal.text)}</p>${goal.criteria ? `<p class="goal-criteria">验收标准：${esc(goal.criteria)}</p>` : ''}</div>`;
+}
+
 let CHAT_PIN_BOTTOM = true;
 let LAST_CHAT_CONV_ID = null;
 
@@ -882,6 +936,7 @@ function renderChat() {
   const shouldPin = convSwitched || CHAT_PIN_BOTTOM;
   const prevTop = el.chat.scrollTop;
   let html = '<div class="chat-inner">';
+  if (conv.goal && conv.goal.text) html += goalPanelHtml(conv.goal);
   if (Array.isArray(conv.todos) && conv.todos.length) html += todoPanelHtml(conv.todos);
   if (!conv.messages.length) {
     html += welcomeHtml();
@@ -1083,13 +1138,19 @@ function renameConversation(id) {
 
 /* ------------------------------ 构建请求 ------------------------------ */
 
-function buildSystemPrompt() {
+function buildSystemPrompt(conv) {
   const extra = (state.settings.systemExtra || '').trim();
   const mem = (PROJECT_MEMORY || '').trim();
+  const goal = conv && conv.goal && conv.goal.text
+    ? `\n\n[当前任务目标]\n目标：${conv.goal.text}${conv.goal.criteria ? `\n验收标准：${conv.goal.criteria}` : ''}\n每一步围绕该目标推进；上下文被压缩或中途打断后，回看本目标，不要偏离最初要达成的结果。`
+    : '';
+  const mode = MODE_LIST.includes(state.settings.mode) ? state.settings.mode : 'standard';
   return (
     BASE_SYSTEM_PROMPT +
     (state.settings.agentMode ? AGENT_MODE_PROMPT : '') +
+    (MODE_PROMPTS[mode] || '') +
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
+    goal +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
@@ -1373,14 +1434,14 @@ function transcriptForSummary(messages) {
 }
 
 /** 上下文过长时，把较早的对话压缩成摘要，避免超出模型窗口 */
-async function maybeCompressContext(conv, profile) {
+async function maybeCompressContext(conv, profile, force) {
   const threshold = Math.max(8000, Number(state.settings.compressChars) || 60000);
   const start = conv.summary ? conv.summaryUpTo || 0 : 0;
   const all = conv.messages || [];
   if (all.length - start < 10) return false;
   let chars = 0;
   for (const m of all.slice(start)) chars += String(m.content || '').length;
-  if (chars < threshold) return false;
+  if (!force && chars < threshold) return false;
   const cut = all.length - 6;
   if (cut <= start) return false;
   const old = all.slice(start, cut);
@@ -1643,7 +1704,9 @@ async function runAgent(conv) {
       } catch (_) {
         /* 压缩失败不阻塞主流程 */
       }
-      const toolDefs = TOOLS.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+      const modeFilter = toolsForMode(state.settings.mode);
+      const toolDefs = TOOLS.filter((t) => modeFilter(t.name))
+        .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
 
       // 先占一条「正在流式输出」的助手消息，文本会边到边显示
       const assistantMsg = { id: uid('m'), role: 'assistant', content: '', streaming: true };
@@ -1687,7 +1750,7 @@ async function runAgent(conv) {
           data = await streamChat(
             {
               provider: cand,
-              system: buildSystemPrompt(),
+              system: buildSystemPrompt(conv),
               messages: apiMsgs,
               tools: toolDefs,
             },
@@ -1846,6 +1909,7 @@ async function runAgent(conv) {
             if (sigCount >= 2) toolMsg.content += `\n\n⚠️ 系统提示：你已经用完全相同的参数调用过 ${tc.name} ${sigCount} 次，结果没有变化，请直接使用已有结果或换一种工具，不要再次重复。`;
             if (Array.isArray(r.images) && r.images.length) toolMsg.images = r.images;
             if (toolMsg.name === 'update_todos' && Array.isArray(r.todos)) conv.todos = r.todos;
+            if (toolMsg.name === 'set_goal' && r.goal) conv.goal = r.goal;
           }
         } catch (err) {
           toolMsg.status = 'error';
@@ -1944,6 +2008,7 @@ function sendMessage() {
   const text = el.input.value.trim();
   const atts = PENDING_ATTACHMENTS.slice();
   if (!text && !atts.length) return;
+  if (handleSlashCommand(text)) { el.input.value = ''; autoResizeInput(); return; }
   // /computer watch|guide|act [任务目标]：直达 Skydive 对应模式
   const slash = text.match(/^\/computer(?:\s+(watch|guide|act))?(?:\s+([\s\S]+))?$/i);
   if (slash) {
@@ -2666,6 +2731,197 @@ function downloadFile(name, content, mime) {
   }, 500);
 }
 
+/* ------------------------------ 轨迹视图 ------------------------------ */
+const TRACE_SOURCE_LABEL = { system: '系统/目标', user: '对话', assistant: '回复', tool: '工具', subagent: '子代理' };
+let traceFilter = 'all';
+let traceQuery = '';
+
+function buildTrace(conv) {
+  const events = [];
+  if (!conv) return events;
+  let seq = 0;
+  const push = (source, title, detail, status) => events.push({ id: `tr${seq++}`, source, title, detail: String(detail || ''), status: status || '' });
+  if (conv.goal && conv.goal.text) push('system', '任务目标', conv.goal.text + (conv.goal.criteria ? `\n验收标准：${conv.goal.criteria}` : ''));
+  if (conv.summary) push('system', '较早内容摘要', conv.summary);
+  for (const m of (conv.messages || [])) {
+    if (m.role === 'user') push('user', '用户', m.content || '');
+    else if (m.role === 'assistant') push('assistant', '助手回复', m.content || '');
+    else if (m.role === 'tool') {
+      const src = (m.name === 'spawn_subagents' || m.name === 'delegate_agent') ? 'subagent' : 'tool';
+      const args = m.args && typeof m.args === 'object' ? `参数：${JSON.stringify(m.args)}\n` : '';
+      push(src, `工具 ${m.name || ''}`, args + String(m.content || ''), m.status);
+    }
+  }
+  return events;
+}
+
+function renderTrace() {
+  if (!el.traceList) return;
+  const events = buildTrace(activeConv());
+  const q = traceQuery.trim().toLowerCase();
+  const rows = events.filter((e) => {
+    if (traceFilter !== 'all' && e.source !== traceFilter) return false;
+    if (q && !`${e.title} ${e.detail}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (!rows.length) { el.traceList.innerHTML = '<div class="trace-empty">没有匹配的轨迹事件</div>'; return; }
+  el.traceList.innerHTML = rows.map((e) => {
+    const label = TRACE_SOURCE_LABEL[e.source] || e.source;
+    const status = e.status ? ` · ${e.status}` : '';
+    return `<div class="trace-item ${e.source}">
+      <div class="trace-item-head"><span class="trace-badge ${e.source}">${label}</span><span class="trace-title">${esc(e.title)}${status}</span></div>
+      <pre class="trace-detail">${esc(e.detail.slice(0, 2000))}</pre>
+    </div>`;
+  }).join('');
+}
+
+function syncTraceChips() {
+  if (!el.traceFilters) return;
+  for (const chip of el.traceFilters.querySelectorAll('.trace-chip')) {
+    chip.classList.toggle('active', chip.dataset.src === traceFilter);
+  }
+}
+
+function openTrace() {
+  traceFilter = 'all'; traceQuery = '';
+  if (el.traceSearch) el.traceSearch.value = '';
+  syncTraceChips(); renderTrace();
+  el.traceModal.classList.remove('hidden');
+}
+
+function closeTracePanel() { el.traceModal.classList.add('hidden'); }
+
+function exportTrace() {
+  const conv = activeConv();
+  const events = buildTrace(conv);
+  const base = (conv.title || 'astra-trace').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
+  const md = ['# 轨迹 ' + (conv.title || ''), ...events.map((e) => `## [${TRACE_SOURCE_LABEL[e.source] || e.source}] ${e.title}${e.status ? `（${e.status}）` : ''}\n\n${e.detail || '（无内容）'}`)].join('\n\n');
+  downloadFile(base + '-trace.md', md, 'text/markdown;charset=utf-8');
+}
+
+// ===== 斜杠指令体系：plan / permission / compact / file / model / goal / feedback / export =====
+const SLASH_COMMANDS = {
+  plan: cmdPlan,
+  permission: cmdPermission,
+  compact: cmdCompact,
+  file: cmdFile,
+  model: cmdModel,
+  goal: cmdGoal,
+  feedback: cmdFeedback,
+  export: cmdExport,
+};
+
+function handleSlashCommand(text) {
+  const m = text.match(/^\/([a-z]+)(?:\s+([\s\S]+))?$/i);
+  if (!m) return false;
+  const name = m[1].toLowerCase();
+  const arg = (m[2] || '').trim();
+  const fn = SLASH_COMMANDS[name];
+  if (!fn) return false;
+  fn(arg);
+  return true;
+}
+
+function cmdExport() { exportConversation('md'); }
+function cmdModel() { el.modelBtn && el.modelBtn.click(); }
+function cmdFile() { el.workspaceBtn && el.workspaceBtn.click(); }
+function cmdPermission() {
+  setSettingsTab('workspace');
+  openSettings();
+  toast('权限：自动批准与命令黑白名单在「工作区与行为」页');
+}
+
+async function cmdCompact() {
+  const conv = activeConv();
+  const profile = activeProfile();
+  if (!conv || !conv.messages.length) { toast('当前对话还没有内容'); return; }
+  const ok = await maybeCompressContext(conv, profile, true);
+  toast(ok ? '已压缩较早的上下文' : '上下文还不够长，暂不需要压缩');
+  renderChat();
+}
+
+function cmdPlan(arg) {
+  const hint = arg || '请先用 update_todos 列出本次任务的计划清单，再逐步执行。';
+  el.input.value = hint;
+  el.input.focus();
+  toast('已填入计划引导，确认后发送即可');
+}
+
+async function cmdGoal(arg) {
+  const conv = activeConv();
+  if (!arg) { el.input.focus(); toast('用法：/goal 本次要达成的目标'); return; }
+  if (!conv) { toast('请先开始一段对话'); return; }
+  try {
+    const r = await postJson('/api/tool', { name: 'set_goal', args: { goal: arg }, workspace: state.settings.workspace });
+    if (r.goal) { conv.goal = r.goal; save(); renderChat(); toast('目标已记录'); }
+    else toast(r.error || '目标设置失败');
+  } catch (err) { toast('目标设置失败：' + err.message); }
+}
+
+function cmdFeedback() { openFeedbackModal(); }
+
+// 斜杠候选面板：输入 / 后在指令框上方弹出八条快捷指令
+const SLASH_MENU = [
+  { cmd: 'plan', label: '计划', desc: '让模型先列任务清单（可追加说明）', arg: true },
+  { cmd: 'permission', label: '权限', desc: '打开自动批准与命令黑白名单' },
+  { cmd: 'compact', label: '压缩上下文', desc: '手动压缩较早的对话内容' },
+  { cmd: 'file', label: '文件', desc: '切换工作目录' },
+  { cmd: 'model', label: '模型', desc: '切换当前模型' },
+  { cmd: 'goal', label: '目标', desc: '记录本次任务目标（可追加目标内容）', arg: true },
+  { cmd: 'feedback', label: '反馈', desc: '提交问题或建议' },
+  { cmd: 'export', label: '日志', desc: '导出当前对话为 Markdown' },
+];
+
+function renderSlashMenu(query) {
+  const q = (query || '').toLowerCase();
+  const items = SLASH_MENU.filter((x) => !q || x.cmd.startsWith(q) || x.label.includes(q));
+  if (!el.slashMenu) return;
+  el.slashMenu.innerHTML = items.length
+    ? items.map((x) => `<button type="button" class="slash-item" data-cmd="${x.cmd}">
+        <span class="slash-cmd">/${x.cmd}</span><span class="slash-label">${x.label}</span><span class="slash-desc">${x.desc}</span>
+      </button>`).join('')
+    : `<div class="slash-empty">无匹配指令</div>`;
+}
+
+function updateSlashMenu() {
+  const v = el.input.value;
+  if (!el.slashMenu) return;
+  if (v.startsWith('/') && v.indexOf(' ') === -1) {
+    renderSlashMenu(v.slice(1));
+    el.slashMenu.classList.remove('hidden');
+  } else {
+    el.slashMenu.classList.add('hidden');
+  }
+}
+
+function openFeedbackModal() {
+  el.feedbackModal.classList.remove('hidden');
+  el.feedbackText.value = '';
+  setTimeout(() => el.feedbackText.focus(), 0);
+}
+function closeFeedbackPanel() { el.feedbackModal.classList.add('hidden'); }
+function feedbackPayload() {
+  const text = (el.feedbackText.value || '').trim();
+  const meta = `\n\n—— 环境：${navigator.userAgent}；时间：${new Date().toLocaleString()}`;
+  return text + meta;
+}
+async function submitFeedback() {
+  const text = (el.feedbackText.value || '').trim();
+  if (!text) { toast('先写点反馈内容'); return; }
+  let list = [];
+  try { list = JSON.parse(localStorage.getItem('astra-feedback') || '[]'); } catch (_) { list = []; }
+  list.push({ text: feedbackPayload(), at: Date.now() });
+  localStorage.setItem('astra-feedback', JSON.stringify(list.slice(-50)));
+  toast('已保存到本地反馈队列');
+  closeFeedbackPanel();
+}
+async function copyFeedback() {
+  const text = el.feedbackText.value || '';
+  if (!text.trim()) { toast('先写点反馈内容'); return; }
+  try { await navigator.clipboard.writeText(feedbackPayload()); toast('反馈已复制到剪贴板'); }
+  catch (_) { toast('复制失败，请手动选择复制'); }
+}
+
 function exportConversation(format) {
   const conv = activeConv();
   if (!conv || !conv.messages.length) {
@@ -2678,6 +2934,9 @@ function exportConversation(format) {
     return;
   }
   let md = `# ${conv.title || 'Astra 对话'}\n\n`;
+  if (conv.goal && conv.goal.text) {
+    md += `## 任务目标\n\n${conv.goal.text}${conv.goal.criteria ? `\n\n验收标准：${conv.goal.criteria}` : ''}\n\n`;
+  }
   if (conv.todos && conv.todos.length) {
     md += '## 任务清单\n' + conv.todos.map((t) => `- [${t.status === 'completed' ? 'x' : ' '}] ${t.content}`).join('\n') + '\n\n';
   }
@@ -2846,7 +3105,7 @@ function bindEvents() {
 
   if (el.voiceBtn) el.voiceBtn.addEventListener('click', captureMainVoice);
 
-  el.input.addEventListener('input', autoResizeInput);
+  el.input.addEventListener('input', () => { autoResizeInput(); updateSlashMenu(); });
   el.input.addEventListener('keydown', (e) => {
     // Enter 直接换行以支持多行输入；Ctrl/⌘ + Enter 发送
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
@@ -2922,6 +3181,14 @@ function bindEvents() {
       state.settings.agentMode = el.agentModeChk.checked;
       save();
       toast(el.agentModeChk.checked ? '已开启 Agent 模式：聊天中的消息将按任务直接执行' : '已关闭 Agent 模式：恢复先判断消息性质再行动');
+    });
+  }
+  if (el.modeSelect) {
+    el.modeSelect.addEventListener('change', () => {
+      state.settings.mode = MODE_LIST.includes(el.modeSelect.value) ? el.modeSelect.value : 'standard';
+      save();
+      const label = { standard: '标准', ptc: 'PTC 程序化编排', minimal: '极简', creative: '创造' }[state.settings.mode];
+      toast(`已切换到 ${label} 模式`);
     });
   }
 
@@ -3076,6 +3343,56 @@ function bindEvents() {
   el.settingsModal.addEventListener('click', (e) => {
     if (e.target === el.settingsModal) closeSettings();
   });
+  if (el.traceBtn) el.traceBtn.addEventListener('click', openTrace);
+  if (el.closeTrace) el.closeTrace.addEventListener('click', closeTracePanel);
+  if (el.traceModal) el.traceModal.addEventListener('click', (e) => {
+    if (e.target === el.traceModal) closeTracePanel();
+  });
+  if (el.traceFilters) el.traceFilters.addEventListener('click', (e) => {
+    const chip = e.target.closest('.trace-chip');
+    if (!chip) return;
+    traceFilter = chip.dataset.src || 'all';
+    syncTraceChips(); renderTrace();
+  });
+  if (el.traceSearch) el.traceSearch.addEventListener('input', () => {
+    traceQuery = el.traceSearch.value || '';
+    renderTrace();
+  });
+  if (el.traceExport) el.traceExport.addEventListener('click', exportTrace);
+  if (el.closeFeedback) el.closeFeedback.addEventListener('click', closeFeedbackPanel);
+  if (el.feedbackModal) el.feedbackModal.addEventListener('click', (e) => {
+    if (e.target === el.feedbackModal) closeFeedbackPanel();
+  });
+  if (el.feedbackSubmit) el.feedbackSubmit.addEventListener('click', submitFeedback);
+  if (el.feedbackCopy) el.feedbackCopy.addEventListener('click', copyFeedback);
+
+  document.querySelectorAll('.composer-tools .tool-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const a = btn.dataset.action;
+      if (a === 'model') { el.modelBtn && el.modelBtn.click(); }
+      else if (a === 'workspace') { el.workspaceBtn && el.workspaceBtn.click(); }
+      else if (a === 'skills') { setSettingsTab('mcp'); openSettings(); toast('技能会按描述自动匹配；MCP 插件在此管理'); }
+      else if (a === 'permission') { setSettingsTab('workspace'); openSettings(); }
+    });
+  });
+
+  if (el.slashMenu) {
+    el.slashMenu.addEventListener('click', (e) => {
+      const item = e.target.closest('.slash-item');
+      if (!item) return;
+      const def = SLASH_MENU.find((x) => x.cmd === item.dataset.cmd);
+      if (!def) return;
+      if (def.arg) {
+        el.input.value = '/' + def.cmd + ' ';
+        el.input.focus();
+      } else {
+        handleSlashCommand('/' + def.cmd);
+        el.input.value = '';
+        autoResizeInput();
+      }
+      el.slashMenu.classList.add('hidden');
+    });
+  }
 
   el.profileTabs.addEventListener('click', (e) => {
     const tab = e.target.closest('[data-pf]');

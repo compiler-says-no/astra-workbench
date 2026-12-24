@@ -15,6 +15,9 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 1v4M15 1v4M9 19v4M15 19v4M1 9h4M1 15h4M19 9h4M19 15h4"/></symbol>
+    <symbol id="i-plugins" viewBox="0 0 24 24"><path d="M9 3h6v5h5v6h-5v5H9v-5H4V8h5z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></symbol>
     <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M21.4 11.1l-8.5 8.5a5 5 0 0 1-7.1-7.1l9.2-9.2a3.3 3.3 0 0 1 4.7 4.7l-9.2 9.2a1.7 1.7 0 0 1-2.4-2.4l8.5-8.5"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8"/></symbol>
@@ -72,8 +75,15 @@
         </div>
         <div class="top-right">
           <button id="workspaceBtn" class="chip" title="点击修改工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg> <span id="workspaceLabel">…</span></button>
+          <button id="traceBtn" class="chip" title="轨迹：查看本次对话的目标、回复、工具调用与子代理事件流，可搜索/导出"><svg class="ui-ico"><use href="#i-replay"/></svg> <span>轨迹</span></button>
           <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
           <div class="mode-seg" role="group" aria-label="运行模式">
+            <select id="modeSelect" class="mode-select" title="主对话运行模式：标准（全量工具）/ PTC（程序化批量编排）/ 极简（仅命令与文件）/ 创造（全量 + 运行时检视）" aria-label="主对话运行模式">
+              <option value="standard">标准</option>
+              <option value="ptc">PTC</option>
+              <option value="minimal">极简</option>
+              <option value="creative">创造</option>
+            </select>
             <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
               <input type="checkbox" id="agentModeChk" />
               <span class="switch-track"></span>
@@ -105,6 +115,7 @@
       <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" type="button" title="回到最新消息"><svg class="ui-ico"><use href="#i-arrow-down"/></svg><span>回到最新</span></button>
 
       <footer class="composer-wrap">
+        <div id="slashMenu" class="slash-menu hidden"></div>
         <div id="attachList" class="attach-list"></div>
         <div class="composer">
           <button id="attachBtn" class="attach-btn" title="添加图片或文本文件" aria-label="添加附件"><svg class="ui-ico"><use href="#i-paperclip"/></svg></button>
@@ -112,6 +123,12 @@
           <input id="fileInput" type="file" multiple hidden />
           <textarea id="input" rows="2" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
           <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span>发送</span></button>
+        </div>
+        <div class="composer-tools">
+          <button type="button" class="tool-chip" data-action="model" title="切换当前模型"><svg class="ui-ico"><use href="#i-model"/></svg><span>模型</span></button>
+          <button type="button" class="tool-chip" data-action="workspace" title="切换工作目录"><svg class="ui-ico"><use href="#i-folder"/></svg><span>工作区</span></button>
+          <button type="button" class="tool-chip" data-action="skills" title="技能与插件：已注册技能会自动匹配，MCP 插件在此管理"><svg class="ui-ico"><use href="#i-plugins"/></svg><span>技能/插件</span></button>
+          <button type="button" class="tool-chip" data-action="permission" title="权限：自动批准与命令黑白名单"><svg class="ui-ico"><use href="#i-shield"/></svg><span>权限</span></button>
         </div>
         <div class="composer-foot">
           <button id="continueBtn" class="btn hidden"><svg class="ui-ico"><use href="#i-play"/></svg> 继续上次任务</button>
@@ -445,6 +462,44 @@
             </div>
             <p class="privacy-note">说明：截图不落盘（临时文件用完即删）；含密码控件的截图不返回、密码值自动打码；可在工作区设置里开启「私有模式」进一步限制屏幕采集范围。数据边界由你在模型配置里选择的端点决定，本表仅作披露，不改动任何行为。</p>
           </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="traceModal" class="modal-mask hidden">
+    <div class="modal modal-trace">
+      <div class="modal-head">
+        <h2>轨迹 · Trajectory</h2>
+        <div class="trace-head-actions">
+          <input id="traceSearch" class="trace-search" type="search" placeholder="搜索轨迹内容…" />
+          <button id="traceExport" class="btn btn-mini" title="导出当前轨迹为 Markdown">导出</button>
+          <button id="closeTrace" class="icon-btn" aria-label="关闭轨迹"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        </div>
+      </div>
+      <div class="trace-filters" id="traceFilters">
+        <button class="trace-chip active" data-src="all">全部</button>
+        <button class="trace-chip" data-src="system">系统/目标</button>
+        <button class="trace-chip" data-src="user">对话</button>
+        <button class="trace-chip" data-src="assistant">回复</button>
+        <button class="trace-chip" data-src="tool">工具</button>
+        <button class="trace-chip" data-src="subagent">子代理</button>
+      </div>
+      <div id="traceList" class="trace-list"></div>
+    </div>
+  </div>
+
+  <div id="feedbackModal" class="modal-mask hidden">
+    <div class="modal modal-feedback">
+      <div class="modal-head">
+        <h2>反馈 · Feedback</h2>
+        <button id="closeFeedback" class="icon-btn" aria-label="关闭反馈"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <textarea id="feedbackText" rows="6" placeholder="描述遇到的问题或建议，可附上对话标题与复现步骤…"></textarea>
+        <div class="form-actions">
+          <button id="feedbackCopy" class="btn" type="button">复制反馈</button>
+          <button id="feedbackSubmit" class="btn primary" type="button">保存到本地</button>
         </div>
       </div>
     </div>
