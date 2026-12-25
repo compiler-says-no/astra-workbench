@@ -385,6 +385,7 @@ const el = {
   convSearch: $('convSearch'),
   convSearchBtn: $('convSearchBtn'),
   convSearchRow: $('convSearchRow'),
+  convToolbar: $('convToolbar'),
   convSearchClose: $('convSearchClose'),
   convViewBtn: $('convViewBtn'),
   convViewMenu: $('convViewMenu'),
@@ -4838,11 +4839,13 @@ function bindEvents() {
   });
 
   const openConvSearch = () => {
+    if (el.convToolbar) el.convToolbar.classList.add('hidden');
     if (el.convSearchRow) el.convSearchRow.classList.remove('hidden');
     if (el.convSearch) el.convSearch.focus();
   };
   const closeConvSearch = () => {
     if (el.convSearchRow) el.convSearchRow.classList.add('hidden');
+    if (el.convToolbar) el.convToolbar.classList.remove('hidden');
     if (el.convSearch) {
       el.convSearch.value = '';
       CONV_FILTER = '';
