@@ -85,7 +85,7 @@ body {
 
 .conv-toolbar { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px; }
 .conv-toolbar-title { font-size: 12.5px; font-weight: 600; color: var(--muted); }
-.conv-toolbar-actions { display: flex; align-items: center; gap: 2px; }
+.conv-toolbar-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .conv-tool-btn {
   width: var(--ico-btn-size); height: var(--ico-btn-size); border: none; background: transparent; color: var(--muted);
   border-radius: var(--ico-btn-radius); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
@@ -98,7 +98,7 @@ body {
   border: 1px solid var(--border); border-radius: 9px; background: #0e1119;
 }
 .conv-search-ico { width: 15px; height: 15px; color: var(--muted-2); flex-shrink: 0; }
-.conv-search-row .conv-search { flex: 1; margin-bottom: 0; padding: 0; border: none; background: transparent; font-size: 12.5px; }
+.conv-search-row .conv-search { flex: 1; min-width: 0; margin-bottom: 0; padding: 0; border: none; background: transparent; font-size: 12.5px; }
 .conv-search-close {
   border: none; background: transparent; color: var(--muted); cursor: pointer;
   width: 26px; height: 26px; border-radius: var(--ico-btn-radius); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
@@ -511,6 +511,8 @@ textarea { resize: vertical; }
   .new-chat-btn { padding: 8px 0; text-align: center; }
   .new-chat-btn .nc-txt { display: none; }
   .new-chat-btn .nc-plus { font-size: 20px; }
+  .conv-toolbar { justify-content: flex-end; }
+  .conv-toolbar-title { display: none; }
   .conv-item { justify-content: center; padding: 9px 4px; }
   .conv-item .c-title { display: none; }
   .side-btn { text-align: center; font-size: 18px; padding: 8px 0; }
@@ -581,7 +583,8 @@ textarea { resize: vertical; }
 }
 .composer .ctl-menu { top: auto; bottom: calc(100% + 8px); }
 .ctl-menu.hidden { display: none; }
-.sidebar .ctl-menu { width: 244px; max-width: calc(100% - 24px); }
+.sidebar .ctl-menu { width: 264px; max-width: calc(100% - 16px); }
+#convViewMenu { max-height: min(420px, calc(100vh - 120px)); }
 .ctl-opt {
   display: flex; align-items: center; gap: 9px; width: 100%;
   padding: 8px 10px; border-radius: 9px; border: 1px solid transparent;

@@ -4232,7 +4232,14 @@ async function cmdWorkspace() {
   if (d && typeof d.pickDirectory === 'function') {
     try {
       const r = await d.pickDirectory();
-      if (r && r.dir) { setWorkspaceDir(r.dir); return; }
+      if (r && r.dir) {
+        setWorkspaceDir(r.dir);
+        // 切换到新工作区后自动起一条新会话；当前会话为空时直接挂到新目录，避免产生空白对话
+        const cur = activeConv();
+        if (!cur || cur.messages.length) newConversation();
+        else { cur.workspace = normDir(r.dir); save(); renderConvList(); }
+        return;
+      }
       if (r && r.error) toast('选择目录失败：' + r.error);
     } catch (err) { toast('选择目录失败：' + err.message); }
   } else {
@@ -4494,7 +4501,10 @@ function bindEvents() {
       return;
     }
     const item = e.target.closest('.conv-item');
-    if (item) selectConversation(item.getAttribute('data-id'));
+    if (item) {
+      selectConversation(item.getAttribute('data-id'));
+      closeConvSearch();
+    }
   });
 
   if (el.convCtxMenu) {
