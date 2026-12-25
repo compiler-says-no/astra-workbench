@@ -116,12 +116,6 @@ body {
 .conv-item.active { background: #1b2033; border-color: #2c3350; color: #fff; }
 .conv-item .c-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .conv-item .c-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-2); animation: pulse 1.2s infinite; flex-shrink: 0; }
-.conv-item .c-del {
-  opacity: 0; border: none; background: transparent; color: var(--muted);
-  cursor: pointer; font-size: 13px; padding: 0 3px; border-radius: var(--ico-btn-radius); flex-shrink: 0;
-}
-.conv-item:hover .c-del { opacity: 1; }
-.conv-item .c-del:hover { color: var(--red); background: rgba(248, 113, 113, 0.12); }
 .conv-empty { color: var(--muted-2); font-size: 12.5px; padding: 12px 8px; }
 .conv-group-title {
   font-size: 11px; font-weight: 600; letter-spacing: 0.3px;
@@ -1194,21 +1188,34 @@ input::placeholder, textarea::placeholder { color: #8792ad; opacity: 1; }
   .model-select-wrap select { max-width: 140px; }
 }
 
-/* 7. 会话列表操作可见性与重命名 */
-.conv-item:focus-within .c-del,
-.conv-item:focus-within .c-ren,
-.conv-item:focus-within .c-arch { opacity: 1; }
-.conv-item .c-ren,
-.conv-item .c-arch {
+/* 7. 会话列表操作可见性与按钮 */
+.conv-item .c-pin,
+.conv-item .c-arch,
+.conv-item .c-more {
   opacity: 0; border: none; background: transparent; color: var(--muted);
   width: 26px; height: 26px; border-radius: var(--ico-btn-radius); cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.conv-item:hover .c-ren,
-.conv-item:hover .c-arch { opacity: 1; }
-.conv-item .c-ren:hover,
-.conv-item .c-arch:hover { color: #fff; background: var(--ico-btn-hover); }
+.conv-item:hover .c-pin,
+.conv-item:hover .c-arch,
+.conv-item:hover .c-more,
+.conv-item:focus-within .c-pin,
+.conv-item:focus-within .c-arch,
+.conv-item:focus-within .c-more { opacity: 1; }
+.conv-item .c-arch:hover,
+.conv-item .c-more:hover { color: #fff; background: var(--ico-btn-hover); }
+.conv-item .c-pin:hover { color: #f6d383; background: rgba(251, 191, 36, 0.12); }
+.conv-item.pinned .c-pin { color: #f6d383; opacity: 1; }
+.conv-item.pinned .c-pin .ui-ico { fill: rgba(251, 191, 36, 0.25); }
 .conv-item:focus-within { outline: 1px solid rgba(124, 108, 255, 0.55); outline-offset: -1px; }
+
+/* 会话更多操作浮层 */
+.conv-ctx-menu {
+  position: fixed; width: 220px; z-index: 90; max-height: min(360, calc(100vh - 120px));
+}
+.conv-ctx-opt.danger { color: #f8a3a3; }
+.conv-ctx-opt.danger .ctl-opt-ico { color: #f8a3a3; }
+.conv-ctx-opt.danger:hover, .conv-ctx-opt.danger:focus-visible { background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.3); color: #fca5a5; }
 
 /* 9. 点击区与键盘焦点环 */
 .btn { min-height: 34px; }

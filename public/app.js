@@ -388,6 +388,7 @@ const el = {
   convSearchClose: $('convSearchClose'),
   convViewBtn: $('convViewBtn'),
   convViewMenu: $('convViewMenu'),
+  convCtxMenu: $('convCtxMenu'),
   convNewWsBtn: $('convNewWsBtn'),
   fileInput: $('fileInput'),
   attachList: $('attachList'),
@@ -623,6 +624,8 @@ function loadState() {
       c.aborted = false;
       if (!c.workspace) c.workspace = normDir(workspace());
       if (typeof c.archived !== 'boolean') c.archived = false;
+      if (typeof c.pinned !== 'boolean') c.pinned = false;
+      if (typeof c.read !== 'boolean') c.read = true;
       if (typeof c.order !== 'number') c.order = c.createdAt || c.updatedAt || Date.now();
       for (const m of c.messages || []) {
         if (m.streaming) m.streaming = false;
@@ -906,11 +909,13 @@ function convItemHtml(c) {
   const kind = inferConvKind(c);
   const tag = kind === 'chat' ? '' : `<span class="conv-kind-tag ${kind}">${CONV_KIND_META.find((k) => k.key === kind).title}</span>`;
   const archTitle = c.archived ? '取消归档' : '归档对话';
-  return `<div class="conv-item${active}${c.archived ? ' archived' : ''}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
+  const pinTitle = c.pinned ? '取消置顶' : '置顶会话';
+  const pinCls = c.pinned ? ' pinned' : '';
+  return `<div class="conv-item${active}${c.archived ? ' archived' : ''}${pinCls}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
+        <button class="c-pin" data-pin="${c.id}" title="${pinTitle}" aria-label="${pinTitle}">${ico('star')}</button>
         <span class="c-title" title="${esc(title)}">${esc(title)}</span>${tag}${dot}
-        <button class="c-ren" data-ren="${c.id}" title="重命名对话" aria-label="重命名对话">${ico('edit')}</button>
         <button class="c-arch" data-arch="${c.id}" title="${archTitle}" aria-label="${archTitle}">${ico('archive')}</button>
-        <button class="c-del" data-del="${c.id}" title="删除对话" aria-label="删除对话">${ico('close')}</button>
+        <button class="c-more" data-more="${c.id}" title="更多操作" aria-label="更多操作">${ico('more')}</button>
       </div>`;
 }
 
@@ -926,9 +931,12 @@ function renderConvList() {
     .slice()
     .filter((c) => view.filter === 'all' || (view.filter === 'archived' ? c.archived : !c.archived))
     .filter((c) => !kw || String(c.title || '新对话').toLowerCase().includes(kw))
-    .sort((a, b) => view.sort === 'manual'
-      ? (a.order || a.createdAt || 0) - (b.order || b.createdAt || 0)
-      : (b.updatedAt || 0) - (a.updatedAt || 0));
+    .sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      return view.sort === 'manual'
+        ? (a.order || a.createdAt || 0) - (b.order || b.createdAt || 0)
+        : (b.updatedAt || 0) - (a.updatedAt || 0);
+    });
   if (!filtered.length) {
     el.convList.innerHTML = '<div class="conv-empty">还没有对话，点击上方「新建对话」开始</div>';
     return;
@@ -975,6 +983,117 @@ function toggleArchive(id) {
   c.archived = !c.archived;
   save();
   renderConvList();
+}
+
+function togglePin(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  c.pinned = !c.pinned;
+  save();
+  renderConvList();
+  toast(c.pinned ? '已置顶会话' : '已取消置顶');
+}
+
+function markConversationRead(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  c.read = true;
+  save();
+  renderConvList();
+  toast('已标为已读');
+}
+
+function forkConversation(id) {
+  const conv = state.conversations.find((x) => x.id === id);
+  if (!conv) return;
+  const copy = structuredClone(conv);
+  copy.id = uid('conv');
+  copy.title = (conv.title || '新对话') + '（分叉）';
+  copy.running = false;
+  copy.aborted = false;
+  copy.pinned = false;
+  copy.read = true;
+  copy.archived = false;
+  state.conversations.unshift(copy);
+  state.activeConversationId = copy.id;
+  save();
+  renderAll();
+  el.input.focus();
+  toast('已分叉为新对话');
+}
+
+async function copySessionId(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  if (await copyText(c.id)) toast('Session ID 已复制');
+  else toast('复制失败，请手动复制');
+}
+
+function openConversationInApp(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  if (state.activeConversationId !== id) selectConversation(id);
+  toast('已在应用中打开');
+}
+
+let ctxConvId = null;
+
+function convCtxItemHtml({ icon, label, action, danger, arrow }) {
+  return `<button type="button" class="ctl-opt conv-ctx-opt${danger ? ' danger' : ''}" role="menuitem" data-ctx-action="${esc(action)}">
+    <span class="ctl-opt-ico">${ico(icon)}</span>
+    <span class="ctl-opt-main"><span class="ctl-opt-name">${esc(label)}</span></span>
+    ${arrow ? `<span class="ctl-opt-check">${ico('chevron-right')}</span>` : ''}
+  </button>`;
+}
+
+function renderConvCtxMenu(id) {
+  if (!el.convCtxMenu) return;
+  el.convCtxMenu.innerHTML = [
+    convCtxItemHtml({ icon: 'edit', label: '重命名', action: 'rename' }),
+    convCtxItemHtml({ icon: 'mail', label: '标为已读', action: 'read' }),
+    convCtxItemHtml({ icon: 'fork', label: '分叉会话', action: 'fork' }),
+    `<div class="ctl-menu-sep"></div>`,
+    convCtxItemHtml({ icon: 'copy', label: '复制 Session ID', action: 'copy-id' }),
+    convCtxItemHtml({ icon: 'external', label: '在应用中打开', action: 'open', arrow: true }),
+    `<div class="ctl-menu-sep"></div>`,
+    convCtxItemHtml({ icon: 'trash', label: '删除对话', action: 'delete', danger: true }),
+  ].join('');
+}
+
+function openConvCtxMenu(btn, id) {
+  ctxConvId = id;
+  renderConvCtxMenu(id);
+  const menu = el.convCtxMenu;
+  if (!menu) return;
+  menu.classList.remove('hidden');
+  const rect = btn.getBoundingClientRect();
+  const mw = menu.offsetWidth || 220;
+  const mh = menu.offsetHeight || 200;
+  let left = rect.right - mw;
+  let top = rect.bottom + 6;
+  if (top + mh > window.innerHeight - 8) top = rect.top - mh - 6;
+  if (left < 8) left = 8;
+  if (left + mw > window.innerWidth - 8) left = window.innerWidth - mw - 8;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
+function closeConvCtxMenu() {
+  ctxConvId = null;
+  if (el.convCtxMenu) el.convCtxMenu.classList.add('hidden');
+}
+
+function runConvCtxAction(action) {
+  if (!ctxConvId) return;
+  switch (action) {
+    case 'rename': renameConversation(ctxConvId); break;
+    case 'read': markConversationRead(ctxConvId); break;
+    case 'fork': forkConversation(ctxConvId); break;
+    case 'copy-id': copySessionId(ctxConvId); break;
+    case 'open': openConversationInApp(ctxConvId); break;
+    case 'delete': deleteConversation(ctxConvId); break;
+  }
+  closeConvCtxMenu();
 }
 
 function renderConvViewMenu() {
@@ -1623,7 +1742,7 @@ function updateComposer() {
 
 function newConversation() {
   const now = Date.now();
-  const conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, order: now };
+  const conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, pinned: false, read: true, order: now };
   state.conversations.unshift(conv);
   state.activeConversationId = conv.id;
   save();
@@ -3209,7 +3328,7 @@ function sendMessage() {
   }
   if (!conv) {
     const now = Date.now();
-    conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, order: now };
+    conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, pinned: false, read: true, order: now };
     state.conversations.unshift(conv);
     state.activeConversationId = conv.id;
   }
@@ -4356,16 +4475,10 @@ function bindEvents() {
   });
 
   el.convList.addEventListener('click', (e) => {
-    const del = e.target.closest('[data-del]');
-    if (del) {
+    const pin = e.target.closest('[data-pin]');
+    if (pin) {
       e.stopPropagation();
-      deleteConversation(del.getAttribute('data-del'));
-      return;
-    }
-    const ren = e.target.closest('[data-ren]');
-    if (ren) {
-      e.stopPropagation();
-      renameConversation(ren.getAttribute('data-ren'));
+      togglePin(pin.getAttribute('data-pin'));
       return;
     }
     const arch = e.target.closest('[data-arch]');
@@ -4374,9 +4487,35 @@ function bindEvents() {
       toggleArchive(arch.getAttribute('data-arch'));
       return;
     }
+    const more = e.target.closest('[data-more]');
+    if (more) {
+      e.stopPropagation();
+      openConvCtxMenu(more, more.getAttribute('data-more'));
+      return;
+    }
     const item = e.target.closest('.conv-item');
     if (item) selectConversation(item.getAttribute('data-id'));
   });
+
+  if (el.convCtxMenu) {
+    el.convCtxMenu.addEventListener('click', (e) => {
+      const opt = e.target.closest('[data-ctx-action]');
+      if (!opt) return;
+      e.stopPropagation();
+      runConvCtxAction(opt.getAttribute('data-ctx-action'));
+    });
+    document.addEventListener('click', (e) => {
+      if (!el.convCtxMenu.classList.contains('hidden') && !el.convCtxMenu.contains(e.target)) {
+        closeConvCtxMenu();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !el.convCtxMenu.classList.contains('hidden')) {
+        e.stopPropagation();
+        closeConvCtxMenu();
+      }
+    });
+  }
 
   el.convList.addEventListener('keydown', (e) => {
     if (e.target.closest('button')) return;
