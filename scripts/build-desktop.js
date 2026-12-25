@@ -53,6 +53,8 @@ const IGNORE = [
   /^\/data($|\/)/,
   /^\/scripts($|\/)/,
   /^\/\.github($|\/)/,
+  /^\/_release($|\/)/,
+  /^\/tmp($|\/)/,
   /^\/.*\.zip$/,
   /^\/package-lock\.json$/,
   /^\/\.DS_Store$/,

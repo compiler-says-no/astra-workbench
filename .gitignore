@@ -1,6 +1,7 @@
 node_modules/
 dist/
 _release/
+tmp/
 data/
 .DS_Store
 *.log
