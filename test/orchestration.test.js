@@ -55,6 +55,11 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   const serverJs = read('server.js');
   ok(serverJs.includes("name: 'tools_snapshot'"), '后端记录下发工具清单快照');
 
+  // 文档产物客户端兜底落盘
+  ok(appJs.includes('fallbackSaveDocument'), '兜底落盘函数存在');
+  ok(appJs.includes("kind: 'fallback_doc'"), '兜底落盘消息已进入轨迹');
+  ok(appJs.includes('intent.wantsFile && !verify.disabled'), '兜底受只读/技能关闭闸门保护');
+
   // 失败分类关键词覆盖
   ok(/权限|只读|denied|forbidden|eacces|permission/.test(appJs), '权限类错误可识别');
   ok(/缺少|不能为空|enoent|not found|missing/.test(appJs), '参数/目标缺失类可识别');
@@ -73,6 +78,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'todoSkelDesktop1', 'todoSkelDesktop2', 'todoSkelDesktop3',
     'toolErrPermHint', 'toolErrArgsHint', 'toolErrTimeoutHint', 'toolErrUnknownHint',
     'blockReasonMode', 'blockReasonPermission', 'blockReasonSkill', 'blockReasonModel', 'blockReasonMcp',
+    'fallbackDocSaved',
   ];
   for (const k of requiredKeys) {
     const hits = i18n.split(k + ':').length - 1;

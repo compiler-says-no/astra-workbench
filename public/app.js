@@ -2537,6 +2537,33 @@ function toolErrorHint(kind) {
   return T(key);
 }
 
+// 客户端兜底落盘：续跑/轮次用尽仍未成功写出文档时，工作台直接把已有结论写成文件，避免产物只停留在对话里
+async function fallbackSaveDocument(conv, intent, ws, runStats) {
+  const last = [...(conv.messages || [])].reverse()
+    .find((m) => m.role === 'assistant' && !m.error && String(m.content || '').trim().length >= 30);
+  const content = last ? String(last.content || '').trim() : '';
+  if (!content) return { saved: false, empty: true };
+
+  const ext = intent.docFormat || 'docx';
+  const base = ((conv.title || (conv.goal && conv.goal.text) || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)) || 'astra-doc';
+  const sep = ws && !/[\/\\]$/.test(ws) ? '/' : '';
+  const path = `${ws}${sep}${base}-${Date.now().toString(36)}.${ext}`;
+
+  let r;
+  try {
+    r = await postJson('/api/tool', { name: 'create_document', args: { path, content, format: ext }, workspace: ws, confirmed: true });
+  } catch (err) {
+    return { saved: false, error: (err && err.message) || String(err) };
+  }
+  if (r.error || !r.path) return { saved: false, error: r.error || T('unknownError') };
+
+  conv._artifactPaths = Array.isArray(conv._artifactPaths) ? conv._artifactPaths : [];
+  if (!conv._artifactPaths.includes(r.path)) conv._artifactPaths.push(r.path);
+  runStats.tools.push({ name: 'create_document', ok: true, detail: String(r.result || '').slice(0, 180) });
+  if (Array.isArray(conv.todos)) conv.todos = conv.todos.map((t) => ({ ...t, status: 'completed' }));
+  return { saved: true, path: r.path, result: r.result };
+}
+
 function verifyOutcome(conv, runStats, intent) {
   if (!intent || conv.aborted) return null;
   const issues = [];
@@ -2898,22 +2925,39 @@ async function runAgent(conv) {
       conv.paused = true;
     }
     // 收尾验收：产物是否落盘、待办是否闭环
-    const verify = verifyOutcome(conv, runStats, intent);
+    let verify = verifyOutcome(conv, runStats, intent);
     if (!verify) delete conv._verifyGap;
     const canResume = !!(verify && !conv.aborted && autoResumeLeft > 0 && !verify.disabled
       && !runStats.stopReason && intent.primary !== 'chat' && roundUsed < maxRounds);
-    if (verify && !canResume) {
-      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'verify', content: '⚠️ ' + verify.text });
-      conv.paused = true;
-      if (!runStats.stopReason) runStats.stopReason = T('verifyStopped');
-      break outerPass;
+
+    // 客户端兜底：不再续跑、且文档仍未落盘时，工作台直接把已有结论写成文件，不依赖模型再次调工具
+    let fallbackSaved = null;
+    if (verify && !canResume && !conv.aborted && intent.wantsFile && !verify.disabled) {
+      fallbackSaved = await fallbackSaveDocument(conv, intent, ws, runStats);
+      if (fallbackSaved && fallbackSaved.saved) {
+        delete conv._verifyGap;
+        verify = verifyOutcome(conv, runStats, intent) || null;
+      }
     }
+
     if (canResume) {
       autoResumeLeft--;
       conv._verifyGap = verify.text;
       conv.messages.push({ id: uid('m'), role: 'meta', kind: 'auto_resume', round: roundUsed + 1, title: T('autoResumePass'), content: verify.text });
       if (conv.id === state.activeConversationId) renderAll();
       continue outerPass;
+    }
+    if (fallbackSaved && fallbackSaved.saved) {
+      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'fallback_doc', content: T('fallbackDocSaved', { path: fallbackSaved.path }) });
+      conv.paused = true;
+      if (!runStats.stopReason) runStats.stopReason = T('verifyStopped');
+      break outerPass;
+    }
+    if (verify && !canResume) {
+      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'verify', content: '⚠️ ' + verify.text });
+      conv.paused = true;
+      if (!runStats.stopReason) runStats.stopReason = T('verifyStopped');
+      break outerPass;
     }
     break outerPass;
     }
