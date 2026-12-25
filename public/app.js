@@ -1892,8 +1892,16 @@ function updateComposer() {
 
 /* ------------------------------ 会话管理 ------------------------------ */
 
+function resetSkillPluginDefaults() {
+  // 新会话不沿用上一次的技能勾选与插件白名单，恢复到默认（核心技能全开、扩展技能收起、MCP 全发）
+  state.settings.disabledSkills = [];
+  state.settings.selectedSkills = [];
+  state.settings.enabledMcp = [];
+}
+
 function newConversation() {
   const now = Date.now();
+  resetSkillPluginDefaults();
   const conv = { id: uid('conv'), title: T('newConversation'), createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, pinned: false, read: true, order: now };
   state.conversations.unshift(conv);
   state.activeConversationId = conv.id;
@@ -3610,6 +3618,7 @@ function sendMessage() {
   }
   if (!conv) {
     const now = Date.now();
+    resetSkillPluginDefaults();
     conv = { id: uid('conv'), title: T('newConversation'), createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, pinned: false, read: true, order: now };
     state.conversations.unshift(conv);
     state.activeConversationId = conv.id;

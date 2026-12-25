@@ -45,6 +45,12 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('panelCollapsed'), '右栏收起状态已持久化');
   ok(appJs.includes("state.settings.panelCollapsed = !panelOpen"), '切换面板回写收起标记');
 
+  // 新会话不沿用上一次的技能勾选与插件白名单
+  ok(appJs.includes('resetSkillPluginDefaults'), '技能/插件默认重置函数存在');
+  ok(appJs.includes('state.settings.disabledSkills = []'), '重置后关闭技能清空');
+  ok(appJs.includes('state.settings.selectedSkills = []'), '重置后选中技能清空');
+  ok(appJs.includes('state.settings.enabledMcp = []'), '重置后插件白名单清空');
+
   // 后端：模型流入口快照本轮下发工具清单
   const serverJs = read('server.js');
   ok(serverJs.includes("name: 'tools_snapshot'"), '后端记录下发工具清单快照');
