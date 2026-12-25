@@ -594,15 +594,15 @@ function createDocument(filePath, content, format) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     if (fmt === 'md' || fmt === 'markdown' || fmt === 'txt' || fmt === 'csv' || fmt === 'tsv' || fmt === 'json' || fmt === 'html' || fmt === 'htm' || fmt === 'xml') {
       fs.writeFileSync(filePath, String(content ?? ''), 'utf8');
-      return { result: `已生成 ${filePath}（${fmt}，${Buffer.byteLength(String(content ?? ''), 'utf8')} 字节）` };
+      return { result: `已生成 ${filePath}（${fmt}，${Buffer.byteLength(String(content ?? ''), 'utf8')} 字节）`, path: filePath };
     }
     if (fmt === 'docx') {
       fs.writeFileSync(filePath, buildDocx(content));
-      return { result: `已生成 Word 文档 ${filePath}（docx）` };
+      return { result: `已生成 Word 文档 ${filePath}（docx）`, path: filePath };
     }
     if (fmt === 'xlsx') {
       fs.writeFileSync(filePath, buildXlsx(content));
-      return { result: `已生成 Excel 表格 ${filePath}（xlsx，内容按行/制表符或逗号分列）` };
+      return { result: `已生成 Excel 表格 ${filePath}（xlsx，内容按行/制表符或逗号分列）`, path: filePath };
     }
     if (fmt === 'pdf') {
       const plain = String(content || '')
@@ -618,19 +618,19 @@ function createDocument(filePath, content, format) {
           /* ignore */
         }
         if (r.ok && fs.existsSync(filePath) && fs.statSync(filePath).size > 100) {
-          return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）` };
+          return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）`, path: filePath };
         }
         return { error: 'PDF 生成失败：' + String((r && r.error) || '未知错误').slice(0, 200) + '（可改用 docx）' };
       }
       const r = pdfViaHeadlessBrowser(filePath, htmlFromText(plain));
       if (r.ok && fs.existsSync(filePath) && fs.statSync(filePath).size > 100) {
-        return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）` };
+        return { result: `已生成 PDF 文档 ${filePath}（${Math.max(1, Math.round(fs.statSync(filePath).size / 1024))} KB）`, path: filePath };
       }
       return { error: '当前系统未能生成 PDF：' + String(r.error || '未知错误') + '（可先生成 docx/html，再另存为 PDF）' };
     }
     if (fmt === 'pptx') {
       fs.writeFileSync(filePath, buildPptx(content));
-      return { result: `已生成 PPT 演示 ${filePath}（pptx；# 标题分页，--- 分隔幻灯片）` };
+      return { result: `已生成 PPT 演示 ${filePath}（pptx；# 标题分页，--- 分隔幻灯片）`, path: filePath };
     }
     return { error: `不支持的文档格式：${fmt}（支持 md/txt/html/csv/json、docx、xlsx、pptx、pdf）` };
   } catch (err) {

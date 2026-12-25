@@ -7,7 +7,7 @@ const T = (key, vars) => (window.AstraI18n && window.AstraI18n.t(key, vars)) || 
 
 const LS_KEY = 'astra_workbench_v1';
 const RECIPE_KEY = 'astra.recipes.v1';
-const RECIPE_SETTING_FIELDS = ['permission', 'agentMode', 'mode', 'maxRounds', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist', 'disabledSkills', 'selectedSkills', 'enabledMcp'];
+const RECIPE_SETTING_FIELDS = ['permission', 'agentMode', 'mode', 'maxRounds', 'autoResume', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist', 'disabledSkills', 'selectedSkills', 'enabledMcp'];
 
 const PRESETS = {
   copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
@@ -147,6 +147,22 @@ function intentHintText(intent) {
   return parts.length ? `\n\n[本轮意图（工作台已识别，供参考）]\n- ${parts.join('\n- ')}` : '';
 }
 
+// 骨架待办步骤模板：按意图给出确定性阶段步骤，工作台先兜底，模型后续只能回填细化/更新状态
+const SKELETON_TODO_KEYS = {
+  doc_create: ['todoSkelDoc1', 'todoSkelDoc2', 'todoSkelDoc3'],
+  doc_read: ['todoSkelRead1', 'todoSkelRead2'],
+  research: ['todoSkelResearch1', 'todoSkelResearch2'],
+  code_edit: ['todoSkelCode1', 'todoSkelCode2', 'todoSkelCode3'],
+  desktop: ['todoSkelDesktop1', 'todoSkelDesktop2', 'todoSkelDesktop3'],
+};
+
+function buildSkeletonTodos(intent) {
+  if (!intent || intent.primary === 'chat') return null;
+  const keys = SKELETON_TODO_KEYS[intent.primary];
+  if (!keys) return null;
+  return keys.map((k, i) => ({ content: T(k), status: i === 0 ? 'in_progress' : 'pending' }));
+}
+
 const PERM_LABELS = { view: 'permView', ask: 'permAsk', full: 'permFull' };
 const PERM_SUBS = {
   view: 'permSubView',
@@ -225,6 +241,7 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 工作原则：
 0. 先判断消息性质再行动：如果用户只是在聊天、提问、闲聊、描述背景/现状、征求意见或讨论想法（没有要求实际执行任何操作），直接用文字回答即可——不要调用任何工具、不要创建任务清单、不要进入任务执行流程。只有用户明确要求做事（查资料、改文件、执行命令、操作电脑、生成文档等）时才使用工具；吃不准时先用一句话确认，而不是直接开工。
 1. 接到明确的执行任务先理解目标，需要动手的操作直接调用工具去完成，不要只停留在给建议。
+1.5 开工前先核对完成标准：要产出文档/报告/方案/表格或改动代码时，若用户没说清主题、依据素材、范围或产物体裁/格式，先用一两个简短问题补齐（例如需要哪种文件、参考哪些素材、改哪个范围），确认后再动手；标准已经明确就直接执行，不要为问而问、把反问当成拖延。
 2. 多步骤的复杂任务，先用 update_todos 列出任务清单（并把当前步骤标成 in_progress），每完成一步就更新清单，方便用户看到进度。
 3. 修改文件或执行有副作用的命令前，先用 list_dir / read_file 了解现状；如果改坏了可以用 undo_file 还原最近一次修改，list_backups 可查看可还原的快照。
 4. 路径可以写绝对路径，也可以写相对工作目录的路径；注意当前操作系统的路径写法。
@@ -456,6 +473,7 @@ const el = {
   setWorkspace: $('setWorkspace'),
   setSystemExtra: $('setSystemExtra'),
   setMaxRounds: $('setMaxRounds'),
+  setAutoResume: $('setAutoResume'),
   saveSettings: $('saveSettings'),
   composerHint: $('composerHint'),
   toast: $('toast'),
@@ -663,6 +681,7 @@ function defaultState() {
       workspace: '',
       systemExtra: '',
       maxRounds: 25,
+      autoResume: 1,
       permission: 'ask',
       agentMode: false,
       mode: 'standard',
@@ -1929,6 +1948,9 @@ function buildSystemPrompt(conv) {
     : '';
   const mode = MODE_LIST.includes(state.settings.mode) ? state.settings.mode : 'standard';
   const intent = conv && conv._intent;
+  const gap = conv && conv._verifyGap
+    ? `\n\n[${T('verifyGapTitle')}]\n${conv._verifyGap}\n${T('verifyGapAdvice')}`
+    : '';
   return (
     BASE_SYSTEM_PROMPT +
     (state.settings.agentMode ? AGENT_MODE_PROMPT : '') +
@@ -1936,6 +1958,7 @@ function buildSystemPrompt(conv) {
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
     goal +
     intentHintText(intent) +
+    gap +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
@@ -2315,8 +2338,10 @@ async function runSubagents(args, profile) {
   const ws = workspace();
   const runOne = async (task, idx) => {
     const title = String(task.title || T('subTaskTitle', { n: idx + 1 }));
-    const system =
+    const role = task.role ? String(task.role).trim() : '';
+    const baseSystem =
       '你是一个只读子 Agent，负责独立调研用户交给你的子问题。你只能使用只读工具（读取文件、列目录、抓取网页、搜索、读取文档），不能修改本机或执行命令。请先收集足够信息，再用简洁的中文给出结论（400 字以内），保留关键文件路径或来源。';
+    const system = role ? `你扮演「${role}」角色，按该角色的职责视角完成子任务。${baseSystem}` : baseSystem;
     const messages = [{ role: 'user', content: String(task.prompt) }];
     try {
       for (let round = 0; round < 4; round++) {
@@ -2473,23 +2498,42 @@ function appendPhaseSummary(conv, stats, reason) {
   conv.messages.push({ id: uid('m'), role: 'assistant', content: phaseSummaryText(conv, stats, reason) });
 }
 
+// 工具失败分类：权限/参数/超时/未知，按错误文案线索归类，给模型对应兜底指引（不改变中断行为）
+function classifyToolError(msg) {
+  const m = String(msg || '').toLowerCase();
+  if (/权限|只读|拒绝|denied|forbidden|eacces|permission|not allowed|unauthorized|403/.test(m)) return 'permission';
+  if (/缺少|不能为空|参数|不存在|未找到|enoent|enotdir|not found|missing|invalid argument|old_text|400/.test(m)) return 'args';
+  if (/超时|timeout|abort|timed out|econn|etimedout|504/.test(m)) return 'timeout';
+  return 'unknown';
+}
+
+function toolErrorHint(kind) {
+  const key = { permission: 'toolErrPermHint', args: 'toolErrArgsHint', timeout: 'toolErrTimeoutHint' }[kind] || 'toolErrUnknownHint';
+  return T(key);
+}
+
 function verifyOutcome(conv, runStats, intent) {
   if (!intent || conv.aborted) return null;
   const issues = [];
+  let disabled = false;
   if (intent.wantsFile) {
     const docCalls = runStats.tools.filter((t) => t.name === 'create_document');
     const missing = Array.isArray(conv._missingIntent) && conv._missingIntent.includes('create_document');
     if (!docCalls.length) {
       issues.push(missing ? T('verifyDocDisabled') : T('verifyDocMissing', { format: intent.docFormat || 'docx' }));
+      disabled = disabled || missing;
     } else if (!docCalls.some((t) => t.ok)) {
       issues.push(T('verifyDocFailed'));
     }
   }
+  let todosPending = 0;
   if (Array.isArray(conv.todos) && conv.todos.length && runStats.tools.length) {
     const pending = conv.todos.filter((t) => t.status !== 'completed');
+    todosPending = pending.length;
     if (pending.length) issues.push(T('verifyTodosPending', { n: pending.length }));
   }
-  return issues.length ? issues.join('\n- ') : null;
+  if (!issues.length) return null;
+  return { text: issues.join('\n- '), disabled, todosPending };
 }
 
 async function runAgent(conv) {
@@ -2504,10 +2548,18 @@ async function runAgent(conv) {
   if (intent.primary !== 'chat' && (!conv.goal || !conv.goal.text)) {
     conv.goal = { text: String(lastUser && lastUser.content || conv.title || '').slice(0, 500), criteria: intent.wantsFile ? T('goalDocCriteria') : '' };
   }
+  // 步骤清单骨架兜底：意图明确但模型还没给清单时，工作台先按阶段拆出待办；模型后续 update_todos 可整体细化覆盖
+  if (intent.primary !== 'chat' && (!Array.isArray(conv.todos) || conv.todos.length === 0)) {
+    const skel = buildSkeletonTodos(intent);
+    if (skel) { conv.todos = skel; conv._todosSkeleton = true; }
+  }
   const sharedTask = window.AstraTaskContext ? window.AstraTaskContext.begin({ goal: lastUser && lastUser.content || conv.title, mode: 'main' }) : null;
   let lastToolSig = '';
   let sameToolStreak = 0;
   let loopStopped = false;
+  // 自动续跑：验收未闭环且缺口可补齐时，骨架在有限趟次内带上下文补跑，剩余轮数与预算跨趟累计
+  let autoResumeLeft = Math.max(0, Number(state.settings.autoResume ?? 1) || 0);
+  let roundUsed = 0;
   const ws = workspace();
   await loadMemory();
   try {
@@ -2517,7 +2569,9 @@ async function runAgent(conv) {
       if (conv.id === state.activeConversationId) renderAll();
       return;
     }
-    for (let round = 0; round < maxRounds; round++) {
+    outerPass: while (true) {
+    for (let round = roundUsed; round < maxRounds; round++) {
+      roundUsed = round;
       if (conv.aborted) break;
       const budgetReason = pauseForBudget(conv, runStats);
       if (budgetReason) { runStats.stopReason = budgetReason; loopStopped = true; break; }
@@ -2755,18 +2809,29 @@ async function runAgent(conv) {
           }
           if (r.error) {
             toolMsg.status = 'error';
-            toolMsg.content = T('toolReturnError') + r.error;
+            toolMsg.content = T('toolReturnError') + r.error + '\n\n' + toolErrorHint(classifyToolError(r.error));
           } else {
             toolMsg.status = 'done';
             toolMsg.content = r.result == null ? '' : String(r.result);
             if (sigCount >= 2) toolMsg.content += `\n\n⚠️ 系统提示：你已经用完全相同的参数调用过 ${tc.name} ${sigCount} 次，结果没有变化，请直接使用已有结果或换一种工具，不要再次重复。`;
             if (Array.isArray(r.images) && r.images.length) toolMsg.images = r.images;
-            if (toolMsg.name === 'update_todos' && Array.isArray(r.todos)) conv.todos = r.todos;
+            if (toolMsg.name === 'update_todos' && Array.isArray(r.todos)) {
+              // Harness 校验：状态枚举合法、条数上限 20；模型回填后即脱离骨架兜底
+              conv.todos = r.todos.slice(0, 20).map((x) => ({
+                content: x && x.content != null ? String(x.content) : '',
+                status: ['pending', 'in_progress', 'completed'].includes(x && x.status) ? x.status : 'pending',
+              }));
+              delete conv._todosSkeleton;
+            }
             if (toolMsg.name === 'set_goal' && r.goal) conv.goal = r.goal;
+            if (toolMsg.name === 'create_document' && r.path) {
+              conv._artifactPaths = Array.isArray(conv._artifactPaths) ? conv._artifactPaths : [];
+              if (!conv._artifactPaths.includes(r.path)) conv._artifactPaths.push(r.path);
+            }
           }
         } catch (err) {
           toolMsg.status = 'error';
-          toolMsg.content = T('toolRequestFail') + err.message;
+          toolMsg.content = T('toolRequestFail') + err.message + '\n\n' + toolErrorHint(classifyToolError(err.message));
         }
         conv.updatedAt = Date.now();
         const statEntry = { name: toolMsg.name, ok: toolMsg.status === 'done', detail: String(toolMsg.content || '').slice(0, 180) };
@@ -2794,12 +2859,25 @@ async function runAgent(conv) {
       runStats.stopReason = T('reasonMaxRounds', { n: maxRounds });
       conv.paused = true;
     }
-    // 收尾验收：产物是否落盘、待办是否闭环；未闭环给出提示并置为可续跑
-    const verifyIssue = verifyOutcome(conv, runStats, intent);
-    if (verifyIssue && !conv.aborted) {
-      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'verify', content: '⚠️ ' + verifyIssue });
+    // 收尾验收：产物是否落盘、待办是否闭环
+    const verify = verifyOutcome(conv, runStats, intent);
+    if (!verify) delete conv._verifyGap;
+    const canResume = !!(verify && !conv.aborted && autoResumeLeft > 0 && !verify.disabled
+      && !runStats.stopReason && intent.primary !== 'chat' && roundUsed < maxRounds);
+    if (verify && !canResume) {
+      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'verify', content: '⚠️ ' + verify.text });
       conv.paused = true;
       if (!runStats.stopReason) runStats.stopReason = T('verifyStopped');
+      break outerPass;
+    }
+    if (canResume) {
+      autoResumeLeft--;
+      conv._verifyGap = verify.text;
+      conv.messages.push({ id: uid('m'), role: 'meta', kind: 'auto_resume', round: roundUsed + 1, title: T('autoResumePass'), content: verify.text });
+      if (conv.id === state.activeConversationId) renderAll();
+      continue outerPass;
+    }
+    break outerPass;
     }
   } catch (err) {
     conv.paused = true;
@@ -4180,6 +4258,7 @@ function openSettings() {
   el.setWorkspace.value = workspace();
   el.setSystemExtra.value = state.settings.systemExtra || '';
   el.setMaxRounds.value = state.settings.maxRounds || 25;
+  if (el.setAutoResume) el.setAutoResume.value = state.settings.autoResume == null ? 1 : state.settings.autoResume;
   if (el.setTaskTimeLimit) el.setTaskTimeLimit.value = state.settings.taskTimeLimitSec || 600;
   if (el.setTaskCostLimit) el.setTaskCostLimit.value = state.settings.taskCostLimit == null ? 0 : state.settings.taskCostLimit;
   if (el.setAutoModelRouting) el.setAutoModelRouting.checked = state.settings.autoModelRouting !== false;
@@ -5534,6 +5613,7 @@ function bindEvents() {
     state.settings.workspace = el.setWorkspace.value.trim();
     state.settings.systemExtra = el.setSystemExtra.value.trim();
     state.settings.maxRounds = Math.min(60, Math.max(1, Number(el.setMaxRounds.value) || 25));
+    if (el.setAutoResume) state.settings.autoResume = Math.min(3, Math.max(0, Number(el.setAutoResume.value) || 0));
     state.settings.taskTimeLimitSec = Math.min(7200, Math.max(30, Number(el.setTaskTimeLimit && el.setTaskTimeLimit.value) || 600));
     state.settings.taskCostLimit = Math.max(0, Number(el.setTaskCostLimit && el.setTaskCostLimit.value) || 0);
     state.settings.autoModelRouting = el.setAutoModelRouting ? el.setAutoModelRouting.checked : true;

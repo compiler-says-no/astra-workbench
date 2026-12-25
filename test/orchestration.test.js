@@ -1,0 +1,65 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const docs = require('../src/docs');
+
+let passed = 0;
+function ok(cond, name) { assert.ok(cond, name); passed += 1; console.log('✓', name); }
+function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', p), 'utf8'); }
+
+(async () => {
+  // 后端：文档生成成功返回可追溯的产物路径
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-orch-'));
+  const txtPath = path.join(tmpDir, 'note.txt');
+  const r = docs.createDocument(txtPath, '骨架验收清单', 'txt');
+  ok(!r.error && r.path, 'create_document 成功返回产物路径');
+  ok(r.path === txtPath, '产物路径与请求路径一致');
+  ok(fs.existsSync(txtPath), '产物文件真实落盘');
+
+  const bad = docs.createDocument(path.join(tmpDir, 'x.unknown'), 'x', 'unknown');
+  ok(bad.error, '不支持格式如实报错');
+
+  // 前端静态断言：骨架待办 / 自动续跑 / 失败分类 / 产物追溯
+  const appJs = read('public/app.js');
+  ok(appJs.includes('SKELETON_TODO_KEYS'), '骨架待办模板已定义');
+  ok(appJs.includes('buildSkeletonTodos'), '骨架待办生成函数存在');
+  ok(appJs.includes('autoResumeLeft'), '自动续跑趟数计数存在');
+  ok(appJs.includes('outerPass'), '自动续跑外层循环存在');
+  ok(appJs.includes('_verifyGap'), '续跑缺口上下文已记录');
+  ok(appJs.includes('classifyToolError'), '工具失败分类函数存在');
+  ok(appJs.includes('toolErrorHint'), '失败分类兜底指引存在');
+  ok(appJs.includes('_artifactPaths'), '产物路径可追溯记录');
+  ok(appJs.includes('verifyOutcome(conv, runStats, intent)'), '验收入口未被移除');
+  ok(appJs.includes("intent.primary !== 'chat'"), '纯聊意图不进入骨架/续跑');
+
+  // 失败分类关键词覆盖
+  ok(/权限|只读|denied|forbidden|eacces|permission/.test(appJs), '权限类错误可识别');
+  ok(/缺少|不能为空|enoent|not found|missing/.test(appJs), '参数/目标缺失类可识别');
+  ok(/超时|timeout|abort|timed out/.test(appJs), '超时类可识别');
+
+  // i18n 新增键成对
+  const toolsJs = read('src/tools.js');
+  ok(toolsJs.includes('role'), '子代理任务支持可选角色字段');
+  ok(appJs.includes('task.role'), '子代理角色视角拼入其系统提示');
+  const i18n = read('public/i18n.js');
+  const requiredKeys = [
+    'autoResumePass', 'verifyGapTitle', 'verifyGapAdvice', 'autoResumeLabel',
+    'todoSkelDoc1', 'todoSkelDoc2', 'todoSkelDoc3',
+    'todoSkelRead1', 'todoSkelRead2', 'todoSkelResearch1', 'todoSkelResearch2',
+    'todoSkelCode1', 'todoSkelCode2', 'todoSkelCode3',
+    'todoSkelDesktop1', 'todoSkelDesktop2', 'todoSkelDesktop3',
+    'toolErrPermHint', 'toolErrArgsHint', 'toolErrTimeoutHint', 'toolErrUnknownHint',
+  ];
+  for (const k of requiredKeys) {
+    const hits = i18n.split(k + ':').length - 1;
+    ok(hits >= 2, `i18n 键 ${k} 中英成对（${hits}）`);
+  }
+
+  // 清理临时目录
+  try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+
+  console.log(`\n编排骨架测试全部通过（${passed} 项）`);
+})().catch((e) => { console.error('✗', e.message || e); process.exit(1); });

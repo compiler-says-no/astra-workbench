@@ -518,6 +518,7 @@ const TOOLS = [
             type: 'object',
             properties: {
               title: { type: 'string', description: '子任务标题' },
+              role: { type: 'string', description: '可选：子 Agent 扮演的角色，如 数据分析师 / 调研员 / 前端开发，仅用于限定该子任务的职责视角' },
               prompt: { type: 'string', description: '交给子 Agent 的完整问题说明' },
             },
             required: ['title', 'prompt'],
