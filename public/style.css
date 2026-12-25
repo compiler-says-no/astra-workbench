@@ -67,6 +67,12 @@ body {
 
 /* 左侧栏收起态：整条隐藏，不留预留窄条 */
 .sidebar.collapsed { width: 0; padding: 0; border-right: none; overflow: hidden; }
+.sidebar.collapsed .brand,
+.sidebar.collapsed .new-chat-btn,
+.sidebar.collapsed .conv-toolbar,
+.sidebar.collapsed .conv-search-row,
+.sidebar.collapsed .conv-list,
+.sidebar.collapsed .sidebar-foot { visibility: hidden; }
 
 .new-chat-btn {
   width: 100%; padding: 10px 12px; margin-bottom: 12px;
