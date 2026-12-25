@@ -265,7 +265,8 @@ const el = {
   convList: $('convList'),
   sidebar: $('sidebar'),
   sidebarToggle: $('sidebarToggle'),
-  sidebarNewChat: $('sidebarNewChat'),
+  sidebarOpenBtn: $('sidebarOpenBtn'),
+  sidebarNewChatTop: $('sidebarNewChatTop'),
   updateModal: $('updateModal'),
   updateVersion: $('updateVersion'),
   updateNotes: $('updateNotes'),
@@ -2815,12 +2816,12 @@ function togglePanel(open) {
 function applySidebarCollapsed(collapsed) {
   if (el.sidebar) el.sidebar.classList.toggle('collapsed', collapsed);
   if (el.sidebarToggle) {
-    const tip = collapsed ? '打开侧边栏' : '收起侧边栏';
-    el.sidebarToggle.title = tip;
-    el.sidebarToggle.setAttribute('aria-label', tip);
-    const use = el.sidebarToggle.querySelector('use');
-    if (use) use.setAttribute('href', collapsed ? '#i-chevron-right' : '#i-chevron-left');
+    el.sidebarToggle.title = '收起侧边栏';
+    el.sidebarToggle.setAttribute('aria-label', '收起侧边栏');
   }
+  // 收起后整条侧栏隐藏，展开入口与新建对话挪到顶栏左侧
+  if (el.sidebarOpenBtn) el.sidebarOpenBtn.classList.toggle('hidden', !collapsed);
+  if (el.sidebarNewChatTop) el.sidebarNewChatTop.classList.toggle('hidden', !collapsed);
 }
 
 function toggleSidebar(open) {
@@ -4499,7 +4500,8 @@ function bindEvents() {
   if (el.sidePanelToggle) el.sidePanelToggle.addEventListener('click', () => togglePanel());
   if (el.sidePanelClose) el.sidePanelClose.addEventListener('click', () => togglePanel(false));
   if (el.sidebarToggle) el.sidebarToggle.addEventListener('click', () => toggleSidebar());
-  if (el.sidebarNewChat) el.sidebarNewChat.addEventListener('click', () => newConversation());
+  if (el.sidebarOpenBtn) el.sidebarOpenBtn.addEventListener('click', () => toggleSidebar(true));
+  if (el.sidebarNewChatTop) el.sidebarNewChatTop.addEventListener('click', () => newConversation());
   if (el.panelMaxToggle) el.panelMaxToggle.addEventListener('click', () => togglePanelMax());
 
   // 首页卡片：打开对应页签（事件委托，home 固定节点）

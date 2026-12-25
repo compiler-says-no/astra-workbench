@@ -64,23 +64,9 @@ body {
   display: inline-flex; align-items: center; justify-content: center;
 }
 .brand-toggle:hover { background: var(--ico-btn-hover); color: #fff; }
-.collapsed-only { display: none; }
 
-/* 左侧栏收起态：窄条图标列 */
-.sidebar.collapsed { width: 56px; padding: 12px 6px; align-items: center; }
-.sidebar.collapsed .brand { width: 100%; justify-content: center; gap: 6px; padding: 4px 0 14px; }
-.sidebar.collapsed .brand-logo,
-.sidebar.collapsed .brand-text,
-.sidebar.collapsed .new-chat-btn,
-.sidebar.collapsed .conv-toolbar,
-.sidebar.collapsed .conv-search-row,
-.sidebar.collapsed .conv-list,
-.sidebar.collapsed .side-txt,
-.sidebar.collapsed .side-note { display: none; }
-.sidebar.collapsed .brand-toggle { margin-left: 0; }
-.sidebar.collapsed .collapsed-only { display: inline-flex; }
-.sidebar.collapsed .sidebar-foot { width: 100%; }
-.sidebar.collapsed .side-btn { display: flex; justify-content: center; padding: 9px 0; }
+/* 左侧栏收起态：整条隐藏，不留预留窄条 */
+.sidebar.collapsed { width: 0; padding: 0; border-right: none; overflow: hidden; }
 
 .new-chat-btn {
   width: 100%; padding: 10px 12px; margin-bottom: 12px;
@@ -164,6 +150,8 @@ body {
   backdrop-filter: blur(8px);
 }
 .conv-title { font-weight: 600; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 320px; }
+.topbar-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.topbar-side-btn { flex-shrink: 0; }
 .top-right { display: flex; align-items: center; gap: 10px; min-width: 0; }
 
 .chip {
@@ -515,6 +503,7 @@ textarea { resize: vertical; }
 
 @media (max-width: 900px) {
   .sidebar { width: 64px; padding: 12px 8px; }
+  .sidebar.collapsed { width: 0 !important; padding: 0; border-right: none; overflow: hidden; }
   .main { min-width: 560px; }
   .brand { justify-content: center; padding: 4px 0 14px; }
   .brand-text, .side-note, .switch-label, .side-txt { display: none; }
