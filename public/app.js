@@ -263,6 +263,18 @@ function globalShortcutLabel(key) {
 
 const el = {
   convList: $('convList'),
+  sidebar: $('sidebar'),
+  sidebarToggle: $('sidebarToggle'),
+  sidebarNewChat: $('sidebarNewChat'),
+  updateModal: $('updateModal'),
+  updateVersion: $('updateVersion'),
+  updateNotes: $('updateNotes'),
+  closeUpdate: $('closeUpdate'),
+  updateIgnore: $('updateIgnore'),
+  updateLater: $('updateLater'),
+  updateGo: $('updateGo'),
+  aboutVersion: $('aboutVersion'),
+  checkUpdateBtn: $('checkUpdateBtn'),
   convTitle: $('convTitle'),
   chat: $('chat'),
   input: $('input'),
@@ -370,6 +382,12 @@ const el = {
   toast: $('toast'),
   usageInfo: $('usageInfo'),
   convSearch: $('convSearch'),
+  convSearchBtn: $('convSearchBtn'),
+  convSearchRow: $('convSearchRow'),
+  convSearchClose: $('convSearchClose'),
+  convViewBtn: $('convViewBtn'),
+  convViewMenu: $('convViewMenu'),
+  convNewWsBtn: $('convNewWsBtn'),
   fileInput: $('fileInput'),
   attachList: $('attachList'),
   skillChips: $('skillChips'),
@@ -557,6 +575,9 @@ function defaultState() {
       enabledMcp: [],
       panelWidth: 320,
       termShell: '',
+      convView: { group: 'workspace', sort: 'recent', filter: 'active' },
+      sidebarCollapsed: false,
+      ignoredUpdate: '',
     },
     conversations: [],
     activeConversationId: null,
@@ -579,6 +600,17 @@ function loadState() {
       conversations: Array.isArray(s.conversations) ? s.conversations : [],
       activeConversationId: s.activeConversationId || null,
     };
+    // 视图偏好枚举兜底（老存档无 convView 时保留默认）
+    const cvBase = base.settings.convView;
+    const cvIn = (s.settings && s.settings.convView) || {};
+    const GROUP_OPTS = ['workspace', 'tree', 'flat'];
+    const SORT_OPTS = ['recent', 'manual'];
+    const FILTER_OPTS = ['active', 'all', 'archived'];
+    state.settings.convView = {
+      group: GROUP_OPTS.includes(cvIn.group) ? cvIn.group : cvBase.group,
+      sort: SORT_OPTS.includes(cvIn.sort) ? cvIn.sort : cvBase.sort,
+      filter: FILTER_OPTS.includes(cvIn.filter) ? cvIn.filter : cvBase.filter,
+    };
     // 旧版 autoApprove 布尔迁移到 permission 三档
     if (!PERM_LIST.includes(state.settings.permission)) {
       state.settings.permission = state.settings.autoApprove ? 'full' : 'ask';
@@ -588,6 +620,9 @@ function loadState() {
     for (const c of state.conversations) {
       c.running = false;
       c.aborted = false;
+      if (!c.workspace) c.workspace = normDir(workspace());
+      if (typeof c.archived !== 'boolean') c.archived = false;
+      if (typeof c.order !== 'number') c.order = c.createdAt || c.updatedAt || Date.now();
       for (const m of c.messages || []) {
         if (m.streaming) m.streaming = false;
         if (m.role === 'tool' && (m.status === 'awaiting' || m.status === 'running')) {
@@ -869,33 +904,97 @@ function convItemHtml(c) {
   const title = c.title || '新对话';
   const kind = inferConvKind(c);
   const tag = kind === 'chat' ? '' : `<span class="conv-kind-tag ${kind}">${CONV_KIND_META.find((k) => k.key === kind).title}</span>`;
-  return `<div class="conv-item${active}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
+  const archTitle = c.archived ? '取消归档' : '归档对话';
+  return `<div class="conv-item${active}${c.archived ? ' archived' : ''}" data-id="${c.id}" tabindex="0" role="button" aria-label="对话：${esc(title)}" aria-current="${active ? 'true' : 'false'}">
         <span class="c-title" title="${esc(title)}">${esc(title)}</span>${tag}${dot}
         <button class="c-ren" data-ren="${c.id}" title="重命名对话" aria-label="重命名对话">${ico('edit')}</button>
+        <button class="c-arch" data-arch="${c.id}" title="${archTitle}" aria-label="${archTitle}">${ico('archive')}</button>
         <button class="c-del" data-del="${c.id}" title="删除对话" aria-label="删除对话">${ico('close')}</button>
       </div>`;
 }
 
+function convWsKey(c) {
+  const dir = normDir(c.workspace || workspace());
+  return dir || '.';
+}
+
 function renderConvList() {
+  const view = state.settings.convView;
   const kw = CONV_FILTER.trim().toLowerCase();
   const filtered = state.conversations
     .slice()
+    .filter((c) => view.filter === 'all' || (view.filter === 'archived' ? c.archived : !c.archived))
     .filter((c) => !kw || String(c.title || '新对话').toLowerCase().includes(kw))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    .sort((a, b) => view.sort === 'manual'
+      ? (a.order || a.createdAt || 0) - (b.order || b.createdAt || 0)
+      : (b.updatedAt || 0) - (a.updatedAt || 0));
   if (!filtered.length) {
     el.convList.innerHTML = '<div class="conv-empty">还没有对话，点击上方「新建对话」开始</div>';
     return;
   }
-  const groups = CONV_KIND_META.map((meta) => ({
-    meta,
-    items: filtered.filter((c) => inferConvKind(c) === meta.key),
-  })).filter((g) => g.items.length);
+
+  const groupLabel = (dir) => {
+    const n = basename(dir);
+    return dir === '.' ? '默认工作区' : (n || dir);
+  };
+  let groups;
+  if (view.group === 'flat') {
+    groups = [{ key: '__flat__', label: '', items: filtered }];
+  } else if (view.group === 'tree') {
+    const map = new Map();
+    for (const c of filtered) {
+      const dir = convWsKey(c);
+      const parts = dir.split(/[\\/]+/).filter(Boolean);
+      const parent = parts.length > 1 ? parts.slice(0, -1).join('/') : '根目录';
+      if (!map.has(parent)) map.set(parent, []);
+      map.get(parent).push(c);
+    }
+    groups = [...map.entries()].map(([key, items]) => ({ key, label: groupLabel(key), items }));
+  } else {
+    const map = new Map();
+    for (const c of filtered) {
+      const key = convWsKey(c);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push(c);
+    }
+    groups = [...map.entries()].map(([key, items]) => ({ key, label: groupLabel(key), items }));
+  }
+
   el.convList.innerHTML = groups
     .map((g) => `<div class="conv-group">
-        <div class="conv-group-title">${esc(g.meta.title)}</div>
+        ${g.label ? `<div class="conv-group-title">${esc(g.label)}</div>` : ''}
         ${g.items.map(convItemHtml).join('')}
       </div>`)
     .join('');
+}
+
+function toggleArchive(id) {
+  const c = state.conversations.find((x) => x.id === id);
+  if (!c) return;
+  c.archived = !c.archived;
+  save();
+  renderConvList();
+}
+
+function renderConvViewMenu() {
+  if (!el.convViewMenu) return;
+  const v = state.settings.convView;
+  const opt = (action, val, active, label, sub) => ctlOptHtml({ active, label, sub, action, attrId: val });
+  el.convViewMenu.innerHTML = [
+    `<div class="ctl-menu-group">分组方式</div>`,
+    opt('view-group', 'workspace', v.group === 'workspace', '按工作区'),
+    opt('view-group', 'tree', v.group === 'tree', '按工作区树'),
+    opt('view-group', 'flat', v.group === 'flat', '单列表'),
+    `<div class="ctl-menu-sep"></div>`,
+    `<div class="ctl-menu-group">排序方式</div>`,
+    opt('view-sort', 'manual', v.sort === 'manual', '手动排序'),
+    opt('view-sort', 'recent', v.sort === 'recent', '最近更新'),
+    `<div class="ctl-menu-sep"></div>`,
+    `<div class="ctl-menu-group">筛选会话</div>`,
+    opt('view-filter', 'active', v.filter === 'active', '隐藏已归档'),
+    opt('view-filter', 'all', v.filter === 'all', '全部对话（显示已归档）'),
+    opt('view-filter', 'archived', v.filter === 'archived', '仅显示已归档'),
+  ].join('');
 }
 
 function ctlOptHtml({ active, label, sub, badge, icon, code, ws, perm, mode, jump, action, cmd, attrId }) {
@@ -1430,6 +1529,7 @@ function renderChat() {
 
 function renderAll() {
   renderConvList();
+  renderConvViewMenu();
   renderTopbar();
   renderChat();
   updateComposer();
@@ -1521,7 +1621,8 @@ function updateComposer() {
 /* ------------------------------ 会话管理 ------------------------------ */
 
 function newConversation() {
-  const conv = { id: uid('conv'), title: '新对话', createdAt: Date.now(), updatedAt: Date.now(), messages: [], running: false };
+  const now = Date.now();
+  const conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, order: now };
   state.conversations.unshift(conv);
   state.activeConversationId = conv.id;
   save();
@@ -2711,6 +2812,24 @@ function togglePanel(open) {
   if (el.sidePanelClose) el.sidePanelClose.title = panelOpen ? '收起侧边栏' : '打开侧边栏';
 }
 
+function applySidebarCollapsed(collapsed) {
+  if (el.sidebar) el.sidebar.classList.toggle('collapsed', collapsed);
+  if (el.sidebarToggle) {
+    const tip = collapsed ? '打开侧边栏' : '收起侧边栏';
+    el.sidebarToggle.title = tip;
+    el.sidebarToggle.setAttribute('aria-label', tip);
+    const use = el.sidebarToggle.querySelector('use');
+    if (use) use.setAttribute('href', collapsed ? '#i-chevron-right' : '#i-chevron-left');
+  }
+}
+
+function toggleSidebar(open) {
+  const collapsed = typeof open === 'boolean' ? !open : !state.settings.sidebarCollapsed;
+  state.settings.sidebarCollapsed = collapsed;
+  save();
+  applySidebarCollapsed(collapsed);
+}
+
 // ---- 文件浏览（单例） ----
 function normDir(p) { return String(p || '').replace(/\/+$/g, ''); }
 
@@ -3088,7 +3207,8 @@ function sendMessage() {
     return;
   }
   if (!conv) {
-    conv = { id: uid('conv'), title: '新对话', createdAt: Date.now(), updatedAt: Date.now(), messages: [], running: false };
+    const now = Date.now();
+    conv = { id: uid('conv'), title: '新对话', createdAt: now, updatedAt: now, messages: [], running: false, workspace: normDir(workspace()), archived: false, order: now };
     state.conversations.unshift(conv);
     state.activeConversationId = conv.id;
   }
@@ -4084,6 +4204,53 @@ function openFeedbackModal() {
   setTimeout(() => el.feedbackText.focus(), 0);
 }
 function closeFeedbackPanel() { el.feedbackModal.classList.add('hidden'); }
+
+let pendingUpdate = null;
+
+function showUpdateDialog(payload) {
+  if (!el.updateModal) return;
+  pendingUpdate = payload || null;
+  const ver = String(payload.version || '').replace(/^v/i, '');
+  if (ver && state.settings.ignoredUpdate === ver) return;
+  if (el.updateVersion) el.updateVersion.textContent = ver;
+  if (el.updateNotes) {
+    const notes = String(payload.notes || '').trim();
+    el.updateNotes.textContent = notes || '本次更新包含问题修复与体验优化。';
+  }
+  el.updateModal.classList.remove('hidden');
+}
+
+function closeUpdateDialog() {
+  if (el.updateModal) el.updateModal.classList.add('hidden');
+  pendingUpdate = null;
+}
+
+function openUpdateLink() {
+  const url = (pendingUpdate && (pendingUpdate.assetUrl || pendingUpdate.url)) || null;
+  if (url && window.astraDesktop && typeof window.astraDesktop.openExternal === 'function') {
+    window.astraDesktop.openExternal(url);
+  } else if (url) {
+    window.open(url, '_blank');
+  }
+  closeUpdateDialog();
+}
+
+async function checkNowUpdate() {
+  if (!window.astraDesktop || typeof window.astraDesktop.checkUpdate !== 'function') {
+    toast('当前环境不支持检查更新'); return;
+  }
+  if (el.checkUpdateBtn) el.checkUpdateBtn.disabled = true;
+  try {
+    const res = await window.astraDesktop.checkUpdate();
+    if (res && res.hasUpdate) { showUpdateDialog(res); }
+    else if (res && res.ok) { toast('已是最新版本'); }
+    else { toast(res && res.error ? '检查更新失败：' + res.error : '检查更新失败'); }
+  } catch (e) {
+    toast('检查更新失败：' + ((e && e.message) || e));
+  } finally {
+    if (el.checkUpdateBtn) el.checkUpdateBtn.disabled = false;
+  }
+}
 function feedbackPayload() {
   const text = (el.feedbackText.value || '').trim();
   const meta = `\n\n—— 环境：${navigator.userAgent}；时间：${new Date().toLocaleString()}`;
@@ -4198,6 +4365,12 @@ function bindEvents() {
     if (ren) {
       e.stopPropagation();
       renameConversation(ren.getAttribute('data-ren'));
+      return;
+    }
+    const arch = e.target.closest('[data-arch]');
+    if (arch) {
+      e.stopPropagation();
+      toggleArchive(arch.getAttribute('data-arch'));
       return;
     }
     const item = e.target.closest('.conv-item');
@@ -4325,6 +4498,8 @@ function bindEvents() {
   /* ---------------- 右侧面板：多页签 / 文件 / 终端 / 浏览器 ---------------- */
   if (el.sidePanelToggle) el.sidePanelToggle.addEventListener('click', () => togglePanel());
   if (el.sidePanelClose) el.sidePanelClose.addEventListener('click', () => togglePanel(false));
+  if (el.sidebarToggle) el.sidebarToggle.addEventListener('click', () => toggleSidebar());
+  if (el.sidebarNewChat) el.sidebarNewChat.addEventListener('click', () => newConversation());
   if (el.panelMaxToggle) el.panelMaxToggle.addEventListener('click', () => togglePanelMax());
 
   // 首页卡片：打开对应页签（事件委托，home 固定节点）
@@ -4413,6 +4588,7 @@ function bindEvents() {
     { wrap: () => el.skillsWrap, btn: () => el.skillsBtn, menu: () => el.skillsMenu },
     { wrap: () => el.permWrap, btn: () => el.permBtn, menu: () => el.permMenu },
     { wrap: () => el.addWrap, btn: () => el.addBtn, menu: () => el.addMenu },
+    { wrap: () => el.convViewBtn, btn: () => el.convViewBtn, menu: () => el.convViewMenu },
   ];
 
   function closeCtlMenus(except) {
@@ -4509,6 +4685,33 @@ function bindEvents() {
     CONV_FILTER = el.convSearch.value;
     renderConvList();
   });
+
+  const openConvSearch = () => {
+    if (el.convSearchRow) el.convSearchRow.classList.remove('hidden');
+    if (el.convSearch) el.convSearch.focus();
+  };
+  const closeConvSearch = () => {
+    if (el.convSearchRow) el.convSearchRow.classList.add('hidden');
+    if (el.convSearch) {
+      el.convSearch.value = '';
+      CONV_FILTER = '';
+      renderConvList();
+    }
+  };
+  if (el.convSearchBtn) el.convSearchBtn.addEventListener('click', () => {
+    const willOpen = el.convSearchRow.classList.contains('hidden');
+    if (willOpen) openConvSearch(); else closeConvSearch();
+  });
+  if (el.convSearchClose) el.convSearchClose.addEventListener('click', closeConvSearch);
+  if (el.convViewBtn && el.convViewMenu) {
+    el.convViewBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      renderConvViewMenu();
+      toggleCtlMenu(el.convViewBtn, el.convViewBtn, el.convViewMenu);
+    });
+    el.convViewMenu.addEventListener('click', ctlMenuClick(el.convViewMenu));
+  }
+  if (el.convNewWsBtn) el.convNewWsBtn.addEventListener('click', () => cmdWorkspace());
 
   // Esc 紧急停止正在运行的任务
   document.addEventListener('keydown', (e) => {
@@ -4716,6 +4919,19 @@ function bindEvents() {
         toast(s ? (allow.includes(seg) ? `已启用「${s.name}」` : `已关闭「${s.name}」`) : '');
         return;
       }
+      if (action === 'view-group' || action === 'view-sort' || action === 'view-filter') {
+        const val = opt.getAttribute('data-skill');
+        const key = action === 'view-group' ? 'group' : action === 'view-sort' ? 'sort' : 'filter';
+        const ALLOW = { group: ['workspace', 'tree', 'flat'], sort: ['recent', 'manual'], filter: ['active', 'all', 'archived'] };
+        if (ALLOW[key].includes(val)) {
+          state.settings.convView[key] = val;
+          save();
+          renderConvViewMenu();
+          renderConvList();
+        }
+        closeCtlMenus();
+        return;
+      }
       closeCtlMenus();
       if (mode) { state.settings.mode = MODE_LIST.includes(mode) ? mode : 'standard'; save(); renderTopbar(); toast(`已切换到 ${MODE_LABELS[state.settings.mode]} 模式`); return; }
       if (ws) { setWorkspaceDir(ws); return; }
@@ -4768,6 +4984,19 @@ function bindEvents() {
   });
   if (el.feedbackSubmit) el.feedbackSubmit.addEventListener('click', submitFeedback);
   if (el.feedbackCopy) el.feedbackCopy.addEventListener('click', copyFeedback);
+
+  if (el.closeUpdate) el.closeUpdate.addEventListener('click', closeUpdateDialog);
+  if (el.updateLater) el.updateLater.addEventListener('click', closeUpdateDialog);
+  if (el.updateModal) el.updateModal.addEventListener('click', (e) => {
+    if (e.target === el.updateModal) closeUpdateDialog();
+  });
+  if (el.updateIgnore) el.updateIgnore.addEventListener('click', () => {
+    if (pendingUpdate && pendingUpdate.version) state.settings.ignoredUpdate = String(pendingUpdate.version).replace(/^v/i, '');
+    save();
+    closeUpdateDialog();
+  });
+  if (el.updateGo) el.updateGo.addEventListener('click', openUpdateLink);
+  if (el.checkUpdateBtn) el.checkUpdateBtn.addEventListener('click', checkNowUpdate);
 
   if (el.slashMenu) {
     el.slashMenu.addEventListener('click', (e) => {
@@ -4964,6 +5193,7 @@ async function init() {
   if (!state.settings.workspace && INFO.cwd) {
     state.settings.workspace = INFO.cwd;
   }
+  if (el.aboutVersion) el.aboutVersion.textContent = INFO.version ? 'v' + INFO.version : '—';
   el.presetSelect.innerHTML = Object.entries(PRESETS)
     .map(([k, v]) => `<option value="${k}">${esc(v.name)}（${esc(v.model)}）</option>`)
     .join('');
@@ -4974,7 +5204,11 @@ async function init() {
     state.activeConversationId = state.conversations[0].id;
   }
   bindEvents();
+  if (window.astraDesktop && typeof window.astraDesktop.onUpdateAvailable === 'function') {
+    window.astraDesktop.onUpdateAvailable(showUpdateDialog);
+  }
   save();
+  applySidebarCollapsed(Boolean(state.settings.sidebarCollapsed));
   applyPlatformTexts();
   renderAll();
   initSidePanel();

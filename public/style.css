@@ -52,6 +52,29 @@ body {
 .brand-logo img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .brand-name { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
 .brand-sub { font-size: 11.5px; color: var(--muted); margin-top: -2px; }
+.brand-toggle {
+  margin-left: auto; width: 28px; height: 28px; border: none; background: transparent;
+  color: var(--muted); border-radius: 8px; cursor: pointer; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.brand-toggle:hover { background: #1b2033; color: #fff; }
+.collapsed-only { display: none; }
+
+/* 左侧栏收起态：窄条图标列 */
+.sidebar.collapsed { width: 56px; padding: 12px 6px; align-items: center; }
+.sidebar.collapsed .brand { width: 100%; justify-content: center; gap: 6px; padding: 4px 0 14px; }
+.sidebar.collapsed .brand-logo,
+.sidebar.collapsed .brand-text,
+.sidebar.collapsed .new-chat-btn,
+.sidebar.collapsed .conv-toolbar,
+.sidebar.collapsed .conv-search-row,
+.sidebar.collapsed .conv-list,
+.sidebar.collapsed .side-txt,
+.sidebar.collapsed .side-note { display: none; }
+.sidebar.collapsed .brand-toggle { margin-left: 0; }
+.sidebar.collapsed .collapsed-only { display: inline-flex; }
+.sidebar.collapsed .sidebar-foot { width: 100%; }
+.sidebar.collapsed .side-btn { display: flex; justify-content: center; padding: 9px 0; }
 
 .new-chat-btn {
   width: 100%; padding: 10px 12px; margin-bottom: 12px;
@@ -61,6 +84,29 @@ body {
   transition: all 0.15s;
 }
 .new-chat-btn:hover { border-color: var(--accent); background: #1c2133; }
+
+.conv-toolbar { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px; }
+.conv-toolbar-title { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.conv-toolbar-actions { display: flex; align-items: center; gap: 2px; }
+.conv-tool-btn {
+  width: 28px; height: 28px; border: none; background: transparent; color: var(--muted);
+  border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.conv-tool-btn:hover { background: #1b2033; color: #fff; }
+.conv-tool-btn[aria-expanded="true"] { background: #1b2033; color: var(--accent); }
+
+.conv-search-row {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 8px; padding: 6px 8px;
+  border: 1px solid var(--border); border-radius: 9px; background: #0e1119;
+}
+.conv-search-ico { width: 15px; height: 15px; color: var(--muted-2); flex-shrink: 0; }
+.conv-search-row .conv-search { flex: 1; margin-bottom: 0; padding: 0; border: none; background: transparent; font-size: 12.5px; }
+.conv-search-close {
+  border: none; background: transparent; color: var(--muted); cursor: pointer;
+  width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.conv-search-close:hover { color: #fff; background: #202740; }
+.conv-item.archived .c-title { color: var(--muted-2); }
 
 .conv-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 2px; }
 .conv-item {
@@ -539,6 +585,7 @@ textarea { resize: vertical; }
 }
 .composer .ctl-menu { top: auto; bottom: calc(100% + 8px); }
 .ctl-menu.hidden { display: none; }
+.sidebar .ctl-menu { width: 244px; max-width: calc(100% - 24px); }
 .ctl-opt {
   display: flex; align-items: center; gap: 9px; width: 100%;
   padding: 8px 10px; border-radius: 9px; border: 1px solid transparent;
@@ -588,6 +635,9 @@ textarea { resize: vertical; }
   color: #e6eaf3; padding: 12px; font-size: 13px; resize: vertical; outline: none;
 }
 .modal-feedback textarea:focus { border-color: var(--accent); }
+.modal-update { width: 440px; }
+.update-ver { font-size: 18px; font-weight: 700; color: var(--text); }
+.update-notes { font-size: 13px; color: var(--muted); line-height: 1.6; white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
 .msg.user .bubble .user-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .msg.user .bubble .user-imgs img { max-width: 160px; max-height: 120px; border-radius: 8px; border: 1px solid rgba(124, 108, 255, 0.35); }
 .todo-panel,
@@ -1144,14 +1194,18 @@ input::placeholder, textarea::placeholder { color: #8792ad; opacity: 1; }
 
 /* 7. 会话列表操作可见性与重命名 */
 .conv-item:focus-within .c-del,
-.conv-item:focus-within .c-ren { opacity: 1; }
-.conv-item .c-ren {
+.conv-item:focus-within .c-ren,
+.conv-item:focus-within .c-arch { opacity: 1; }
+.conv-item .c-ren,
+.conv-item .c-arch {
   opacity: 0; border: none; background: transparent; color: var(--muted);
   width: 26px; height: 26px; border-radius: 7px; cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.conv-item:hover .c-ren { opacity: 1; }
-.conv-item .c-ren:hover { color: #fff; background: #202740; }
+.conv-item:hover .c-ren,
+.conv-item:hover .c-arch { opacity: 1; }
+.conv-item .c-ren:hover,
+.conv-item .c-arch:hover { color: #fff; background: #202740; }
 .conv-item:focus-within { outline: 1px solid rgba(124, 108, 255, 0.55); outline-offset: -1px; }
 
 /* 9. 点击区与键盘焦点环 */

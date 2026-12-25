@@ -6,6 +6,13 @@ contextBridge.exposeInMainWorld('astraDesktop', {
   isDesktop: true,
   platform: process.platform,
   pickDirectory: () => ipcRenderer.invoke('app:pick-directory'),
+  checkUpdate: () => ipcRenderer.invoke('app:check-update'),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+  onUpdateAvailable: (cb) => {
+    const listener = (_event, payload) => cb(payload || {});
+    ipcRenderer.on('app:update-available', listener);
+    return () => ipcRenderer.removeListener('app:update-available', listener);
+  },
   skydive: {
     overlayShow: (payload) => ipcRenderer.invoke('skydive:overlay-show', payload),
     overlayAnnotate: (payload) => ipcRenderer.invoke('skydive:overlay-annotate', payload),

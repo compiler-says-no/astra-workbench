@@ -23,6 +23,7 @@ const astraScreen = require('../src/screen');
 // 公司网络代理支持（与 server.js 一致；installProxyFetch 幂等）
 try { require('../src/proxy-fetch').installProxyFetch(); } catch (_) {}
 const { isRepeatedVoiceNoise, isActionableVoiceTask, voiceListenPrompt } = require('./voice-intent');
+const updateCheck = require('./update-check');
 
 const APP_NAME = 'Astra 工作台';
 const HOST = '127.0.0.1';
@@ -2219,8 +2220,7 @@ function setupSkydiveIpc() {
     return { ok: true };
   });
   // 原生文件夹选择：返回用户选中的工作目录路径，取消则返回 null
-  ipcMain.handle('app:pick-directory', async () => {
-    try {
+  ipcMain.handle('app:pick-directory', async () => {    try {
       const opts = { title: '选择工作目录', properties: ['openDirectory'] };
       const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
       const { canceled, filePaths } = parent
@@ -2237,6 +2237,14 @@ function setupSkydiveIpc() {
       } catch (_) { /* 诊断日志失败不影响主流程 */ }
       return { ok: false, dir: null, error: msg };
     }
+  });
+  ipcMain.handle('app:check-update', async () => {
+    try { return await updateCheck.checkUpdate(app.getVersion()); }
+    catch (e) { return { ok: false, hasUpdate: false, error: String((e && e.message) || e) }; }
+  });
+  ipcMain.handle('app:open-external', (_e, url) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url);
+    return { ok: true };
   });
   ipcMain.on('skydive:set-voice-standby', (_e, on) => {
     voiceStandby.enabled = Boolean(on);
@@ -2432,6 +2440,16 @@ if (!gotLock) {
       return;
     }
     createWindow();
+
+    // 启动 10 秒后静默检查更新；有新版本再推送给渲染层弹提示（失败/无网络不打扰）
+    setTimeout(async () => {
+      try {
+        const res = await updateCheck.checkUpdate(app.getVersion());
+        if (res && res.hasUpdate && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('app:update-available', res);
+        }
+      } catch (_) { /* 静默 */ }
+    }, 10000);
 
     // 多屏变化：更新对应屏幕的 Overlay 位置；屏幕被移除时清掉该屏幕标注并通知重观察
     try {
