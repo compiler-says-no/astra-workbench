@@ -907,6 +907,12 @@ const server = http.createServer(async (req, res) => {
       const system = typeof body.system === 'string' ? body.system : '';
       const messages = Array.isArray(body.messages) ? body.messages : [];
       const tools = Array.isArray(body.tools) && body.tools.length ? body.tools : null;
+      // 快照本轮实际下发给模型的工具清单：用于区分「工具被过滤没下发」与「模型未选择调用」
+      appendAudit({
+        ts: new Date().toISOString(), name: 'tools_snapshot',
+        args: { count: (tools || []).length, tools: (tools || []).map((t) => t.name) },
+        ok: true, error: '',
+      });
 
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',

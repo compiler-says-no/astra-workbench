@@ -35,6 +35,20 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('verifyOutcome(conv, runStats, intent)'), '验收入口未被移除');
   ok(appJs.includes("intent.primary !== 'chat'"), '纯聊意图不进入骨架/续跑');
 
+  // 工具裁剪原因诊断 + 意图必需工具保活
+  ok(appJs.includes('toolBlockReason(profile, name)'), '裁剪原因判定函数存在');
+  ok(appJs.includes("reason === 'skill'"), '意图必需工具仅在技能组关闭时补回');
+  ok(appJs.includes('blockReasonLabel'), '裁剪原因可读标签存在');
+  ok(appJs.includes('toolBlockReason(profile, n)'), '诊断标注附带被裁原因');
+
+  // 右侧面板默认收起并持久化
+  ok(appJs.includes('panelCollapsed'), '右栏收起状态已持久化');
+  ok(appJs.includes("state.settings.panelCollapsed = !panelOpen"), '切换面板回写收起标记');
+
+  // 后端：模型流入口快照本轮下发工具清单
+  const serverJs = read('server.js');
+  ok(serverJs.includes("name: 'tools_snapshot'"), '后端记录下发工具清单快照');
+
   // 失败分类关键词覆盖
   ok(/权限|只读|denied|forbidden|eacces|permission/.test(appJs), '权限类错误可识别');
   ok(/缺少|不能为空|enoent|not found|missing/.test(appJs), '参数/目标缺失类可识别');
@@ -52,6 +66,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'todoSkelCode1', 'todoSkelCode2', 'todoSkelCode3',
     'todoSkelDesktop1', 'todoSkelDesktop2', 'todoSkelDesktop3',
     'toolErrPermHint', 'toolErrArgsHint', 'toolErrTimeoutHint', 'toolErrUnknownHint',
+    'blockReasonMode', 'blockReasonPermission', 'blockReasonSkill', 'blockReasonModel', 'blockReasonMcp',
   ];
   for (const k of requiredKeys) {
     const hits = i18n.split(k + ':').length - 1;

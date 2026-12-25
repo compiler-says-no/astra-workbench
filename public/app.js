@@ -224,6 +224,22 @@ function toolsForMode(mode) {
   return () => true;
 }
 
+// 判定单个工具被哪条闸门裁掉：null=放行；否则返回 mode/permission/skill/model/mcp 之一，供轨迹诊断定位
+function toolBlockReason(profile, name) {
+  if (!toolsForMode(state.settings.mode)(name)) return 'mode';
+  if (!toolsForPermission(name)) return 'permission';
+  if (skillDisabled(name)) return 'skill';
+  if (!toolsForModel(profile, name)) return 'model';
+  if (mcpDisabled(name)) return 'mcp';
+  return null;
+}
+
+// 诊断用：裁剪原因的可读标签
+const BLOCK_REASON_KEY = { mode: 'blockReasonMode', permission: 'blockReasonPermission', skill: 'blockReasonSkill', model: 'blockReasonModel', mcp: 'blockReasonMcp' };
+function blockReasonLabel(reason) {
+  return reason ? T(BLOCK_REASON_KEY[reason]) : '';
+}
+
 const STATUS_TEXT = {
   awaiting: 'statusAwaiting',
   running: 'statusRunning',
@@ -694,6 +710,7 @@ function defaultState() {
       selectedSkills: [],
       enabledMcp: [],
       panelWidth: 320,
+      panelCollapsed: true,
       termShell: '',
       convView: { group: 'workspace', sort: 'recent', filter: 'active' },
       sidebarCollapsed: false,
@@ -2582,9 +2599,20 @@ async function runAgent(conv) {
       } catch (_) {
         /* 压缩失败不阻塞主流程 */
       }
-      const modeFilter = toolsForMode(state.settings.mode);
       const profile = activeProfile();
-      const toolDefs = TOOLS.filter((t) => modeFilter(t.name) && toolsForPermission(t.name) && !skillDisabled(t.name) && toolsForModel(profile, t.name) && !mcpDisabled(t.name))
+      // 意图必需工具族：客户端按意图绑定，不让模型猜
+      const intentRequired = intent
+        ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))]
+        : [];
+      const intentSet = new Set(intentRequired);
+      function shouldIssue(name) {
+        const reason = toolBlockReason(profile, name);
+        if (!reason) return true;
+        // 意图必需工具：仅当被技能组关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
+        if (intentSet.has(name) && reason === 'skill' && toolsForPermission(name) && toolsForModel(profile, name) && !mcpDisabled(name)) return true;
+        return false;
+      }
+      const toolDefs = TOOLS.filter((t) => shouldIssue(t.name))
         .map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
 
       // 轻量诊断：记录本轮实际下发给模型的工具清单（不进入模型上下文），便于在轨迹里核对工具是否被过滤
@@ -2597,16 +2625,18 @@ async function runAgent(conv) {
         });
       }
 
-      // 意图期望但被权限/技能/模型/模式裁掉的工具：仅诊断标注，不绕过白名单与权限
+      // 意图期望但被权限/技能/模型/模式裁掉的工具：诊断标注并附裁剪原因，不绕过白名单与权限
       const registered = registeredToolNames();
       const issued = new Set(toolDefs.map((t) => t.name));
-      const missingIntent = intent
-        ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))].filter((n) => registered.has(n) && !issued.has(n))
-        : [];
+      const missingIntent = intentRequired.filter((n) => registered.has(n) && !issued.has(n));
       conv._missingIntent = missingIntent;
       if (missingIntent.length) {
+        const missingText = missingIntent.map((n) => {
+          const reason = toolBlockReason(profile, n);
+          const label = blockReasonLabel(reason);
+          return label ? `${n}（${label}）` : n;
+        }).join(', ');
         const lastMissing = [...conv.messages].reverse().find((m) => m.role === 'meta' && m.kind === 'intent_missing');
-        const missingText = missingIntent.join(', ');
         if (!lastMissing || lastMissing.content !== missingText) {
           conv.messages.push({
             id: uid('m'), role: 'meta', kind: 'intent_missing', round: round + 1,
@@ -3021,7 +3051,7 @@ async function stopMainVoice() {
 }
 
 /* ------------------------------ 右侧功能面板：文件 / 终端 / 浏览器 ------------------------------ */
-let panelOpen = true;
+let panelOpen = !state.settings.panelCollapsed;
 // ---- 右侧面板：动态多页签 ----
 const PANEL_TAB_META = {
   home:     { title: 'sideHome',     icon: 'home',    singleton: true  },
@@ -3161,6 +3191,8 @@ function closePanelTab(id) {
 
 function togglePanel(open) {
   panelOpen = typeof open === 'boolean' ? open : !panelOpen;
+  state.settings.panelCollapsed = !panelOpen;
+  save();
   if (el.sidePanel) el.sidePanel.classList.toggle('collapsed', !panelOpen);
   if (el.sidePanelToggle) {
     el.sidePanelToggle.classList.toggle('active', panelOpen);
@@ -3544,7 +3576,7 @@ async function fetchTermShells() {
 
 function initSidePanel() {
   if (!el.sidePanel) return;
-  togglePanel(true);
+  togglePanel(!state.settings.panelCollapsed);
   const savedW = Number(state.settings.panelWidth);
   if (savedW) applyPanelWidth(savedW);
   initSplitter();
