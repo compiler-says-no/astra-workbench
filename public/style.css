@@ -342,6 +342,10 @@ body {
   padding: 11px 15px; border-radius: 12px;
   background: rgba(248, 113, 113, 0.1); border: 1px solid rgba(248, 113, 113, 0.3); color: #fca5a5;
 }
+.msg.assistant.verify .bubble {
+  padding: 11px 15px; border-radius: 12px;
+  background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.32); color: #fbbf24;
+}
 
 .msg .msg-body { max-width: 100%; }
 .msg.user .msg-body { align-items: flex-end; }
@@ -357,6 +361,8 @@ body {
 .msg-action:hover { color: var(--text-strong); border-color: var(--accent); background: rgba(124, 108, 255, 0.12); }
 .msg-action.copied { color: var(--green); }
 .msg-action.primary { color: var(--text-strong); background: var(--accent); border-color: var(--accent); opacity: 1; }
+.msg-action.speaking { opacity: 1; color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.12); }
+.msg-action.speaking:hover { color: #fca5a5; border-color: rgba(248, 113, 113, 0.65); background: rgba(248, 113, 113, 0.18); }
 .msg-action.primary:hover { filter: brightness(1.12); color: var(--text-strong); }
 .msg-edit-input {
   width: 100%; min-height: 72px; resize: vertical;

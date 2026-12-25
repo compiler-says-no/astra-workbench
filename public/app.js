@@ -77,6 +77,67 @@ const MODE_ICONS = { standard: 'monitor', ptc: 'list', minimal: 'file', creative
 
 // 权限三档：view 仅可查看（只读工具集）/ ask 工作区内修改（逐条询问）/ full 完全权限（全部允许）
 const PERM_LIST = ['view', 'ask', 'full'];
+/* ------------------------------ 意图识别（客户端确定性路由） ------------------------------ */
+// 意图只做路由建议、提示强化与收尾校验；不突破权限档位、模型能力与用户勾选的技能/插件白名单。
+// 规则按命中顺序匹配，primary 取第一个命中的意图；都不命中时兜底为 chat（纯交流，直接文字回答）。
+const INTENT_PATTERNS = {
+  doc_create: [
+    /(生成|写|做|整理|导出|输出|保存|汇成|汇总|撰写|起草|制作|产出|形成|整理成|写成)\s*(一份|个|篇|页|张|份|本)?\s*(文档|报告|方案|简历|总结|说明书|报价单|合同|计划|清单|邮件|通知|公告|发言稿|记录|笔记|大纲|报表|文案|介绍书|产品文档|分析稿|讲稿)/,
+    /(Word|docx|Excel|xlsx|PPT|pptx|PDF|pdf)\b/i,
+    /(输出|写成|导出|保存|存成|另存为|整理成)\s*(文件|文档|表格|演示文稿|PDF|Word|Excel|PPT)/,
+  ],
+  doc_read: [
+    /(读取|阅读|解析|分析|解读|总结|概括|提炼|介绍一下|看懂)\s*[^，。、；！？]{0,12}?(文档|文件|表格|PDF|PPT|Word|Excel|报告|简历|合同|说明书)/,
+  ],
+  research: [
+    /(查|搜索|调研|搜集|对比|了解|看看|研究|找)\s*[^，。、；！？]{0,12}?(资料|信息|现状|行情|方案|教程|网页|最新|排名|区别|推荐|版本|价格|背景|大模型|厂商|对比)/,
+    /(web|网络|网上|互联网|联网搜索)/i,
+  ],
+  code_edit: [
+    /(改|修|重构|优化|实现|新增|补|写|编辑|调整|修复|更新|重写|调试|加)\s*[^，。、；！？]{0,12}?(代码|脚本|函数|模块|文件|程序|bug|Bug|逻辑|样式|界面|功能|页面|命令|配置|正则|组件|接口)/,
+  ],
+  desktop: [
+    /(点击|点一下|双击|拖拽|拖动|敲|输入|打开\s*(软件|应用|程序|App|应用程序)|截图|看一下屏幕|桌面上|弹窗里|窗口里|电脑上|本机|帮我操作|打开设置|访达|文件管理器|通知中心|菜单栏)/,
+  ],
+};
+
+const DOC_FORMAT_HINTS = [
+  { ext: 'docx', re: /(Word|docx|文档|报告|方案|简历|合同|说明书|发言稿|大纲|笔记|文案|介绍书)/i },
+  { ext: 'xlsx', re: /(Excel|xlsx|表格|报表|清单|汇总表)/i },
+  { ext: 'pptx', re: /(PPT|pptx|演示文稿|幻灯片)/i },
+  { ext: 'pdf', re: /(PDF|pdf)/i },
+  { ext: 'md', re: /(Markdown|md|提纲|笔记)/i },
+];
+
+function detectIntent(text) {
+  const t = String(text || '');
+  const intents = [];
+  for (const [key, rules] of Object.entries(INTENT_PATTERNS)) {
+    if (rules.some((re) => re.test(t))) intents.push(key);
+  }
+  let docFormat = '';
+  const fmt = DOC_FORMAT_HINTS.find((f) => f.re.test(t));
+  if (fmt) docFormat = fmt.ext;
+  const wantsFile = intents.includes('doc_create');
+  if (wantsFile && !docFormat) docFormat = 'docx';
+  const primary = intents[0] || 'chat';
+  return { intents, primary, docFormat, wantsFile, raw: t };
+}
+
+function intentHintText(intent) {
+  if (!intent || intent.primary === 'chat') return '';
+  const parts = [];
+  if (intent.wantsFile) {
+    const fmt = intent.docFormat || 'docx';
+    parts.push(T('intentDocCreate', { format: fmt }));
+  }
+  if (intent.intents.includes('doc_read')) parts.push(T('intentDocRead'));
+  if (intent.intents.includes('research')) parts.push(T('intentResearch'));
+  if (intent.intents.includes('code_edit')) parts.push(T('intentCodeEdit'));
+  if (intent.intents.includes('desktop')) parts.push(T('intentDesktop'));
+  return parts.length ? `\n\n[本轮意图（工作台已识别，供参考）]\n- ${parts.join('\n- ')}` : '';
+}
+
 const PERM_LABELS = { view: 'permView', ask: 'permAsk', full: 'permFull' };
 const PERM_SUBS = {
   view: 'permSubView',
@@ -507,15 +568,35 @@ function stripMd(text) {
 }
 
 let TTS_UTTER = null;
-function speakMessage(text) {
+let TTS_ACTIVE_ID = null;
+
+function stopSpeak() {
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  TTS_UTTER = null;
+  if (TTS_ACTIVE_ID) {
+    TTS_ACTIVE_ID = null;
+    renderChat();
+  }
+}
+
+function speakMessage(text, msgId) {
   const plain = stripMd(text);
   if (!plain) return;
   if (!('speechSynthesis' in window)) { toast(T('toastVoiceUnsupported')); return; }
+  // 再点当前正在播报的消息：终止播报
+  if (TTS_ACTIVE_ID === msgId) { stopSpeak(); return; }
   window.speechSynthesis.cancel();
+  TTS_ACTIVE_ID = null;
   const u = new SpeechSynthesisUtterance(plain);
   u.lang = 'zh-CN';
   u.rate = 1.0;
   TTS_UTTER = u;
+  const done = () => {
+    if (TTS_ACTIVE_ID === msgId) { TTS_ACTIVE_ID = null; renderChat(); }
+  };
+  u.onstart = () => { TTS_ACTIVE_ID = msgId; renderChat(); };
+  u.onend = done;
+  u.onerror = done;
   window.speechSynthesis.speak(u);
 }
 
@@ -590,6 +671,7 @@ function defaultState() {
       sidebarCollapsed: false,
       ignoredUpdate: '',
       theme: 'dark',
+      locale: '',
     },
     conversations: [],
     activeConversationId: null,
@@ -628,6 +710,7 @@ function loadState() {
       state.settings.permission = state.settings.autoApprove ? 'full' : 'ask';
     }
     delete state.settings.autoApprove;
+    if (!['zh-CN', 'en'].includes(state.settings.locale)) state.settings.locale = '';
     // 清理中断遗留的运行状态
     for (const c of state.conversations) {
       c.running = false;
@@ -1630,11 +1713,13 @@ function renderChat() {
         }
       } else if (m.role === 'assistant') {
         if (!m.content && m.streaming) continue;
-        const cls = `${m.error ? ' error' : ''}${m.streaming ? ' streaming' : ''}`;
-        const msgActions = (!m.streaming && !m.error) ? `<div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button><button type="button" class="msg-action" data-msg-action="speak" data-msg="${m.id}" title="${T('speak')}">${ico('voice')}<span class="cp-label">${T('speak')}</span></button></div>` : '';
+        const verify = m.kind === 'verify';
+        const cls = `${m.error ? ' error' : ''}${m.streaming ? ' streaming' : ''}${verify ? ' verify' : ''}`;
+        const speaking = TTS_ACTIVE_ID === m.id;
+        const msgActions = (!m.streaming && !m.error) ? `<div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button>${verify ? '' : `<button type="button" class="msg-action${speaking ? ' speaking' : ''}" data-msg-action="speak" data-msg="${m.id}" title="${T(speaking ? 'speakStop' : 'speak')}">${ico(speaking ? 'stop' : 'voice')}<span class="cp-label">${T(speaking ? 'speakStop' : 'speak')}</span></button>`}</div>` : '';
         html += `<div class="msg assistant${cls}"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="bubble${
           m.streaming ? ' streaming' : ''
-        }">${m.error ? esc(m.content) : mdToHtml(m.content)}</div>${msgActions}</div></div>`;
+        }${verify ? ' verify' : ''}">${m.error ? esc(m.content) : mdToHtml(m.content)}</div>${msgActions}</div></div>`;
       } else if (m.role === 'tool') {
         html += `<div class="msg"><div style="width:30px;flex-shrink:0"></div><div class="body" style="width:100%">${toolCardHtml(m)}</div></div>`;
       }
@@ -1774,6 +1859,7 @@ function newConversation() {
 
 function selectConversation(id) {
   if (state.activeConversationId === id) return;
+  stopSpeak();
   state.activeConversationId = id;
   save();
   renderAll();
@@ -1833,12 +1919,14 @@ function buildSystemPrompt(conv) {
     ? `\n\n[当前任务目标]\n目标：${conv.goal.text}${conv.goal.criteria ? `\n验收标准：${conv.goal.criteria}` : ''}\n每一步围绕该目标推进；上下文被压缩或中途打断后，回看本目标，不要偏离最初要达成的结果。`
     : '';
   const mode = MODE_LIST.includes(state.settings.mode) ? state.settings.mode : 'standard';
+  const intent = conv && conv._intent;
   return (
     BASE_SYSTEM_PROMPT +
     (state.settings.agentMode ? AGENT_MODE_PROMPT : '') +
     (MODE_PROMPTS[mode] || '') +
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
     goal +
+    intentHintText(intent) +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
@@ -2376,12 +2464,33 @@ function appendPhaseSummary(conv, stats, reason) {
   conv.messages.push({ id: uid('m'), role: 'assistant', content: phaseSummaryText(conv, stats, reason) });
 }
 
+function verifyOutcome(conv, runStats, intent) {
+  if (!intent || conv.aborted) return null;
+  const issues = [];
+  if (intent.wantsFile) {
+    const docCalls = runStats.tools.filter((t) => t.name === 'create_document');
+    if (!docCalls.length) issues.push(T('verifyDocMissing', { format: intent.docFormat || 'docx' }));
+    else if (!docCalls.some((t) => t.ok)) issues.push(T('verifyDocFailed'));
+  }
+  if (Array.isArray(conv.todos) && conv.todos.length && runStats.tools.length) {
+    const pending = conv.todos.filter((t) => t.status !== 'completed');
+    if (pending.length) issues.push(T('verifyTodosPending', { n: pending.length }));
+  }
+  return issues.length ? issues.join('\n- ') : null;
+}
+
 async function runAgent(conv) {
   const profile = pickTurnProfile(conv);
   const maxRounds = Math.max(1, Number(state.settings.maxRounds) || 25);
   const toolSigCounts = new Map();
   const runStats = newRunStats();
   const lastUser = [...(conv.messages || [])].reverse().find((m) => m.role === 'user');
+  const intent = detectIntent(lastUser && lastUser.content || '');
+  conv._intent = intent;
+  // 目标骨架兜底：执行类意图在模型未主动 set_goal 时，工作台先落一个结构化目标，避免长任务偏离
+  if (intent.primary !== 'chat' && (!conv.goal || !conv.goal.text)) {
+    conv.goal = { text: String(lastUser && lastUser.content || conv.title || '').slice(0, 500), criteria: intent.wantsFile ? T('goalDocCriteria') : '' };
+  }
   const sharedTask = window.AstraTaskContext ? window.AstraTaskContext.begin({ goal: lastUser && lastUser.content || conv.title, mode: 'main' }) : null;
   let lastToolSig = '';
   let sameToolStreak = 0;
@@ -2653,6 +2762,13 @@ async function runAgent(conv) {
     if (!conv.aborted && last && last.role === 'assistant' && last.toolCalls && last.toolCalls.length) {
       runStats.stopReason = T('reasonMaxRounds', { n: maxRounds });
       conv.paused = true;
+    }
+    // 收尾验收：产物是否落盘、待办是否闭环；未闭环给出提示并置为可续跑
+    const verifyIssue = verifyOutcome(conv, runStats, intent);
+    if (verifyIssue && !conv.aborted) {
+      conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'verify', content: '⚠️ ' + verifyIssue });
+      conv.paused = true;
+      if (!runStats.stopReason) runStats.stopReason = T('verifyStopped');
     }
   } catch (err) {
     conv.paused = true;
@@ -3330,6 +3446,7 @@ function initSidePanel() {
 function sendMessage() {
   const text = el.input.value.trim();  const atts = PENDING_ATTACHMENTS.slice();
   if (!text && !atts.length) return;
+  stopSpeak();
   if (handleSlashCommand(text)) { el.input.value = ''; autoResizeInput(); return; }
   // /computer watch|guide|act [任务目标]：直达 Skydive 对应模式
   const slash = text.match(/^\/computer(?:\s+(watch|guide|act))?(?:\s+([\s\S]+))?$/i);
@@ -3405,7 +3522,7 @@ async function resendEdited(conv, msgId) {
   conv.messages[idx].content = text;
   conv.messages = conv.messages.slice(0, idx + 1);
   EDITING_MSG_ID = null;
-  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  stopSpeak();
   conv.running = true;
   conv.aborted = false;
   conv.paused = false;
@@ -4054,6 +4171,8 @@ function openSettings() {
     localeSel.value = window.AstraI18n.getLocale();
     localeSel.onchange = () => {
       if (window.AstraI18n.setLocale(localeSel.value)) {
+        state.settings.locale = localeSel.value;
+        save();
         window.AstraI18n.refresh();
         applyPlatformTexts();
         applySelectOptionLabels();
@@ -4127,7 +4246,10 @@ function buildTrace(conv) {
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
     if (m.role === 'user') push('user', T('traceUser'), m.content || '', '', { msgIndex: i, kind: 'user' });
-    else if (m.role === 'assistant') push('assistant', T('traceAssistant'), m.content || '', '', { msgIndex: i, kind: 'assistant' });
+    else if (m.role === 'assistant') {
+      const verify = m.kind === 'verify';
+      push('assistant', verify ? T('traceVerify') : T('traceAssistant'), m.content || '', '', { msgIndex: i, kind: verify ? 'verify' : 'assistant' });
+    }
     else if (m.role === 'meta') push('system', m.title || T('traceMeta'), m.content || '', T('kindDiagnostic'), { msgIndex: i, kind: 'meta' });
     else if (m.role === 'tool') {
       const src = (m.name === 'spawn_subagents' || m.name === 'delegate_agent') ? 'subagent' : 'tool';
@@ -4153,7 +4275,7 @@ function renderTrace() {
     const status = e.status ? ` · ${e.status}` : '';
     const actions = e.kind === 'tool'
       ? `<button class="trace-act" data-act="replay" data-idx="${e.msgIndex}">${T('replay')}</button><button class="trace-act" data-act="fork" data-idx="${e.msgIndex}">${T('fork')}</button>`
-      : (e.kind === 'user' || e.kind === 'assistant')
+      : (e.kind === 'user' || e.kind === 'assistant' || e.kind === 'verify')
         ? `<button class="trace-act" data-act="resume" data-idx="${e.msgIndex}">${T('continue')}</button><button class="trace-act" data-act="fork" data-idx="${e.msgIndex}">${T('fork')}</button>`
         : '';
     return `<div class="trace-item ${e.source}">
@@ -4636,7 +4758,7 @@ function bindEvents() {
         return;
       }
       if (action === 'speak') {
-        if (msg) speakMessage(msg.content);
+        if (msg) speakMessage(msg.content, msgId);
         return;
       }
       if (action === 'edit') {
@@ -4646,7 +4768,7 @@ function bindEvents() {
       }
       if (action === 'cancel-edit') {
         EDITING_MSG_ID = null;
-        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+        stopSpeak();
         renderChat();
         return;
       }
@@ -5522,6 +5644,11 @@ async function init() {
   }
   save();
   applyTheme(state.settings.theme);
+  if (window.AstraI18n) {
+    const savedLocale = state.settings.locale || window.AstraI18n.getLocale();
+    window.AstraI18n.setLocale(savedLocale);
+  }
+  applySelectOptionLabels();
   applySidebarCollapsed(Boolean(state.settings.sidebarCollapsed));
   applyPlatformTexts();
   renderAll();

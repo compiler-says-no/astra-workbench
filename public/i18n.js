@@ -348,6 +348,18 @@
       edit: '编辑',
       resend: '重新发送',
       speak: '播报',
+      speakStop: '停止播报',
+      intentDocCreate: '用户要求产出 {{format}} 文档：完成整理后必须调用 create_document 把内容写入工作目录下的文件（path 带扩展名、content 为正文），不要只在对话里贴正文；落盘后再做总结。',
+      intentDocRead: '需要读取/解析已有文档时，用 read_document（必要时 ocr_image）提取内容。',
+      intentResearch: '需要外部资料时，优先 web_search / web_fetch 联网检索，再归纳结论。',
+      intentCodeEdit: '改动代码/文件前先 read_file / search_files / grep_content 了解现状，再用 edit_file / write_file / run_command 修改。',
+      intentDesktop: '需要操作本机界面时，先 screenshot 看清屏幕，再用鼠标/键盘工具执行，关键步骤后复核。',
+      goalDocCriteria: '最终结果已写入工作目录下的文档文件，而不是仅停留在对话文本中。',
+      verifyDocMissing: '任务要求生成 {{format}} 文档，但本轮尚未调用 create_document 落盘，内容只在对话里。可点击继续，我把它写入文件。',
+      verifyDocFailed: '文档生成工具调用未成功，请检查错误后重试落盘。',
+      verifyTodosPending: '还有 {{n}} 项待办未完成。',
+      verifyStopped: '产物/待办尚未闭环，任务暂停待续。',
+      traceVerify: '验收提醒',
       toolResult: '执行结果',
       toolReturn: '返回内容',
       toolShotAlt: '屏幕截图',
@@ -1951,6 +1963,18 @@
       edit: 'Edit',
       resend: 'Resend',
       speak: 'Read aloud',
+      speakStop: 'Stop reading',
+      intentDocCreate: 'The user wants a {{format}} document: after organizing the content, you MUST call create_document to write it into a file under the workspace (path with extension, content as body); do not paste the body only in the chat. Summarize only after it is saved.',
+      intentDocRead: 'To read/parse an existing document, use read_document (and ocr_image if needed) to extract the content.',
+      intentResearch: 'For external information, prefer web_search / web_fetch before summarizing conclusions.',
+      intentCodeEdit: 'Before changing code/files, inspect with read_file / search_files / grep_content, then edit with edit_file / write_file / run_command.',
+      intentDesktop: 'To operate the local UI, screenshot first, then use mouse/keyboard tools; verify after key steps.',
+      goalDocCriteria: 'The final result is saved into a document file in the workspace, not left only as chat text.',
+      verifyDocMissing: 'The task asks for a {{format}} document, but create_document was not called this run; the content is only in the chat. Click Continue to write it to a file.',
+      verifyDocFailed: 'The document tool call did not succeed; check the error and retry saving.',
+      verifyTodosPending: '{{n}} to-do item(s) still unfinished.',
+      verifyStopped: 'Output/to-dos are not closed; task paused for continuation.',
+      traceVerify: 'Outcome check',
       toolResult: 'Result',
       toolReturn: 'Output',
       toolShotAlt: 'Screenshot',
@@ -3277,6 +3301,7 @@
 
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('lang', locale);
+    refresh();
   }
 
   global.AstraI18n = { t, setLocale, getLocale, locales, CATALOG, refresh };
