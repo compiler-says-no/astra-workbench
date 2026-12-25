@@ -55,7 +55,7 @@ ok(appJs.includes('VISION_TOOLS') && appJs.includes('COMPLEX_TOOLS'), '视觉/�
 ok(appJs.includes('function mcpDisabled'), '含 MCP 插件白名单过滤函数');
   ok(appJs.includes('MODE_PROMPTS'), '含模式提示词映射');
   ok(appJs.includes('MODE_MINIMAL_TOOLS'), '含极简工具集');
-  ok(appJs.includes('el.modeBtnLabel.textContent = MODE_LABELS[curMode]'), '模式下拉回填按钮标签');
+  ok(appJs.includes('el.modeBtnLabel.textContent = T(MODE_LABELS[curMode])'), '模式下拉回填按钮标签');
   ok(html.includes('id="modeMenu"') && html.includes('id="modeBtn"'), 'index.html 含模式自定义下拉');
   ok(appJs.includes('run_tool_batch') || appJs.includes('MODE_PROMPTS'), 'PTC 批量工具在提示词中被引导');
 

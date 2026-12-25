@@ -75,14 +75,14 @@ ok(appJs.includes('function modelTierLabel'), '本地/云端档位判定函数�
 ok(css.includes('.model-tier'), '模型档位标签样式存在');
 
 // 技能·插件面板：内置能力分组条目（对齐 DSH）
-for (const label of ['子智能体', '网页搜索', 'Agent 循环', '终端', '办公文档', '桌面操控', '内置浏览器', '窗口与应用']) {
+for (const label of ['skillLabel_subagent', 'skillLabel_web', 'skillLabel_loop', 'skillLabel_terminal', 'skillLabel_doc-office', 'skillLabel_desktop', 'skillLabel_browser', 'skillLabel_window']) {
   ok(appJs.includes(`label: '${label}'`), `技能面板条目：${label}`);
 }
 ok(appJs.includes('function registeredToolNames'), '技能面板按已注册工具计数');
 ok(appJs.includes('function skillDisabled'), '未勾选的技能组工具在本轮剔除');
 ok(appJs.includes('toggle-skill') && appJs.includes('data-action='), '技能条目支持点击勾选 / 取消');
 ok(appJs.includes('toggle-mcp') && appJs.includes('data-mcp='), '外部插件 MCP 条目支持勾选白名单');
-ok(appJs.includes("title: '核心能力'") && appJs.includes("title: '扩展能力（默认收起）'"), '技能菜单按核心 / 扩展能力分组');
+ok(appJs.includes("title: 'groupMetaCore'") && appJs.includes("title: 'groupMetaExtra'"), '技能菜单按核心 / 扩展能力分组');
 ok(appJs.includes('selectedSkills') && appJs.includes('function renderSkillChips'), '已选技能在输入框前渲染 /code 标签');
 ok(appJs.includes("code: 'office'") && appJs.includes('data-skill-chip'), '办公文档聚合成 /office 标签且可移除');
 
@@ -95,8 +95,8 @@ for (const ext of ['interpretation', 'narration', 'flow', 'mail', 'acp', 'overla
 ok(appJs.includes('defaultOff: false'), '核心能力组标记默认开放');
 
 // 项目区域与权限面板对标
-ok(appJs.includes('当前项目：'), '项目下拉显示当前项目路径');
-for (const label of ['仅可查看', '工作区内修改', '完全权限']) {
+ok(appJs.includes("T('currentProject')"), '项目下拉显示当前项目路径');
+for (const label of ['permView', 'permAsk', 'permFull']) {
   ok(appJs.includes(`'${label}'`), `权限三档：${label}`);
 }
 

@@ -909,6 +909,12 @@ end tell`;
     const wantWindows = Boolean(a.list_windows || a.windows === true || String(windowArg).toLowerCase() === 'list');
     const windowSelector = wantWindows ? '' : windowArg;
 
+    // 会话级状态（未启动/已停止/已暂停/超时/预算）先于取图形状态校验，避免环境取不到状态时漏过暂停拦截
+    const preErr = sessionCheck({});
+    if (preErr) {
+      audit({ tool: 'observe', ok: false, app: appArg, error: preErr.error, code: preErr.code });
+      return preErr;
+    }
     const st = await getAppState(appArg, Math.max(maxElements, 80), windowSelector);
     if (st.error) {
       audit({ tool: 'observe', ok: false, app: appArg, window: windowArg, error: st.error });

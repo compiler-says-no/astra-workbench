@@ -43,7 +43,8 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   const sky = read('public/skydive.js');
   ok(/case 'project_analyze'/.test(sky) && /case 'read_file'/.test(sky) && /case 'run_command'/.test(sky), 'P0-③ Skydive 共享项目/文件/命令工具');
   ok(policy.semanticRisk('run_command', { command: 'rm -rf /tmp/a' }).level === 'high' && policy.semanticRisk('key_press', { keys: 'shift+delete' }).level === 'high', 'P0-④ 高风险命令与删除快捷键语义审批');
-  ok(/系统确认弹窗/.test(sky) && /外部 MCP/.test(sky) && /revalidateActionTarget/.test(sky) && /目标已移动/.test(sky), 'P0-④⑤ 系统弹窗/MCP 审批与点击前动态坐标复核');
+  const i18n = read('public/i18n.js');
+  ok(/sdRiskPopup/.test(i18n) && /sdRiskFileWrite/.test(i18n) && /revalidateActionTarget/.test(sky) && /目标已移动/.test(sky), 'P0-④⑤ 系统弹窗/MCP 审批与点击前动态坐标复核');
 
   ok(/AstraTaskContext\.begin/.test(app) && /sharedContextHint/.test(sky) && /AstraTaskContext\.update/.test(sky), 'P1-⑦ 主对话与 Skydive 共享目标、动作和结果');
   const profiles = [{ id: 'local', model: 'local-text', local: true, vision: false }, { id: 'vision', model: 'gpt-4.1', vision: true, apiKey: 'x' }, { id: 'embed', model: 'text-embedding-3', apiKey: 'x' }];

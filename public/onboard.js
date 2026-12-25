@@ -7,7 +7,7 @@
  */
 (function () {
   const PREF_KEY = 'astra_onboard_prefs';
-  const STEPS = ['欢迎', '模型', '权限', '语音', '屏幕范围', '试一试', '完成'];
+  const STEPS = ['welcome', 'model', 'perms', 'voice', 'screen', 'try', 'done'];
   const prefs = { privateMode: false, speak: true, standby: true, preview: false };
   let cur = 0;
   let ollama = null; // { ok, models:[{name,size}], error }
@@ -71,11 +71,11 @@
 
   function profileHint(p) {
     if (!p) return '';
-    if (p.type === 'copilot' || p.type === 'github-copilot') return p.apiKey ? '已登录 GitHub' : '需 GitHub 账号授权';
+    if (p.type === 'copilot' || p.type === 'github-copilot') return p.apiKey ? T('hintCopilotLogin') : T('hintCopilotNoLogin');
     const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
-    if (local) return '本机服务，无需 Key';
-    if (p.apiKey) return '已配置 Key';
-    return '未配置 Key';
+    if (local) return T('hintLocal');
+    if (p.apiKey) return T('hintKeyOk');
+    return T('hintKeyNo');
   }
 
   /* ------------------------------ 渲染骨架 ------------------------------ */
@@ -87,12 +87,12 @@
     mask.className = 'ob-mask hidden';
     mask.innerHTML =
       '<div class="ob">' +
-      '  <div class="ob-brand"><img src="/icon-192.png?v=0.8.2" alt="Astra" /><span>Astra 工作台</span></div>' +
+      '  <div class="ob-brand"><img src="/icon-192.png?v=0.8.2" alt="Astra" /><span>' + T('appName') + '</span></div>' +
       '  <div id="obSteps" class="ob-steps"></div>' +
       '  <div id="obBody" class="ob-body"></div>' +
       '  <div class="ob-foot">' +
-      '    <button id="obBack" class="btn ob-ghost">返回</button>' +
-      '    <div class="ob-foot-right"><button id="obSkip" class="btn ob-ghost">跳过</button><button id="obNext" class="btn primary">继续</button></div>' +
+      '    <button id="obBack" class="btn ob-ghost">' + T('obBack') + '</button>' +
+      '    <div class="ob-foot-right"><button id="obSkip" class="btn ob-ghost">' + T('obSkip') + '</button><button id="obNext" class="btn primary">' + T('continue') + '</button></div>' +
       '  </div>' +
       '</div>';
     document.body.appendChild(mask);
@@ -104,8 +104,9 @@
   }
 
   function renderSteps() {
-    el.steps.innerHTML = STEPS.map((name, i) => {
+    el.steps.innerHTML = STEPS.map((key, i) => {
       const cls = i === cur ? 'ob-step active' : i < cur ? 'ob-step done' : 'ob-step';
+      const name = T('obStep_' + key);
       const label = i < cur ? '✓ ' + name : i + 1 + ' · ' + name;
       return '<div class="' + cls + '">' + label + '</div>';
     }).join('');
@@ -113,7 +114,7 @@
     el.back.classList.toggle('hidden', cur === 0 || last);
     el.skip.classList.toggle('hidden', cur === 0 || last);
     el.next.classList.toggle('hidden', last);
-    el.next.textContent = cur === STEPS.length - 2 ? '完成设置' : '继续';
+    el.next.textContent = cur === STEPS.length - 2 ? T('obNextDone') : T('continue');
   }
 
   function go(i) {
@@ -139,22 +140,18 @@
   function renderWelcome() {
     const mac = isMacOS();
     const win = isWindowsOS();
-    const machine = mac ? '这台 Mac' : win ? '这台 Windows 电脑' : '这台电脑';
-    const intro = mac
-      ? '一个运行在你 Mac 上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。'
-      : '一个运行在' + machine + '上的本地智能体：看屏幕、点按钮、打字、跑命令，然后告诉你结果。';
-    const permDesc = mac
-      ? '需要「辅助功能」「屏幕录制」「麦克风」三项系统权限。'
-      : 'Windows 下可直接使用，首次语音时会请求麦克风权限。';
+    const machine = mac ? T('obMachineMac') : win ? T('obMachineWin') : T('obMachineOther');
+    const intro = mac ? T('obIntroMac') : T('obIntroOther', { machine });
+    const permDesc = mac ? T('obPermDescMac') : T('obPermDescWin');
     el.body.innerHTML =
-      '<h1 class="ob-title">欢迎使用 Astra 工作台</h1>' +
+      '<h1 class="ob-title">' + T('obWelcomeTitle') + '</h1>' +
       '<p class="ob-sub">' + intro + '</p>' +
       '<div class="ob-cards">' +
-      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('spark') : '') + '</div><div class="ob-card-t">选一个模型</div><div class="ob-card-d">DeepSeek、通义千问、Kimi、Claude，或本机 Ollama，都行。</div></div>' +
-      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">授予权限</div><div class="ob-card-d">' + permDesc + '</div></div>' +
-      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('mic') : '') + '</div><div class="ob-card-t">开语音待命</div><div class="ob-card-d">完成后收进顶部小图标，随时用语音唤起，也可以随时打开完整面板。</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('spark') : '') + '</div><div class="ob-card-t">' + T('obCard1Title') + '</div><div class="ob-card-d">' + T('obCard1Desc') + '</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">' + T('obCard2Title') + '</div><div class="ob-card-d">' + permDesc + '</div></div>' +
+      '  <div class="ob-card"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('mic') : '') + '</div><div class="ob-card-t">' + T('obCard3Title') + '</div><div class="ob-card-d">' + T('obCard3Desc') + '</div></div>' +
       '</div>' +
-      '<div class="ob-note">Astra 完全在本机运行。只有当你让它执行任务时，屏幕截图才会发送给<b>你自己选择的模型</b>；API Key 和对话记录都只保存在' + machine + '上。</div>';
+      '<div class="ob-note">' + T('obNoteLocal', { machine }) + '</div>';
   }
 
   /* ------------------------------ 第 1 步：模型 ------------------------------ */
@@ -162,11 +159,11 @@
     const list = allProfiles();
     const active = activeProfile();
     el.body.innerHTML =
-      '<h1 class="ob-title">选择你的 Agent</h1>' +
-      '<p class="ob-sub">Astra 用哪个模型来理解屏幕、决定下一步。选好之后填入 API Key；有 Ollama 的话也可以完全离线。</p>' +
+      '<h1 class="ob-title">' + T('obModelTitle') + '</h1>' +
+      '<p class="ob-sub">' + T('obModelSub') + '</p>' +
       '<div id="obProfiles" class="ob-grid"></div>' +
       '<div id="obEditor"></div>' +
-      '<div class="ob-sec"><div class="ob-sec-t">本机 Ollama（可选，完全离线）</div><div id="obOllama" class="ob-ollama"><span class="ob-muted">正在检测本机 Ollama…</span></div></div>';
+      '<div class="ob-sec"><div class="ob-sec-t">' + T('obOllamaSec') + '</div><div id="obOllama" class="ob-ollama"><span class="ob-muted">' + T('obOllamaDetecting') + '</span></div></div>';
     renderProfiles(list, active);
     renderEditor(active ? active.id : '');
     loadOllama();
@@ -182,7 +179,7 @@
         return (
           '<div class="' + cls + '" data-pid="' + esc(p.id) + '">' +
           '  <div class="ob-pcard-n">' + esc(p.name) + '</div>' +
-          '  <div class="ob-pcard-m">' + esc(p.model || '未填模型') + '</div>' +
+          '  <div class="ob-pcard-m">' + esc(p.model || T('obModelUnfilled')) + '</div>' +
           '  <div class="ob-pcard-s">' + esc(profileHint(p)) + '</div>' +
           '</div>'
         );
@@ -208,8 +205,8 @@
         mode.value = c.mode || 'auto';
         url.value = c.url || '';
         user.value = c.user || '';
-        pass.placeholder = c.hasPassword ? '已保存（留空则不修改）' : '407 认证需要';
-        if (msg) msg.textContent = r.effective ? '当前生效：' + r.effective.host + '（' + r.effective.source + '）' : '当前直连（未检测到代理）';
+        pass.placeholder = c.hasPassword ? T('obProxySavedPwd') : T('obProxyNeed407');
+        if (msg) msg.textContent = r.effective ? T('obProxyEffective', { host: r.effective.host, source: r.effective.source }) : T('obProxyDirect');
       }
     } catch (_) { /* 服务未就绪时静默 */ }
     const saveProxy = async () => {
@@ -218,21 +215,21 @@
       const r = await postJson('/api/proxy', patch);
       if (r && r.ok) {
         pass.value = '';
-        pass.placeholder = '已保存（留空则不修改）';
-        if (msg) { msg.className = 'ob-test ok'; msg.textContent = '✓ 代理已保存并生效'; }
+        pass.placeholder = T('obProxySavedPwd');
+        if (msg) { msg.className = 'ob-test ok'; msg.textContent = T('obProxyOk'); }
         return true;
       }
-      if (msg) { msg.className = 'ob-test err'; msg.textContent = '✗ ' + ((r && r.error) || '保存失败'); }
+      if (msg) { msg.className = 'ob-test err'; msg.textContent = '✗ ' + ((r && r.error) || T('obProxySaveFail')); }
       return false;
     };
     $('obProxySave').addEventListener('click', saveProxy);
     $('obProxyTest').addEventListener('click', async () => {
       if (!(await saveProxy())) return;
-      if (msg) { msg.className = 'ob-test'; msg.textContent = '正在测试代理 CONNECT（api.github.com:443）…'; }
+      if (msg) { msg.className = 'ob-test'; msg.textContent = T('obProxyTesting'); }
       const r = await postJson('/api/proxy/test', {});
       if (msg) {
         msg.className = 'ob-test ' + (r && r.ok ? 'ok' : 'err');
-        msg.textContent = r && r.ok ? '✓ ' + (r.detail || '代理连通正常') : '✗ ' + ((r && (r.error || r.detail)) || '代理测试失败');
+        msg.textContent = r && r.ok ? '✓ ' + (r.detail || T('obProxyOk2')) : '✗ ' + ((r && (r.error || r.detail)) || T('obProxyFail'));
       }
     });
   }
@@ -249,28 +246,28 @@
     const isCopilot = p.type === 'copilot' || p.type === 'github-copilot';
     box.innerHTML =
       '<div class="ob-editor">' +
-      '  <div class="ob-editor-t">配置「' + esc(p.name) + '」<span class="ob-muted">' + (isCopilot ? 'GitHub 官方账号授权 · 令牌只存本机' : 'Key 只存本机') + '</span></div>' +
+      '  <div class="ob-editor-t">' + T('obEditorTitle', { name: esc(p.name) }) + '<span class="ob-muted">' + (isCopilot ? T('obEditorCopilotNote') : T('obEditorKeyNote')) + '</span></div>' +
       '  <div class="ob-form">' +
-      '    <label>模型名<input id="obPfModel" value="' + esc(p.model || '') + '" placeholder="' + (isCopilot ? '例如 gpt-6.3-astra' : '例如 deepseek-chat') + '" /></label>' +
+      '    <label>' + T('obPfModel') + '<input id="obPfModel" value="' + esc(p.model || '') + '" placeholder="' + (isCopilot ? T('obPfModelExCopilot') : T('obPfModelExOpen')) + '" /></label>' +
       (isCopilot ? '' : '    <label>Base URL<input id="obPfUrl" value="' + esc(p.baseUrl || '') + '" placeholder="https://…" /></label>') +
-      '    <label class="wide">' + (isCopilot ? 'GitHub 授权令牌' : 'API Key') + '<input id="obPfKey" type="password" value="' + esc(p.apiKey || '') + '" placeholder="' + (isCopilot ? '点击下方「使用 GitHub 账号登录」自动填入，也可粘贴 GitHub Token' : 'sk-…') + '" /></label>' +
+      '    <label class="wide">' + (isCopilot ? T('obPfKeyCopilot') : T('obPfKeyApi')) + '<input id="obPfKey" type="password" value="' + esc(p.apiKey || '') + '" placeholder="' + (isCopilot ? T('obPfKeyCopilotPh') : T('obPfKeyPh')) + '" /></label>' +
       '  </div>' +
       (isCopilot
-        ? '  <div class="ob-editor-btns"><button id="obCopilotLogin" class="btn primary">使用 GitHub 账号登录</button><span id="obCopilotRes" class="ob-test"></span></div>' +
+        ? '  <div class="ob-editor-btns"><button id="obCopilotLogin" class="btn primary">' + T('copilotLogin') + '</button><span id="obCopilotRes" class="ob-test"></span></div>' +
           '  <div id="obCopilotDevice" class="ob-cmd hidden" style="margin-top:8px"></div>' +
-          '  <details class="ob-proxy" style="margin-top:8px"><summary class="ob-muted">网络代理（公司网络需要代理 / 报 407 认证时展开填写）</summary>' +
+          '  <details class="ob-proxy" style="margin-top:8px"><summary class="ob-muted">' + T('obProxySummary') + '</summary>' +
           '    <div class="ob-form">' +
-          '      <label>模式<select id="obProxyMode"><option value="auto">自动（环境变量 / 系统代理）</option><option value="manual">手动指定</option><option value="direct">直连（不走代理）</option></select></label>' +
-          '      <label>代理地址<input id="obProxyUrl" placeholder="http://proxy.corp.com:8080" /></label>' +
-          '      <label>账号<input id="obProxyUser" placeholder="域账号：DOMAIN\\用户名" /></label>' +
-          '      <label>密码<input id="obProxyPass" type="password" placeholder="407 认证需要" /></label>' +
+          '      <label>' + T('obProxyMode') + '<select id="obProxyMode"><option value="auto">' + T('obProxyModeAuto') + '</option><option value="manual">' + T('obProxyModeManual') + '</option><option value="direct">' + T('obProxyModeDirect') + '</option></select></label>' +
+          '      <label>' + T('obProxyUrlLabel') + '<input id="obProxyUrl" placeholder="http://proxy.corp.com:8080" /></label>' +
+          '      <label>' + T('obProxyUserLabel') + '<input id="obProxyUser" placeholder="' + T('obProxyUserPh') + '" /></label>' +
+          '      <label>' + T('obProxyPassLabel') + '<input id="obProxyPass" type="password" placeholder="' + T('obProxyNeed407') + '" /></label>' +
           '    </div>' +
-          '    <div class="ob-editor-btns"><button id="obProxySave" class="btn">保存代理</button><button id="obProxyTest" class="btn">测试代理</button><span id="obProxyMsg" class="ob-test"></span></div>' +
+          '    <div class="ob-editor-btns"><button id="obProxySave" class="btn">' + T('obProxySave') + '</button><button id="obProxyTest" class="btn">' + T('obProxyTest') + '</button><span id="obProxyMsg" class="ob-test"></span></div>' +
           '  </details>' +
-          '  <div class="ob-muted" style="margin-top:6px">GitHub Copilot 不是本地模型：无需 Base URL 和本地代理，授权后可直接拉取官方模型并对话。</div>'
+          '  <div class="ob-muted" style="margin-top:6px">' + T('obCopilotNote') + '</div>'
         : '') +
-      '  <label class="ob-chk"><input id="obPfVision" type="checkbox"' + (p.vision !== false ? ' checked' : '') + '/> 支持看图（视觉模型）</label>' +
-      '  <div class="ob-editor-btns"><button id="obPfTest" class="btn">测试连接</button><span id="obPfTestRes" class="ob-test"></span></div>' +
+      '  <label class="ob-chk"><input id="obPfVision" type="checkbox"' + (p.vision !== false ? ' checked' : '') + '/> ' + T('obVision') + '</label>' +
+      '  <div class="ob-editor-btns"><button id="obPfTest" class="btn">' + T('obPfTest') + '</button><span id="obPfTestRes" class="ob-test"></span></div>' +
       '</div>';
     const bind = (id, key) => {
       const input = $(id);
@@ -298,19 +295,19 @@
         stopObCopilotLogin();
         obCopilotLogin.active = true;
         loginBtn.disabled = true;
-        loginMsg.textContent = '正在获取 GitHub 验证码…';
+        loginMsg.textContent = T('obCopilotGettingCode');
         loginMsg.className = 'ob-test';
         try {
           const d = await postJson('/api/copilot/device', {});
-          if (!d || !d.ok) throw new Error((d && d.error) || '获取 GitHub 验证码失败');
+          if (!d || !d.ok) throw new Error((d && d.error) || T('obCopilotCodeFail'));
           if (!obCopilotLogin.active) return;
           obCopilotLogin.code = d.device_code;
           devBox.classList.remove('hidden');
           devBox.innerHTML =
-            '验证码：<code>' + esc(d.user_code) + '</code> ' +
-            '<a href="' + esc(d.verification_uri_complete || d.verification_uri || 'https://github.com/login/device') + '" target="_blank" rel="noopener">打开 GitHub 验证页面</a>' +
-            '<div class="ob-muted" style="margin-top:6px">在 GitHub 页面输入验证码并授权，完成后这里会自动填入令牌。</div>';
-          loginMsg.textContent = '等待在 GitHub 完成授权…';
+            T('obCopilotCode') + '：<code>' + esc(d.user_code) + '</code> ' +
+            '<a href="' + esc(d.verification_uri_complete || d.verification_uri || 'https://github.com/login/device') + '" target="_blank" rel="noopener">' + T('obCopilotOpenPage') + '</a>' +
+            '<div class="ob-muted" style="margin-top:6px">' + T('obCopilotDeviceHint') + '</div>';
+          loginMsg.textContent = T('obCopilotWaiting');
           const deadline = Date.now() + (Number(d.expires_in) || 900) * 1000;
           let interval = Math.max(2, Number(d.interval) || 5);
           const code = d.device_code;
@@ -319,14 +316,14 @@
             if (Date.now() > deadline) {
               stopObCopilotLogin();
               loginBtn.disabled = false;
-              loginMsg.textContent = '✗ GitHub 验证码已过期，请重新点击登录';
+              loginMsg.textContent = T('obCopilotExpired');
               loginMsg.className = 'ob-test err';
               return;
             }
             try {
               const r = await postJson('/api/copilot/poll', { device_code: code });
               if (!obCopilotLogin.active || obCopilotLogin.code !== code) return;
-              if (!r || !r.ok) throw new Error((r && r.error) || 'GitHub 授权失败');
+              if (!r || !r.ok) throw new Error((r && r.error) || T('obCopilotAuthFail'));
               if (r.status === 'authorized') {
                 p.apiKey = String(r.token || '');
                 p.baseUrl = '';
@@ -335,11 +332,11 @@
                 if (keyInput) keyInput.value = p.apiKey;
                 stopObCopilotLogin();
                 loginBtn.disabled = false;
-                loginBtn.textContent = '重新登录 GitHub';
-                loginMsg.textContent = '✓ 已登录 GitHub Copilot';
+                loginBtn.textContent = T('copilotRelogin');
+                loginMsg.textContent = T('obCopilotLoggedIn');
                 loginMsg.className = 'ob-test ok';
                 devBox.classList.add('hidden');
-                toast('GitHub Copilot 授权成功');
+                toast(T('obCopilotAuthToast'));
                 return;
               }
               if (r.status === 'pending') {
@@ -347,7 +344,7 @@
                 obCopilotLogin.timer = setTimeout(tick, interval * 1000);
                 return;
               }
-              throw new Error('GitHub 返回了未知的授权状态');
+              throw new Error(T('copilotUnknownStatus'));
             } catch (err) {
               if (!obCopilotLogin.active || obCopilotLogin.code !== code) return;
               stopObCopilotLogin();
@@ -372,18 +369,18 @@
     if (!out || testing) return;
     const isCopilot = p.type === 'copilot' || p.type === 'github-copilot';
     if (isCopilot && !p.apiKey) {
-      out.textContent = '请先点击「使用 GitHub 账号登录」完成授权';
+      out.textContent = T('obNeedCopilotLogin');
       out.className = 'ob-test err';
       return;
     }
     const local = /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(p.baseUrl || '');
     if (!isCopilot && !local && !p.apiKey) {
-      out.textContent = '请先填 API Key';
+      out.textContent = T('obNeedKey');
       out.className = 'ob-test err';
       return;
     }
     testing = true;
-    out.textContent = '正在连接…';
+    out.textContent = T('obConnecting');
     out.className = 'ob-test';
     const t0 = Date.now();
     try {
@@ -423,12 +420,12 @@
     if (!box) return;
     if (!ollama.ok) {
       box.innerHTML =
-        '<div class="ob-muted">未检测到 Ollama。可以跳过这一步，用云端模型也完全没问题。</div>' +
-        '<div class="ob-cmd">如需离线：安装 Ollama 后在终端执行 <code>ollama pull qwen3-vl:8b</code>，再点「重新检测」。</div><button id="obOllamaRetry" class="btn ob-sm">重新检测</button>';
+        '<div class="ob-muted">' + T('obNoOllama') + '</div>' +
+        '<div class="ob-cmd">' + T('obNoOllamaCmd') + '</div><button id="obOllamaRetry" class="btn ob-sm">' + T('obOllamaRetry') + '</button>';
     } else if (!ollama.models.length) {
       box.innerHTML =
-        '<div class="ob-muted">Ollama 已在运行，但还没有模型。</div>' +
-        '<div class="ob-cmd">在终端执行 <code>ollama pull qwen3-vl:8b</code>（约 6 GB），完成后点「重新检测」。</div><button id="obOllamaRetry" class="btn ob-sm">重新检测</button>';
+        '<div class="ob-muted">' + T('obOllamaEmpty') + '</div>' +
+        '<div class="ob-cmd">' + T('obOllamaEmptyCmd') + '</div><button id="obOllamaRetry" class="btn ob-sm">' + T('obOllamaRetry') + '</button>';
     } else {
       box.innerHTML =
         '<div class="ob-ollama-list">' +
@@ -436,11 +433,11 @@
           .map(
             (m) =>
               '<div class="ob-ollama-item"><span class="ob-ollama-n">' + esc(m.name) + '</span><span class="ob-muted">' + fmtSize(m.size) + '</span>' +
-              '<button class="btn ob-sm" data-use="' + esc(m.name) + '">使用</button></div>',
+              '<button class="btn ob-sm" data-use="' + esc(m.name) + '">' + T('obUse') + '</button></div>',
           )
           .join('') +
         '</div>' +
-        '<div class="ob-muted">选一个后，Astra 会新建「Ollama 本机」档案并启用，截图不出本机。</div>';
+        '<div class="ob-muted">' + T('obOllamaNote') + '</div>';
       box.querySelectorAll('[data-use]').forEach((b) =>
         b.addEventListener('click', () => {
           useOllama(b.dataset.use);
@@ -458,14 +455,14 @@
   function useOllama(modelName) {
     let p = state.profiles.find((x) => x.id === 'pf_ollama');
     if (!p) {
-      p = { id: 'pf_ollama', name: 'Ollama 本机', type: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '', model: modelName, maxTokens: '', vision: true };
+      p = { id: 'pf_ollama', name: T('obOllamaName'), type: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '', model: modelName, maxTokens: '', vision: true };
       state.profiles.push(p);
     }
     p.model = modelName;
     p.vision = true;
     state.activeProfileId = p.id;
     save();
-    toast('已启用 Ollama 本机 · ' + modelName);
+    toast(T('obToastOllama', { model: modelName }));
     renderProfiles(allProfiles(), p);
     renderEditor(p.id);
     testProfile(p);
@@ -476,7 +473,7 @@
     return (
       '<div class="ob-row" id="obRow_' + key + '">' +
       '  <div class="ob-row-main"><div class="ob-row-t">' + title + '</div><div class="ob-row-d">' + desc + '</div></div>' +
-      '  <div class="ob-row-status" id="obSt_' + key + '"><span class="ob-muted">检测中…</span></div>' +
+      '  <div class="ob-row-status" id="obSt_' + key + '"><span class="ob-muted">' + T('obDetecting') + '</span></div>' +
       '  <div class="ob-row-btns" id="obBtns_' + key + '"></div>' +
       '</div>'
     );
@@ -485,30 +482,30 @@
   function renderPerms() {
     if (isWindowsOS()) {
       el.body.innerHTML =
-        '<h1 class="ob-title">系统权限</h1>' +
-        '<p class="ob-sub">Windows 下无需手动授予辅助功能或屏幕录制权限；首次使用麦克风时 Windows 会弹出隐私权限提示。</p>' +
+        '<h1 class="ob-title">' + T('obPermTitle') + '</h1>' +
+        '<p class="ob-sub">' + T('obPermSubWin') + '</p>' +
         '<div class="ob-rows">' +
-        rowHtml('ax', '键鼠控制', 'Astra 可直接模拟点击、输入和滚动，无需额外授权') +
-        rowHtml('screen', '屏幕捕获', 'Astra 可直接查看屏幕，无需额外授权') +
-        rowHtml('mic', '麦克风', '首次使用语音时 Windows 会请求麦克风权限') +
-        rowHtml('browser', '浏览器网页通道', 'Windows 走 UIA / 坐标与 OCR 兜底，无需额外授权') +
+        rowHtml('ax', T('obWinAxT'), T('obWinAxD')) +
+        rowHtml('screen', T('obWinScreenT'), T('obWinScreenD')) +
+        rowHtml('mic', T('obWinMicT'), T('obWinMicD')) +
+        rowHtml('browser', T('obWinBrowserT'), T('obWinBrowserD')) +
         '</div>' +
-        '<div class="ob-note">如果语音无法识别，请到 Windows「设置 → 隐私和安全性 → 麦克风」确认已允许桌面应用访问麦克风。</div>';
+        '<div class="ob-note">' + T('obPermNoteWin') + '</div>';
       refreshPerms();
       return;
     }
     el.body.innerHTML =
-      '<h1 class="ob-title">授予权限</h1>' +
-      '<p class="ob-sub">macOS 需要你手动允许这三项。授权后通常要<b>重启一次 Astra</b> 才会生效。</p>' +
+      '<h1 class="ob-title">' + T('obPermTitleMac') + '</h1>' +
+      '<p class="ob-sub">' + T('obPermSubMac') + '</p>' +
       '<div class="ob-rows">' +
-      rowHtml('ax', '辅助功能', '让 Astra 能模拟点击、输入和滚动') +
-      rowHtml('screen', '屏幕录制', '让 Astra 能看到屏幕') +
-      rowHtml('mic', '麦克风', '让 Astra 能听懂语音指令') +
-      rowHtml('browser', '浏览器网页通道（可选）', '需要直接读/操作网页时才开；不开也能用截图 OCR 兜底') +
+      rowHtml('ax', T('obMacAxT'), T('obMacAxD')) +
+      rowHtml('screen', T('obMacScreenT'), T('obMacScreenD')) +
+      rowHtml('mic', T('obMacMicT'), T('obMacMicD')) +
+      rowHtml('browser', T('obMacBrowserT'), T('obMacBrowserD')) +
       '</div>' +
       '<div id="obBrowserGuide" class="ob-muted" style="margin-top:8px;line-height:1.6"></div>' +
-      '<div class="ob-note" style="margin-top:10px;line-height:1.6"><b>自动化（控制应用 / 浏览器）</b>：首次让 Astra 打开或操作其他 App、浏览器时，macOS 会弹「是否允许 Astra 控制 …」，点「允许」即可；可在 系统设置 → 隐私与安全性 → 自动化 里查看或收回。<button id="obAutomationOpen" class="btn ob-sm" style="margin-left:6px">打开设置</button></div>' +
-      '<div class="ob-perm-foot"><button id="obPermRecheck" class="btn">重新检测</button><button id="obPermRelaunch" class="btn">重启应用</button><span id="obPermMsg" class="ob-muted"></span></div>';
+      '<div class="ob-note" style="margin-top:10px;line-height:1.6">' + T('obAutomationNote') + '<button id="obAutomationOpen" class="btn ob-sm" style="margin-left:6px">' + T('obAutomationOpen') + '</button></div>' +
+      '<div class="ob-perm-foot"><button id="obPermRecheck" class="btn">' + T('obPermRecheck') + '</button><button id="obPermRelaunch" class="btn">' + T('obPermRelaunch') + '</button><span id="obPermMsg" class="ob-muted"></span></div>';
     $('obPermRecheck').addEventListener('click', refreshPerms);
     $('obPermRelaunch').addEventListener('click', () => dsk() && dsk().relaunch());
     const autoBtn = $('obAutomationOpen');
@@ -557,34 +554,34 @@
     if (cur !== 2) return;
     if (s.platform !== 'darwin') {
       ['ax', 'screen', 'mic', 'browser'].forEach((k) => {
-        setStatus(k, true, k === 'browser' ? '无需授权' : '已就绪');
+        setStatus(k, true, k === 'browser' ? T('obNoAuthNeeded') : T('obReady'));
         setBtns(k, '');
       });
       return;
     }
     // 辅助功能
     const axOk = Boolean(s.accessibility);
-    setStatus('ax', axOk, axOk ? '已授权' : '未授权');
-    setBtns('ax', axOk ? '' : '<button class="btn ob-sm" data-act="open" data-kind="accessibility">打开设置</button>');
+    setStatus('ax', axOk, axOk ? T('granted') : T('notGranted'));
+    setBtns('ax', axOk ? '' : '<button class="btn ob-sm" data-act="open" data-kind="accessibility">' + T('obOpenSetting') + '</button>');
     // 屏幕录制：TCC 状态 + 真实截图测试
     const screenOk = s.screen === 'granted' && s.functionalScreen !== false;
-    setStatus('screen', screenOk, screenOk ? '已授权' : s.screen === 'not-determined' ? '未授权' : s.functionalScreen === false ? '授权后需重启' : '未授权');
+    setStatus('screen', screenOk, screenOk ? T('granted') : s.screen === 'not-determined' ? T('notGranted') : s.functionalScreen === false ? T('obNeedRelaunch') : T('notGranted'));
     let sBtn = '';
-    if (s.screen === 'not-determined') sBtn = '<button class="btn ob-sm" data-act="req-screen">请求权限</button>';
-    else if (!screenOk) sBtn = '<button class="btn ob-sm" data-act="open" data-kind="screen">打开设置</button>';
+    if (s.screen === 'not-determined') sBtn = '<button class="btn ob-sm" data-act="req-screen">' + T('obReqPermission') + '</button>';
+    else if (!screenOk) sBtn = '<button class="btn ob-sm" data-act="open" data-kind="screen">' + T('obOpenSetting') + '</button>';
     setBtns('screen', sBtn);
     // 麦克风
     const micOk = s.microphone === 'granted';
-    setStatus('mic', micOk, micOk ? '已授权' : '未授权');
+    setStatus('mic', micOk, micOk ? T('granted') : T('notGranted'));
     let mBtn = '';
-    if (s.microphone === 'not-determined') mBtn = '<button class="btn ob-sm" data-act="req-mic">请求权限</button>';
-    else if (!micOk) mBtn = '<button class="btn ob-sm" data-act="open" data-kind="microphone">打开设置</button>';
+    if (s.microphone === 'not-determined') mBtn = '<button class="btn ob-sm" data-act="req-mic">' + T('obReqPermission') + '</button>';
+    else if (!micOk) mBtn = '<button class="btn ob-sm" data-act="open" data-kind="microphone">' + T('obOpenSetting') + '</button>';
     setBtns('mic', mBtn);
 
     const msg = $('obPermMsg');
     if (msg) {
       const allOk = axOk && screenOk && micOk;
-      msg.textContent = allOk ? '✓ 三项权限都已就绪' : '授权完成后如果状态没变，请点「重启应用」。';
+      msg.textContent = allOk ? T('obPermAllOk') : T('obPermMsgAfter');
     }
     refreshBrowserChannel();
   }
@@ -599,20 +596,20 @@
       if (cur !== 2) return;
       const bc = diag && diag.checks && diag.checks.browserChannel;
       if (!bc || bc.skipped) {
-        setStatus('browser', true, bc && bc.reason ? '未检测到浏览器' : '未检测');
+        setStatus('browser', true, bc && bc.reason ? T('obNoBrowser') : T('obNotDetected'));
         setBtns('browser', '');
         if (guide) guide.textContent = '';
       } else if (bc.ok) {
-        setStatus('browser', true, '通道可用');
+        setStatus('browser', true, T('obChannelOk'));
         setBtns('browser', '');
-        if (guide) guide.textContent = bc.title ? `当前：${bc.title}` : '';
+        if (guide) guide.textContent = bc.title ? T('obBrowserCurrent', { title: bc.title }) : '';
       } else {
-        setStatus('browser', false, '未授权');
+        setStatus('browser', false, T('notGranted'));
         setBtns('browser', '');
         if (guide) guide.textContent = bc.guide || bc.reason || '';
       }
     } catch (_) {
-      setStatus('browser', true, '跳过');
+      setStatus('browser', true, T('obSkip'));
       setBtns('browser', '');
     }
   }
@@ -624,27 +621,25 @@
 
   function voiceProgressText() {
     if (!vsProgress) return '';
-    if (vsProgress.phase === 'engine') return vsProgress.msg || '正在安装 whisper 引擎…';
+    if (vsProgress.phase === 'engine') return vsProgress.msg || T('voiceProgressMsg');
     return '';
   }
 
   function renderVoice() {
     const mac = isMacOS();
-    const voiceIntro = mac
-      ? '选一个语音识别引擎。两个都在本机运行、录音不离开这台 Mac：Apple 本机识别不用下载；Whisper 对中文和噪音环境更准一些。'
-      : '使用 ' + osDisplayName() + ' 系统语音识别（中文 zh-CN）。录音只在本机处理、不离开这台电脑，无需下载额外模型。';
+    const voiceIntro = mac ? T('obVoiceIntroMac') : T('obVoiceIntroWin', { os: osDisplayName() });
     el.body.innerHTML =
-      '<h1 class="ob-title">语音</h1>' +
+      '<h1 class="ob-title">' + T('obVoiceTitle') + '</h1>' +
       '<p class="ob-sub">' + voiceIntro + '</p>' +
       '<div id="obEngineWarn"></div>' +
-      '<div id="obVoiceList" class="ob-rows"><div class="ob-muted">正在检测语音引擎…</div></div>' +
+      '<div id="obVoiceList" class="ob-rows"><div class="ob-muted">' + T('obVoiceDetecting') + '</div></div>' +
       '<div class="ob-row ob-vtest">' +
-      '  <div class="ob-row-main"><div class="ob-row-t">试一句</div><div class="ob-row-d">用当前选中的引擎听 3 秒，看看能不能识别出中文</div></div>' +
+      '  <div class="ob-row-main"><div class="ob-row-t">' + T('obTryTitle') + '</div><div class="ob-row-d">' + T('obTryDesc') + '</div></div>' +
       '  <div class="ob-row-status"><span id="obMicRes" class="ob-test"></span></div>' +
-      '  <div class="ob-row-btns"><button id="obMicTest" class="btn ob-sm">说一句话试试</button></div>' +
+      '  <div class="ob-row-btns"><button id="obMicTest" class="btn ob-sm">' + T('obMicTest') + '</button></div>' +
       '</div>' +
-      '<label class="ob-chk ob-big"><input id="obStandby" type="checkbox"' + (prefs.standby ? ' checked' : '') + '/><span><b>启动后开启语音待命</b><br /><span class="ob-muted">Astra 收进顶部小图标，听到指令就执行；不需要时右键小图标可以暂停。</span></span></label>' +
-      '<label class="ob-chk ob-big"><input id="obSpeak" type="checkbox"' + (prefs.speak ? ' checked' : '') + '/><span><b>用语音播报执行结果</b><br /><span class="ob-muted">任务完成时用系统语音读出结果，只播报结果、不播报过程。</span></span></label>';
+      '<label class="ob-chk ob-big"><input id="obStandby" type="checkbox"' + (prefs.standby ? ' checked' : '') + '/><span><b>' + T('obStandby') + '</b><br /><span class="ob-muted">' + T('obStandbyDesc') + '</span></span></label>' +
+      '<label class="ob-chk ob-big"><input id="obSpeak" type="checkbox"' + (prefs.speak ? ' checked' : '') + '/><span><b>' + T('obSpeak') + '</b><br /><span class="ob-muted">' + T('obSpeakDesc') + '</span></span></label>';
     $('obStandby').addEventListener('change', (e) => {
       prefs.standby = e.target.checked;
     });
@@ -659,13 +654,13 @@
     const out = $('obMicRes');
     const d = dsk();
     if (!d || !out) return;
-    out.textContent = '正在听 3 秒…请说话';
+    out.textContent = T('obListening');
     out.className = 'ob-test';
     try {
       const r = await d.stt(3);
       const text = r && r.text ? String(r.text).trim() : '';
       if (text) {
-        out.textContent = '✓ 听到：“' + text.slice(0, 40) + '”';
+        out.textContent = T('obHeard', { text: text.slice(0, 40) });
         out.className = 'ob-test ok';
       } else if (r && r.error) {
         // 后端诊断（麦克风无信号 / 语言包缺失 / 权限被拒等）原样透出，别只说"没听到"
@@ -673,7 +668,7 @@
         out.textContent = '✗ ' + String(r.error).replace(/\uFFFD+/g, '').slice(0, 220);
         out.className = 'ob-test err';
       } else {
-        out.textContent = '没听到内容，再试一次';
+        out.textContent = T('obNoHeard');
         out.className = 'ob-test err';
       }
     } catch (e) {
@@ -692,12 +687,12 @@
       renderVoiceRows();
     } catch (e) {
       const box = $('obVoiceList');
-      if (box) box.innerHTML = '<div class="ob-muted">读取语音引擎状态失败：' + esc(String((e && e.message) || e)) + '</div>';
+      if (box) box.innerHTML = '<div class="ob-muted">' + T('obVoiceEngineFail', { err: esc(String((e && e.message) || e)) }) + '</div>';
     }
   }
 
   function voiceRowBadge(active, installedLabel, notInstalledLabel) {
-    if (active) return '<span class="ob-badge on">使用中</span>';
+    if (active) return '<span class="ob-badge on">' + T('obActive') + '</span>';
     if (installedLabel) return '<span class="ob-badge ok">' + installedLabel + '</span>';
     return '<span class="ob-badge no">' + notInstalledLabel + '</span>';
   }
@@ -713,10 +708,10 @@
       if (isMac && !binOk) {
         const installing = vsProgress && vsProgress.phase === 'engine';
         warnBox.innerHTML =
-          '<div class="ob-note ob-warn"><b>Whisper 引擎还没安装</b>（需要 whisper.cpp 的命令行工具 whisper-cli）。' +
+          '<div class="ob-note ob-warn"><b>' + T('obWhisperNotInstalled') + '</b>' +
           (installing
-            ? '<div class="ob-engine-msg">' + esc(vsProgress.msg || '正在安装…') + '</div>'
-            : '<button id="obInstallWhisper" class="btn ob-sm">安装 whisper 引擎</button><span class="ob-muted"> 或在终端执行 <code>brew install whisper.cpp</code></span>') +
+            ? '<div class="ob-engine-msg">' + esc(vsProgress.msg || T('obInstalling')) + '</div>'
+            : '<button id="obInstallWhisper" class="btn ob-sm">' + T('obInstallWhisper') + '</button><span class="ob-muted"> ' + T('obWhisperCmd') + '</span>') +
           '</div>';
         const ib = $('obInstallWhisper');
         if (ib) ib.addEventListener('click', installWhisperEngine);
@@ -725,16 +720,16 @@
       }
     }
 
-    const localEngineName = isMac ? 'Apple 本机识别' : st.platform === 'win32' ? 'Windows 系统语音识别' : '系统语音识别';
-    const localEngineDesc = isMac ? 'macOS 语音框架' : st.platform === 'win32' ? 'Windows 语音识别' : '系统语音识别框架';
+    const localEngineName = isMac ? T('obEngineApple') : st.platform === 'win32' ? T('obEngineWin') : T('obEngineSys');
+    const localEngineDesc = isMac ? T('obEngineAppleDesc') : st.platform === 'win32' ? T('obEngineWinDesc') : T('obEngineSysDesc');
     const appleActive = !isMac || st.engine !== 'whisper';
     let html = '';
     // 系统本机识别
     html +=
       '<div class="ob-row ob-vrow" data-id="apple">' +
-      '  <div class="ob-row-main"><div class="ob-row-t">' + localEngineName + ' <span class="ob-vtag">系统自带</span></div><div class="ob-row-d">' + localEngineDesc + ' · 中文（zh-CN）· 无需下载，录音不出本机</div></div>' +
-      '  <div class="ob-row-status">' + (appleActive ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已就绪</span>') + '</div>' +
-      '  <div class="ob-row-btns">' + (appleActive ? '' : '<button class="btn ob-sm" data-use="apple">使用</button>') + '</div>' +
+      '  <div class="ob-row-main"><div class="ob-row-t">' + localEngineName + ' <span class="ob-vtag">' + T('obSysTag') + '</span></div><div class="ob-row-d">' + localEngineDesc + ' · ' + T('obEngineDescTail') + '</div></div>' +
+      '  <div class="ob-row-status">' + (appleActive ? '<span class="ob-badge on">' + T('obActive') + '</span>' : '<span class="ob-badge ok">' + T('obReady') + '</span>') + '</div>' +
+      '  <div class="ob-row-btns">' + (appleActive ? '' : '<button class="btn ob-sm" data-use="apple">' + T('obUse') + '</button>') + '</div>' +
       '</div>';
     // Whisper 模型（仅 macOS 展示）
     if (isMac) {
@@ -748,12 +743,12 @@
           status = '<span class="ob-muted">' + (dl.percent || 0) + '%</span>';
           btns = '<div class="ob-progress"><div class="ob-progress-bar" style="width:' + Math.max(2, dl.percent || 0) + '%"></div></div>';
         } else if (m.installed) {
-          status = active ? '<span class="ob-badge on">使用中</span>' : '<span class="ob-badge ok">已下载</span>';
-          btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">使用</button>';
+          status = active ? '<span class="ob-badge on">' + T('obActive') + '</span>' : '<span class="ob-badge ok">' + T('whisperInstalled') + '</span>';
+          btns = active ? '' : '<button class="btn ob-sm" data-use="whisper:' + m.id + '">' + T('obUse') + '</button>';
         } else {
-          status = '<span class="ob-badge no">未下载</span>';
+          status = '<span class="ob-badge no">' + T('obNotDownloaded') + '</span>';
           const dis = !binOk || downloadingAny || vsBusy ? ' disabled' : '';
-          btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>下载 ' + esc(m.sizeLabel) + '</button>';
+          btns = '<button class="btn ob-sm" data-dl="' + m.id + '"' + dis + '>' + T('obDownload', { size: esc(m.sizeLabel) }) + '</button>';
         }
         html +=
           '<div class="ob-row ob-vrow' + (active ? ' on' : '') + '" data-id="' + m.id + '">' +
@@ -783,8 +778,8 @@
     try {
       const r = await d.voiceSet(patch);
       if (r && r.status) vsState = r.status;
-      if (r && !r.ok) toast((r && r.error) || '切换失败');
-      else toast(patch.engine === 'whisper' ? '语音引擎：Whisper' : '语音引擎：系统本机识别');
+      if (r && !r.ok) toast((r && r.error) || T('obToastSwitchFail'));
+      else toast(patch.engine === 'whisper' ? T('obToastEngineWhisper') : T('obToastEngineApple'));
       if (cur === 3) renderVoiceRows();
     } finally {
       vsBusy = false;
@@ -802,17 +797,17 @@
       if (r && r.status) vsState = r.status;
       if (r && r.ok) {
         vsProgress = null;
-        toast('模型下载完成');
+        toast(T('obToastModelDone'));
         // 下载完自动切到 Whisper
         const sr = await d.voiceSet({ engine: 'whisper', whisperModel: id });
         if (sr && sr.status) vsState = sr.status;
       } else {
         vsProgress = null;
-        toast((r && r.error) || '模型下载失败');
+        toast((r && r.error) || T('obToastModelFail'));
       }
     } catch (e) {
       vsProgress = null;
-      toast('模型下载失败：' + String((e && e.message) || e).slice(0, 80));
+      toast(T('obToastModelFailDetail', { err: String((e && e.message) || e).slice(0, 80) }));
     } finally {
       vsBusy = false;
       if (cur === 3) renderVoiceRows();
@@ -823,17 +818,17 @@
     const d = dsk();
     if (!d || vsBusy) return;
     vsBusy = true;
-    vsProgress = { phase: 'engine', msg: '正在通过 Homebrew 安装 whisper.cpp…' };
+    vsProgress = { phase: 'engine', msg: T('obEngineInstalling') };
     if (cur === 3) renderVoiceRows();
     try {
       const r = await d.whisperInstallEngine();
       vsProgress = null;
       if (r && r.status) vsState = r.status;
-      if (r && r.ok) toast('Whisper 引擎已安装');
-      else toast((r && r.error) || '安装失败');
+      if (r && r.ok) toast(T('obToastEngineOk'));
+      else toast((r && r.error) || T('obToastInstallFail'));
     } catch (e) {
       vsProgress = null;
-      toast('安装失败：' + String((e && e.message) || e).slice(0, 80));
+      toast(T('obToastInstallFailDetail', { err: String((e && e.message) || e).slice(0, 80) }));
     } finally {
       vsBusy = false;
       if (cur === 3) renderVoiceRows();
@@ -846,7 +841,7 @@
     if (p.phase === 'downloading') {
       vsProgress = p;
     } else if (p.phase === 'engine') {
-      vsProgress = { phase: 'engine', msg: p.msg || '正在安装…' };
+      vsProgress = { phase: 'engine', msg: p.msg || T('obInstalling') };
     } else if (p.phase === 'done' || p.phase === 'error') {
       vsProgress = null;
     }
@@ -857,14 +852,13 @@
   function renderScreen() {
     const p = activeProfile();
     el.body.innerHTML =
-      '<h1 class="ob-title">发送什么，发给谁</h1>' +
-      '<p class="ob-sub">执行任务时 Astra 会截图交给模型理解。截图只会发送给<b>' + esc(p ? p.name : '你选择的模型') + '</b>' +
-      '（' + esc(p ? p.model : '') + '），对话记录保存在本机。</p>' +
+      '<h1 class="ob-title">' + T('obScreenTitle') + '</h1>' +
+      '<p class="ob-sub">' + T('obScreenSub', { name: esc(p ? p.name : T('obScreenWholeWho')), model: esc(p ? p.model : '') }) + '</p>' +
       '<div class="ob-cards ob-two">' +
-      '  <div class="ob-card ob-pick' + (prefs.privateMode ? '' : ' on') + '" data-v="0"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('monitor') : '') + '</div><div class="ob-card-t">整个屏幕</div><div class="ob-card-d">默认。适合跨应用操作，模型能看到完整桌面。</div></div>' +
-      '  <div class="ob-card ob-pick' + (prefs.privateMode ? ' on' : '') + '" data-v="1"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">仅当前窗口（私有模式）</div><div class="ob-card-d">只截最前面的那个窗口，适合处理敏感内容。</div></div>' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? '' : ' on') + '" data-v="0"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('monitor') : '') + '</div><div class="ob-card-t">' + T('obScreenWhole') + '</div><div class="ob-card-d">' + T('obScreenWholeDesc') + '</div></div>' +
+      '  <div class="ob-card ob-pick' + (prefs.privateMode ? ' on' : '') + '" data-v="1"><div class="ob-card-ico">' + (typeof window.astraIcon === 'function' ? window.astraIcon('check') : '') + '</div><div class="ob-card-t">' + T('obScreenWin') + '</div><div class="ob-card-d">' + T('obScreenWinDesc') + '</div></div>' +
       '</div>' +
-      '<div class="ob-note">这个选择之后可以在面板里随时切换。</div>';
+      '<div class="ob-note">' + T('obScreenNote') + '</div>';
     el.body.querySelectorAll('.ob-pick').forEach((node) => {
       node.addEventListener('click', () => {
         prefs.privateMode = node.dataset.v === '1';
@@ -900,27 +894,27 @@
   function renderTry() {
     clearDemo();
     el.body.innerHTML =
-      '<h1 class="ob-title">安全地试一试</h1>' +
-      '<p class="ob-sub">可选。先在下面的练习窗口里跑一遍，不会碰你的电脑；也可以在自己的屏幕上试一次。</p>' +
+      '<h1 class="ob-title">' + T('obTryTitle2') + '</h1>' +
+      '<p class="ob-sub">' + T('obTrySub') + '</p>' +
       '<div class="ob-practice">' +
       '  <div id="obPracWin" class="ob-practice-win">' +
-      '    <div class="ob-practice-bar"><span class="ob-dot r"></span><span class="ob-dot y"></span><span class="ob-dot g"></span><b>练习：通讯录</b></div>' +
-      '    <div class="ob-practice-row"><div id="obPracInput" class="ob-practice-input"><span id="obPracText"></span><span class="ob-caret"></span></div><button id="obPracBtn" class="ob-practice-btn">搜索</button></div>' +
+      '    <div class="ob-practice-bar"><span class="ob-dot r"></span><span class="ob-dot y"></span><span class="ob-dot g"></span><b>' + T('obPracTitle') + '</b></div>' +
+      '    <div class="ob-practice-row"><div id="obPracInput" class="ob-practice-input"><span id="obPracText"></span><span class="ob-caret"></span></div><button id="obPracBtn" class="ob-practice-btn">' + T('obPracSearch') + '</button></div>' +
       '    <div id="obPracRes" class="ob-practice-res"></div>' +
       '    <div id="obMarker" class="ob-marker hidden"></div>' +
       '  </div>' +
-      '  <div class="ob-practice-side"><button id="obRunDemo" class="btn primary">' + (typeof window.astraIcon === 'function' ? window.astraIcon('play') : '') + ' 运行演示</button><div id="obDemoMsg" class="ob-muted">演示：Astra 会找到搜索框、输入「Annie」、点击「搜索」。</div></div>' +
+      '  <div class="ob-practice-side"><button id="obRunDemo" class="btn primary">' + (typeof window.astraIcon === 'function' ? window.astraIcon('play') : '') + ' ' + T('obRunDemo') + '</button><div id="obDemoMsg" class="ob-muted">' + T('obDemoMsg') + '</div></div>' +
       '</div>' +
-      '<div class="ob-divider">或者在你自己的屏幕上试一次（只观察，不点击）</div>' +
-      '<div class="ob-mode-row"><span class="ob-mode-l">模式</span>' +
-      '  <button class="ob-mode' + (prefs.preview ? '' : ' on') + '" data-m="0">后台：直接替你操作</button>' +
-      '  <button class="ob-mode' + (prefs.preview ? ' on' : '') + '" data-m="1">先预览再执行</button></div>' +
-      '<div class="ob-try-row"><button id="obTryOwn" class="btn">在自己的屏幕上试一次</button><label class="ob-switch"><input id="obLogin" type="checkbox" /><span class="ob-sw"></span>登录时自动打开 Astra</label></div>' +
-      '<div class="ob-safe-row"><kbd>esc</kbd> 运行中随时按 Esc 中断；' +
+      '<div class="ob-divider">' + T('obDivider') + '</div>' +
+      '<div class="ob-mode-row"><span class="ob-mode-l">' + T('obMode') + '</span>' +
+      '  <button class="ob-mode' + (prefs.preview ? '' : ' on') + '" data-m="0">' + T('obModeBg') + '</button>' +
+      '  <button class="ob-mode' + (prefs.preview ? ' on' : '') + '" data-m="1">' + T('obModePreview') + '</button></div>' +
+      '<div class="ob-try-row"><button id="obTryOwn" class="btn">' + T('obTryOwn') + '</button><label class="ob-switch"><input id="obLogin" type="checkbox" /><span class="ob-sw"></span>' + T('obLoginAuto') + '</label></div>' +
+      '<div class="ob-safe-row"><kbd>esc</kbd> ' + T('obSafeNoteHotkey') + ' ' +
       (isMacOS()
         ? '<kbd>⌃</kbd><kbd>⇧</kbd><kbd>空格</kbd>'
         : '<kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>空格</kbd>') +
-      ' 全局急停。<span class="ob-hand">✋</span> 删除、发送、购买、输入密码等操作会先征求你确认。</div>';
+      ' ' + T('obSafeNoteTail') + '</div>';
     el.body.querySelectorAll('.ob-mode').forEach((b) =>
       b.addEventListener('click', () => {
         prefs.preview = b.dataset.m === '1';
@@ -965,11 +959,11 @@
     res.classList.remove('show');
     res.textContent = '';
     text.textContent = '';
-    msg.textContent = '正在找搜索框…';
+    msg.textContent = T('obDemoFind');
     later(() => {
       input.classList.add('focus');
       markerAt(input);
-      msg.textContent = '找到了搜索框，输入「Annie」…';
+      msg.textContent = T('obDemoFound');
     }, 400);
     const word = 'Annie';
     word.split('').forEach((ch, i) => {
@@ -980,7 +974,7 @@
     later(() => {
       input.classList.remove('focus');
       markerAt(btn);
-      msg.textContent = '点击「搜索」…';
+      msg.textContent = T('obDemoClick');
     }, 800 + word.length * 140 + 200);
     later(() => {
       btn.classList.add('press');
@@ -988,9 +982,9 @@
     later(() => {
       btn.classList.remove('press');
       input.classList.add('done');
-      res.innerHTML = '<span class="ob-ok">✓</span> 结果：Annie · 房产经纪';
+      res.innerHTML = '<span class="ob-ok">✓</span> ' + T('obDemoResult');
       res.classList.add('show');
-      msg.textContent = '演示完成。你的鼠标没有动，屏幕上什么都没碰。';
+      msg.textContent = T('obDemoDone');
     }, 800 + word.length * 140 + 1000);
   }
 
@@ -1016,10 +1010,10 @@
     const p = activeProfile();
     el.body.innerHTML =
       '<div class="ob-done"><div class="ob-done-ico">✓</div>' +
-      '<h1 class="ob-title">设置完成</h1>' +
-      '<p class="ob-sub">Astra 已在顶部小图标待命。模型：<b>' + esc(p ? p.name + ' · ' + p.model : '未设置') + '</b></p>' +
-      '<div class="ob-done-btns"><button id="obOpenPanel" class="btn primary">打开面板试试</button><button id="obClose" class="btn">收起到小图标</button></div>' +
-      '<div class="ob-muted">以后想重新走一遍这个向导：主界面「模型与设置」→「重新运行首次设置向导」。</div></div>';
+      '<h1 class="ob-title">' + T('obDoneTitle') + '</h1>' +
+      '<p class="ob-sub">' + T('obDoneSub', { model: esc(p ? p.name + ' · ' + p.model : T('obNoProfile')) }) + '</p>' +
+      '<div class="ob-done-btns"><button id="obOpenPanel" class="btn primary">' + T('obOpenPanel') + '</button><button id="obClose" class="btn">' + T('obClosePanel') + '</button></div>' +
+      '<div class="ob-muted">' + T('obDoneNote') + '</div></div>';
     $('obOpenPanel').addEventListener('click', () => {
       hide();
       const d = dsk();

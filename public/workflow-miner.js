@@ -211,7 +211,7 @@
       unique.forEach((value, i) => {
         const name = type + (unique.length > 1 ? '_' + (i + 1) : '');
         replacements.push({ value: String(value), name });
-        params.push({ name, label: ({ date: '日期', time: '时间', number: '数字', path: '路径', filename: '文件名', url: '网址', email: '邮箱' })[type] || type, default: String(value), type });
+        params.push({ name, label: type, default: String(value), type });
       });
     }
     const subst = (v) => {

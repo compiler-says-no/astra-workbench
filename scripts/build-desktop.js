@@ -59,6 +59,8 @@ const IGNORE = [
   /^\/package-lock\.json$/,
   /^\/\.DS_Store$/,
   /^\/tmp_/,
+  // 根目录零散测试产物（office 文档 / 表格 / 演示），不进入 App 资源；public/electron 内无同名依赖
+  /^\/[^/]+\.(pdf|xlsx?|docx?|pptx?|csv)$/i,
 ];
 
 // 将 node-pty 原生终端模块随包带入（packager 默认忽略 node_modules，需手动同步运行时依赖）。

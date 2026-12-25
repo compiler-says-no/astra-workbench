@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Astra 工作台</title>
+  <title data-i18n="appName">Astra 工作台</title>
   <link rel="icon" type="image/png" href="/icon-192.png?v=0.8.2" />
   <link rel="apple-touch-icon" href="/icon-192.png?v=0.8.2" />
   <link rel="stylesheet" href="/style.css" />
@@ -69,30 +69,30 @@
       <div class="brand">
         <div class="brand-logo"><img src="/icon-192.png?v=0.8.2" alt="Astra 工作台" /></div>
         <div class="brand-text">
-          <div class="brand-name">Astra 工作台</div>
-          <div class="brand-sub">本地全能 Agent</div>
+          <div class="brand-name" data-i18n="appName">Astra 工作台</div>
+          <div class="brand-sub" data-i18n="brandSub">本地全能 Agent</div>
         </div>
-        <button id="sidebarToggle" class="brand-toggle" type="button" title="收起侧边栏" aria-label="收起侧边栏"><svg class="ui-ico"><use href="#i-panel-left"/></svg></button>
+        <button id="sidebarToggle" class="brand-toggle" type="button" data-i18n-title="sidebarCollapse" data-i18n-aria="sidebarCollapse" title="收起侧边栏" aria-label="收起侧边栏"><svg class="ui-ico"><use href="#i-panel-left"/></svg></button>
       </div>
-      <button id="newChatBtn" class="new-chat-btn" title="新建对话"><span class="nc-plus"><svg class="ui-ico"><use href="#i-plus"/></svg></span><span class="nc-txt">新建对话</span></button>
+      <button id="newChatBtn" class="new-chat-btn" data-i18n-title="newChat" title="新建对话"><span class="nc-plus"><svg class="ui-ico"><use href="#i-plus"/></svg></span><span class="nc-txt" data-i18n="newChat">新建对话</span></button>
       <div id="convToolbar" class="conv-toolbar">
-        <span class="conv-toolbar-title">工作区</span>
+        <span class="conv-toolbar-title" data-i18n="wsTitle">工作区</span>
         <span class="conv-toolbar-actions">
-          <button id="convSearchBtn" class="conv-tool-btn" type="button" title="搜索对话" aria-label="搜索对话"><svg class="ui-ico"><use href="#i-search"/></svg></button>
-          <button id="convViewBtn" class="conv-tool-btn" type="button" title="视图选项" aria-label="视图选项" aria-haspopup="menu" aria-expanded="false"><svg class="ui-ico"><use href="#i-list"/></svg></button>
-          <button id="convNewWsBtn" class="conv-tool-btn" type="button" title="新增工作区" aria-label="新增工作区"><svg class="ui-ico"><use href="#i-folder"/></svg></button>
+          <button id="convSearchBtn" class="conv-tool-btn" type="button" data-i18n-title="searchConv" data-i18n-aria="searchConv" title="搜索对话" aria-label="搜索对话"><svg class="ui-ico"><use href="#i-search"/></svg></button>
+          <button id="convViewBtn" class="conv-tool-btn" type="button" data-i18n-title="viewOptions" data-i18n-aria="viewOptions" aria-haspopup="menu" aria-expanded="false" title="视图选项" aria-label="视图选项"><svg class="ui-ico"><use href="#i-list"/></svg></button>
+          <button id="convNewWsBtn" class="conv-tool-btn" type="button" data-i18n-title="newWorkspace" data-i18n-aria="newWorkspace" title="新增工作区" aria-label="新增工作区"><svg class="ui-ico"><use href="#i-folder"/></svg></button>
         </span>
-        <div id="convViewMenu" class="ctl-menu hidden" role="menu" aria-label="视图选项"></div>
+        <div id="convViewMenu" class="ctl-menu hidden" role="menu" data-i18n-aria="viewOptions" aria-label="视图选项"></div>
       </div>
       <div id="convSearchRow" class="conv-search-row hidden">
         <svg class="ui-ico conv-search-ico"><use href="#i-search"/></svg>
-        <input id="convSearch" class="conv-search" placeholder="搜索对话…" autocomplete="off" />
-        <button id="convSearchClose" class="conv-search-close" type="button" title="关闭搜索" aria-label="关闭搜索"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <input id="convSearch" class="conv-search" data-i18n-placeholder="searchConvPh" placeholder="搜索对话…" autocomplete="off" />
+        <button id="convSearchClose" class="conv-search-close" type="button" data-i18n-title="closeSearch" data-i18n-aria="closeSearch" title="关闭搜索" aria-label="关闭搜索"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div id="convList" class="conv-list"></div>
       <div class="sidebar-foot">
-        <button id="settingsBtn" class="side-btn"><span class="side-ico"><svg class="ui-ico"><use href="#i-settings"/></svg></span><span class="side-txt">模型与设置</span></button>
-        <div class="side-note">数据仅保存在本机浏览器</div>
+        <button id="settingsBtn" class="side-btn"><span class="side-ico"><svg class="ui-ico"><use href="#i-settings"/></svg></span><span class="side-txt" data-i18n="settings">模型与设置</span></button>
+        <div class="side-note" data-i18n="sideNote">数据仅保存在本机浏览器</div>
       </div>
     </aside>
 
@@ -100,127 +100,127 @@
     <main class="main">
       <header class="topbar">
         <div class="topbar-left">
-          <button id="sidebarOpenBtn" class="icon-btn topbar-side-btn hidden" type="button" title="打开侧边栏" aria-label="打开侧边栏"><svg class="ui-ico"><use href="#i-panel-left"/></svg></button>
-          <button id="sidebarNewChatTop" class="icon-btn topbar-side-btn hidden" type="button" title="新建对话" aria-label="新建对话"><svg class="ui-ico"><use href="#i-plus"/></svg></button>
+          <button id="sidebarOpenBtn" class="icon-btn topbar-side-btn hidden" type="button" data-i18n-title="sidebarOpen" data-i18n-aria="sidebarOpen" title="打开侧边栏" aria-label="打开侧边栏"><svg class="ui-ico"><use href="#i-panel-left"/></svg></button>
+          <button id="sidebarNewChatTop" class="icon-btn topbar-side-btn hidden" type="button" data-i18n-title="newChat" data-i18n-aria="newChat" title="新建对话" aria-label="新建对话"><svg class="ui-ico"><use href="#i-plus"/></svg></button>
           <div class="conv-title-wrap">
-            <div id="convTitle" class="conv-title">新对话</div>
+            <div id="convTitle" class="conv-title" data-i18n="newConversation">新对话</div>
           </div>
         </div>
         <div class="top-right">
-          <div id="usageInfo" class="usage-info" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
-          <div class="mode-seg" role="group" aria-label="运行模式">
-            <label class="switch" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
+          <div id="usageInfo" class="usage-info" data-i18n-title="usageTitle" title="本次对话累计 token 用量（部分模型无返回时为估算值）"></div>
+          <div class="mode-seg" role="group" data-i18n-aria="groupRunMode" aria-label="运行模式">
+            <label class="switch" data-i18n-title="agentModeTip" data-i18n-aria="agentModeAria" title="Agent 模式：聊天中把每条消息当任务主动执行（查资料、操作文件、控制屏幕、多步推进），不再只给建议" aria-label="Agent 模式">
               <input type="checkbox" id="agentModeChk" />
               <span class="switch-track"></span>
               <span class="switch-label">Agent</span>
             </label>
-            <label class="switch skydive-mode-switch" title="Skydive 模式：开启后打开桌面操控面板，关闭则收起面板（后台运行中的任务不受影响）" aria-label="Skydive 模式">
+            <label class="switch skydive-mode-switch" data-i18n-title="skydiveModeTip" data-i18n-aria="skydiveModeAria" title="Skydive 模式：开启后打开桌面操控面板，关闭则收起面板（后台运行中的任务不受影响）" aria-label="Skydive 模式">
               <input type="checkbox" id="skydiveModeChk" />
               <span class="switch-track"></span>
               <span class="switch-label">Skydive</span>
             </label>
           </div>
-          <button id="skydiveBtn" class="skydive-icon-btn" disabled aria-label="Skydive 模式" title="先开启 Skydive 总开关，再点击进入桌面操控面板"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
-          <button id="sidePanelToggle" class="icon-btn" title="打开侧边栏" aria-label="切换右侧面板"><svg class="ui-ico"><use href="#i-side-panel"/></svg></button>
+          <button id="skydiveBtn" class="skydive-icon-btn" disabled data-i18n-aria="skydiveModeAria" data-i18n-title="skydiveBtnTip" aria-label="Skydive 模式" title="先开启 Skydive 总开关，再点击进入桌面操控面板"><svg class="skydive-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 3.2l14.3 7.9-6.2 1.5-2.6 6.1z" fill="currentColor" stroke="none"/><path d="M17.8 2.6l.75 2.05 2.05.75-2.05.75-.75 2.05-.75-2.05-2.05-.75 2.05-.75z" fill="currentColor" stroke="none"/></svg></button>
+          <button id="sidePanelToggle" class="icon-btn" data-i18n-title="sidePanelToggleTitle" data-i18n-aria="sidePanelToggleTitle" title="打开侧边栏" aria-label="切换右侧面板"><svg class="ui-ico"><use href="#i-side-panel"/></svg></button>
         </div>
       </header>
 
       <div class="view-tabs">
-        <button id="tabChat" class="view-tab active" type="button" data-view="chat">对话记录</button>
-        <button id="tabTrace" class="view-tab" type="button" data-view="trace">轨迹</button>
+        <button id="tabChat" class="view-tab active" type="button" data-view="chat" data-i18n="tabChat">对话记录</button>
+        <button id="tabTrace" class="view-tab" type="button" data-view="trace" data-i18n="tabTrace">轨迹</button>
         <div class="view-tab-actions" id="traceViewActions">
-          <input id="traceSearch" class="trace-search" type="search" placeholder="搜索轨迹内容…" />
-          <button id="traceExport" class="btn btn-mini" title="导出当前轨迹为 Markdown">导出</button>
+          <input id="traceSearch" class="trace-search" type="search" data-i18n-placeholder="traceSearchPh" placeholder="搜索轨迹内容…" />
+          <button id="traceExport" class="btn btn-mini" data-i18n-title="exportTrace" title="导出当前轨迹为 Markdown"><span data-i18n="exportTrace">导出</span></button>
         </div>
       </div>
       <section id="chat" class="chat"></section>
       <section id="traceView" class="trace-view hidden">
         <div class="trace-filters" id="traceFilters">
-          <button class="trace-chip active" data-src="all">全部</button>
-          <button class="trace-chip" data-src="system">系统/目标</button>
-          <button class="trace-chip" data-src="user">对话</button>
-          <button class="trace-chip" data-src="assistant">回复</button>
-          <button class="trace-chip" data-src="tool">工具</button>
-          <button class="trace-chip" data-src="subagent">子代理</button>
+          <button class="trace-chip active" data-src="all" data-i18n="chipAll">全部</button>
+          <button class="trace-chip" data-src="system" data-i18n="chipSystem">系统/目标</button>
+          <button class="trace-chip" data-src="user" data-i18n="chipUser">对话</button>
+          <button class="trace-chip" data-src="assistant" data-i18n="chipAssistant">回复</button>
+          <button class="trace-chip" data-src="tool" data-i18n="chipTool">工具</button>
+          <button class="trace-chip" data-src="subagent" data-i18n="chipSubagent">子代理</button>
         </div>
         <div id="traceList" class="trace-list"></div>
       </section>
-      <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" type="button" title="回到最新消息"><svg class="ui-ico"><use href="#i-arrow-down"/></svg><span>回到最新</span></button>
+      <button id="scrollBottomBtn" class="scroll-bottom-btn hidden" type="button" data-i18n-title="backToLatest" data-i18n-aria="backToLatest" title="回到最新消息"><svg class="ui-ico"><use href="#i-arrow-down"/></svg><span data-i18n="backToLatest">回到最新</span></button>
 
       <footer class="composer-wrap">
         <div id="slashMenu" class="slash-menu hidden"></div>
         <div id="attachList" class="attach-list"></div>
         <div class="composer-top">
           <div class="ctl-select" id="workspaceWrap">
-            <button id="workspaceBtn" class="ctl-btn" type="button" title="切换工作目录" aria-haspopup="listbox" aria-expanded="false">
+            <button id="workspaceBtn" class="ctl-btn" type="button" data-i18n-title="workspaceBtnTitle" aria-haspopup="listbox" aria-expanded="false">
               <svg class="ui-ico"><use href="#i-folder"/></svg><span id="workspaceLabel" class="ctl-btn-label">…</span>
               <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
             </button>
-            <div id="workspaceMenu" class="ctl-menu hidden" role="listbox" aria-label="选择工作目录"></div>
+            <div id="workspaceMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="wsMenuLabel" aria-label="选择工作目录"></div>
           </div>
           <div class="ctl-select" id="modeWrap">
-            <button id="modeBtn" class="ctl-btn" type="button" title="运行模式：标准（全量工具）/ PTC（程序化编排）/ 极简（命令与文件）/ 创造（全量 + 运行时检视）" aria-haspopup="listbox" aria-expanded="false">
-              <svg class="ui-ico"><use href="#i-spark"/></svg><span id="modeBtnLabel" class="ctl-btn-label">标准</span>
+            <button id="modeBtn" class="ctl-btn" type="button" data-i18n-title="modeBtnTitle" aria-haspopup="listbox" aria-expanded="false">
+              <svg class="ui-ico"><use href="#i-spark"/></svg><span id="modeBtnLabel" class="ctl-btn-label" data-i18n="modeStandard">标准</span>
               <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
             </button>
-            <div id="modeMenu" class="ctl-menu hidden" role="listbox" aria-label="运行模式"></div>
+            <div id="modeMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="groupRunMode" aria-label="运行模式"></div>
           </div>
         </div>
         <div class="composer">
           <input id="fileInput" type="file" multiple hidden />
           <div id="skillChips" class="skill-chips hidden"></div>
-          <textarea id="input" rows="2" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
+          <textarea id="input" rows="2" data-i18n-placeholder="inputPlaceholder" placeholder="描述你的任务，或输入 /computer watch|guide|act + 目标直达 Skydive…（Enter 换行，Ctrl/⌘+Enter 发送，Esc 紧急停止）"></textarea>
           <div class="composer-bottom">
             <div class="composer-bottom-left">
               <div class="ctl-select composer-add" id="addWrap">
-                <button id="addBtn" class="ctl-btn" type="button" title="添加附件或文件夹" aria-label="添加更多" aria-haspopup="listbox" aria-expanded="false">
+                <button id="addBtn" class="ctl-btn" type="button" data-i18n-title="addTitle" data-i18n-aria="addTitle" aria-label="添加更多" aria-haspopup="listbox" aria-expanded="false">
                   <svg class="ui-ico"><use href="#i-plus"/></svg>
                 </button>
-                <div id="addMenu" class="ctl-menu hidden" role="listbox" aria-label="添加更多"></div>
+                <div id="addMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="addTitle" aria-label="添加更多"></div>
               </div>
               <div class="ctl-select" id="skillsWrap">
-                <button id="skillsBtn" class="ctl-btn" type="button" title="技能与插件" aria-haspopup="listbox" aria-expanded="false">
-                  <svg class="ui-ico"><use href="#i-plugins"/></svg><span class="ctl-btn-label">技能/插件</span>
+                <button id="skillsBtn" class="ctl-btn" type="button" data-i18n-title="skillsBtn" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-plugins"/></svg><span class="ctl-btn-label" data-i18n="skillsBtn">技能/插件</span>
                   <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
                 </button>
-                <div id="skillsMenu" class="ctl-menu hidden" role="listbox" aria-label="技能与插件"></div>
+                <div id="skillsMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="skillsBtn" aria-label="技能与插件"></div>
               </div>
               <div class="ctl-select" id="permWrap">
-                <button id="permBtn" class="ctl-btn" type="button" title="权限：仅可查看 / 工作区内修改 / 完全权限" aria-haspopup="listbox" aria-expanded="false">
-                  <svg class="ui-ico"><use href="#i-shield"/></svg><span id="permBtnLabel" class="ctl-btn-label">工作区内修改</span>
+                <button id="permBtn" class="ctl-btn" type="button" data-i18n-title="permTitle" aria-haspopup="listbox" aria-expanded="false">
+                  <svg class="ui-ico"><use href="#i-shield"/></svg><span id="permBtnLabel" class="ctl-btn-label" data-i18n="permAsk">工作区内修改</span>
                   <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
                 </button>
-                <div id="permMenu" class="ctl-menu hidden" role="listbox" aria-label="权限策略"></div>
+                <div id="permMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="permTitle" aria-label="权限策略"></div>
               </div>
             </div>
             <div class="composer-bottom-right">
               <div class="ctl-select composer-model" id="modelWrap">
-                <button id="modelBtn" class="ctl-btn" type="button" title="切换当前模型" aria-haspopup="listbox" aria-expanded="false">
+                <button id="modelBtn" class="ctl-btn" type="button" data-i18n-title="modelBtnTitle" aria-haspopup="listbox" aria-expanded="false">
                   <svg class="ui-ico"><use href="#i-model"/></svg><span id="modelBtnLabel" class="ctl-btn-label">…</span><span id="modelTier" class="model-tier hidden"></span>
                   <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
                 </button>
-                <div id="modelMenu" class="ctl-menu hidden" role="listbox" aria-label="选择模型"></div>
+                <div id="modelMenu" class="ctl-menu hidden" role="listbox" data-i18n-aria="modelMenuLabel" aria-label="选择模型"></div>
               </div>
-              <button id="voiceBtn" class="attach-btn voice-btn" title="语音输入：点击后说话，识别结果填入输入框（普通对话 / Agent 模式均可用）" aria-label="语音输入"><svg class="ui-ico"><use href="#i-mic"/></svg></button>
-              <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span>发送</span></button>
+              <button id="voiceBtn" class="attach-btn voice-btn" data-i18n-title="voiceTitle" data-i18n-aria="voiceTitle" title="语音输入：点击后说话，识别结果填入输入框（普通对话 / Agent 模式均可用）" aria-label="语音输入"><svg class="ui-ico"><use href="#i-mic"/></svg></button>
+              <button id="sendBtn" class="send-btn"><svg class="ui-ico"><use href="#i-send"/></svg> <span data-i18n="send">发送</span></button>
             </div>
           </div>
         </div>
         <div class="composer-foot">
-          <button id="continueBtn" class="btn hidden"><svg class="ui-ico"><use href="#i-play"/></svg> 继续上次任务</button>
+          <button id="continueBtn" class="btn hidden"><svg class="ui-ico"><use href="#i-play"/></svg> <span data-i18n="continueTask">继续上次任务</span></button>
           <div id="taskNextActions" class="form-actions" style="padding:0;border:0;margin:0"></div>
-          <div class="composer-hint" id="composerHint">模型会调用本机工具完成任务；写文件、执行命令和操作屏幕前会先征求你的同意。</div>
+          <div class="composer-hint" id="composerHint" data-i18n="composerHint">模型会调用本机工具完成任务；写文件、执行命令和操作屏幕前会先征求你的同意。</div>
         </div>
       </footer>
     </main>
 
-    <div id="panelSplitter" class="panel-splitter" title="拖拽调整面板宽度" aria-hidden="true"></div>
+    <div id="panelSplitter" class="panel-splitter" data-i18n-title="splitterTip" title="拖拽调整面板宽度" aria-hidden="true"></div>
     <aside id="sidePanel" class="side-panel">
       <div class="side-panel-head">
         <div class="side-tabs" id="sideTabs" role="tablist"></div>
         <div class="side-head-actions">
-          <button id="panelMaxToggle" class="icon-btn" title="面板最大化 / 还原（⌘⇧J）" aria-label="面板最大化"><svg class="ui-ico"><use href="#i-maximize"/></svg></button>
-          <button id="sidePanelClose" class="icon-btn" title="收起侧边栏" aria-label="收起面板"><svg class="ui-ico"><use href="#i-side-panel"/></svg></button>
+          <button id="panelMaxToggle" class="icon-btn" data-i18n-title="panelMaxTitle" data-i18n-aria="panelMaxTitle" title="面板最大化 / 还原（⌘⇧J）" aria-label="面板最大化"><svg class="ui-ico"><use href="#i-maximize"/></svg></button>
+          <button id="sidePanelClose" class="icon-btn" data-i18n-title="panelCloseTitle" data-i18n-aria="panelCloseTitle" title="收起侧边栏" aria-label="收起面板"><svg class="ui-ico"><use href="#i-side-panel"/></svg></button>
         </div>
       </div>
       <div id="sidePanes" class="side-panes">
@@ -228,38 +228,38 @@
           <div class="side-cards">
             <button class="side-card" type="button" data-goto="files">
               <span class="sc-ico sc-ico-accent"><svg class="ui-ico"><use href="#i-folder"/></svg></span>
-              <span class="sc-body"><b>工作区文件</b><span>浏览会话工作区的文件</span></span>
+              <span class="sc-body"><b data-i18n="cardFilesTitle">工作区文件</b><span data-i18n="cardFilesSub">浏览会话工作区的文件</span></span>
               <span class="sc-key">⌘P</span>
             </button>
             <div class="side-card term-card" data-goto="terminal" role="button" tabindex="0">
               <span class="sc-ico"><svg class="ui-ico"><use href="#i-terminal"/></svg></span>
               <span class="sc-body">
                 <span class="sc-title-row">
-                  <b>新建终端</b>
-                  <button type="button" class="term-arrow" data-term-arrow title="选择终端类型并直接打开" aria-haspopup="listbox" aria-expanded="false">
+                  <b data-i18n="cardTerminalTitle">新建终端</b>
+                  <button type="button" class="term-arrow" data-term-arrow data-i18n-title="termArrowTitle" aria-haspopup="listbox" aria-expanded="false" title="选择终端类型并直接打开">
                     <svg class="ui-ico model-caret"><use href="#i-chevron-down"/></svg>
                   </button>
                 </span>
-                <span>在会话工作区运行命令</span>
+                <span data-i18n="cardTerminalSub">在会话工作区运行命令</span>
               </span>
               <span class="term-shell-cur" data-term-cur></span>
-              <div class="ctl-menu term-type-menu hidden" role="listbox" aria-label="选择终端类型"></div>
+              <div class="ctl-menu term-type-menu hidden" role="listbox" data-i18n-aria="termTypeMenuLabel" aria-label="选择终端类型"></div>
             </div>
             <button class="side-card" type="button" data-goto="browser">
               <span class="sc-ico"><svg class="ui-ico"><use href="#i-globe"/></svg></span>
-              <span class="sc-body"><b>浏览器</b><span>浏览网页</span></span>
+              <span class="sc-body"><b data-i18n="cardBrowserTitle">浏览器</b><span data-i18n="cardBrowserSub">浏览网页</span></span>
               <span class="sc-key">⌘T</span>
             </button>
             <button class="side-card" type="button" data-goto="more">
               <span class="sc-ico"><svg class="ui-ico"><use href="#i-grid"/></svg></span>
-              <span class="sc-body"><b>更多工具</b><span>其他本机能力入口</span></span>
+              <span class="sc-body"><b data-i18n="cardMoreTitle">更多工具</b><span data-i18n="cardMoreSub">其他本机能力入口</span></span>
             </button>
           </div>
         </section>
 
         <section class="side-pane" data-pane="files">
           <div class="side-pane-toolbar">
-            <button id="fileUpBtn" class="btn btn-mini" title="返回上级目录"><svg class="ui-ico"><use href="#i-chevron-left"/></svg>上级</button>
+            <button id="fileUpBtn" class="btn btn-mini" data-i18n-title="fileUpTitle" title="返回上级目录"><svg class="ui-ico"><use href="#i-chevron-left"/></svg><span data-i18n="fileUp">上级</span></button>
             <span id="fileCwd" class="side-path"></span>
           </div>
           <div id="fileTree" class="file-tree"></div>
@@ -272,9 +272,9 @@
         </section>
         <section class="side-pane side-template" data-template="browser">
           <div class="browser-bar">
-            <input class="browser-url" type="text" autocomplete="off" spellcheck="false" placeholder="输入网址，Enter 打开" />
-            <button class="btn btn-mini browser-go" title="打开">前往</button>
-            <button class="btn btn-mini browser-external" title="在系统浏览器打开">外部打开</button>
+            <input class="browser-url" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="browserUrlPh" placeholder="输入网址，Enter 打开" />
+            <button class="btn btn-mini browser-go" data-i18n-title="go" title="打开"><span data-i18n="go">前往</span></button>
+            <button class="btn btn-mini browser-external" data-i18n-title="externalOpen" title="在系统浏览器打开"><span data-i18n="externalOpen">外部打开</span></button>
           </div>
           <webview class="browser-webview" allowpopups></webview>
         </section>
@@ -286,35 +286,35 @@
   <div id="settingsModal" class="modal-mask hidden">
     <div class="modal modal-settings">
       <div class="modal-head">
-        <h2>模型与设置</h2>
-        <button id="closeSettings" class="icon-btn" title="关闭" aria-label="关闭设置"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <h2 data-i18n="settings">模型与设置</h2>
+        <button id="closeSettings" class="icon-btn" title="关闭" aria-label="关闭设置" data-i18n-title="close" data-i18n-aria="close"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="settings-layout">
-        <nav class="settings-tabs" role="tablist" aria-label="设置分类">
-          <button class="settings-tab active" data-tab="model" data-i18n="tabModel" role="tab" aria-selected="true">模型配置</button>
-          <button class="settings-tab" data-tab="workspace" data-i18n="tabWorkspace" role="tab" aria-selected="false">工作区与行为</button>
-          <button class="settings-tab" data-tab="mcp" data-i18n="tabMcp" role="tab" aria-selected="false">MCP 工具扩展</button>
-          <button class="settings-tab" data-tab="bridge" data-i18n="tabBridge" role="tab" aria-selected="false">Astra Bridge</button>
-          <button class="settings-tab" data-tab="privacy" data-i18n="tabPrivacy" role="tab" aria-selected="false">数据边界</button>
-          <button class="settings-tab" data-tab="logs" data-i18n="tabLogs" role="tab" aria-selected="false">日志与向导</button>
+        <nav class="settings-tabs" role="tablist" data-i18n-aria="settingsTabsLabel" aria-label="设置分类">
+          <button class="settings-tab active" data-tab="model" data-i18n="tabModel" role="tab" aria-selected="true">模型</button>
+          <button class="settings-tab" data-tab="workspace" data-i18n="tabWorkspace" role="tab" aria-selected="false">工作区</button>
+          <button class="settings-tab" data-tab="preferences" data-i18n="tabPreferences" role="tab" aria-selected="false">外观与偏好</button>
+          <button class="settings-tab" data-tab="mcp" data-i18n="tabMcp" role="tab" aria-selected="false">MCP 扩展</button>
+          <button class="settings-tab" data-tab="bridge" data-i18n="tabBridge" role="tab" aria-selected="false">Bridge 接入</button>
+          <button class="settings-tab" data-tab="system" data-i18n="tabSystem" role="tab" aria-selected="false">数据与诊断</button>
         </nav>
         <div class="modal-body settings-body">
           <section class="sec settings-sec active" data-panel="model">
-            <div class="sec-title">模型配置 <span class="sec-sub">API Key 只保存在你本机浏览器里</span></div>
+            <div class="sec-title"><span data-i18n="modelTitle">模型配置</span> <span class="sec-sub" data-i18n="modelSub">API Key 只保存在你本机浏览器里</span></div>
             <div class="recipe-bar">
-              <span class="recipe-label">工作配方</span>
-              <select id="recipeSelect" aria-label="选择工作配方"></select>
-              <button id="recipeApply" class="btn" type="button">套用配方</button>
-              <button id="recipeSave" class="btn" type="button">存为当前配方</button>
-              <button id="recipeDelete" class="btn danger-ghost" type="button">删除配方</button>
+              <span class="recipe-label" data-i18n="recipeLabel">工作配方</span>
+              <select id="recipeSelect" data-i18n-aria="recipeMenuLabel" aria-label="选择工作配方"></select>
+              <button id="recipeApply" class="btn" type="button" data-i18n="recipeApply">套用配方</button>
+              <button id="recipeSave" class="btn" type="button" data-i18n="recipeSave">存为当前配方</button>
+              <button id="recipeDelete" class="btn danger-ghost" type="button" data-i18n="recipeDelete">删除配方</button>
               <span id="recipeStatus" class="pf-hint"></span>
             </div>
             <div id="profileTabs" class="profile-tabs"></div>
             <div class="form-grid">
-              <label>显示名称
-                <input id="pfName" placeholder="例如：DeepSeek" />
+              <label><span data-i18n="pfNameLabel">显示名称</span>
+                <input id="pfName" data-i18n-placeholder="phNameExample" placeholder="例如：DeepSeek" />
               </label>
-              <label>接口类型
+              <label><span data-i18n="pfTypeLabel">接口类型</span>
                 <select id="pfType">
                   <option value="openai">OpenAI 兼容（DeepSeek / 通义 / Kimi / GLM…）</option>
                   <option value="anthropic">Anthropic Claude</option>
@@ -329,148 +329,166 @@
                 <input id="pfApiKey" type="password" placeholder="sk-..." autocomplete="off" />
               </label>
               <div id="copilotAuthBox" class="full copilot-auth hidden">
-                <div class="copilot-auth-title">GitHub Copilot 官方账号接入 <span class="pf-hint">不是本地模型：无需本地代理，授权令牌只保存在本机</span></div>
+                <div class="copilot-auth-title"><span data-i18n="copilotTitle">GitHub Copilot 官方账号接入</span> <span class="pf-hint" data-i18n="copilotSub">不是本地模型：无需本地代理，授权令牌只保存在本机</span></div>
                 <div class="copilot-auth-row">
-                  <button id="copilotLoginBtn" type="button" class="btn primary">使用 GitHub 账号登录</button>
-                  <a id="copilotDeviceLink" class="btn hidden" href="https://github.com/login/device" target="_blank" rel="noopener">打开 GitHub 验证页面</a>
-                  <button id="copilotCopyCode" type="button" class="btn hidden">复制验证码</button>
-                  <span id="copilotAuthMsg" class="pf-hint">点击登录后会在 GitHub 获取授权，自动填入下方令牌</span>
+                  <button id="copilotLoginBtn" type="button" class="btn primary" data-i18n="copilotLogin">使用 GitHub 账号登录</button>
+                  <a id="copilotDeviceLink" class="btn hidden" href="https://github.com/login/device" target="_blank" rel="noopener" data-i18n="copilotOpenDevice">打开 GitHub 验证页面</a>
+                  <button id="copilotCopyCode" type="button" class="btn hidden" data-i18n="copilotCopyCode">复制验证码</button>
+                  <span id="copilotAuthMsg" class="pf-hint" data-i18n="copilotAuthMsg">点击登录后会在 GitHub 获取授权，自动填入下方令牌</span>
                 </div>
                 <div id="copilotDeviceBox" class="copilot-device hidden">
-                  验证码：<code id="copilotUserCode"></code>
-                  <span class="pf-hint">在打开的 GitHub 页面输入验证码并授权；完成后这里会自动显示已登录。</span>
+                  <span data-i18n="copilotCodeLabel">验证码：</span><code id="copilotUserCode"></code>
+                  <span class="pf-hint" data-i18n="copilotCodeHint">在打开的 GitHub 页面输入验证码并授权；完成后这里会自动显示已登录。</span>
                 </div>
                 <details id="copilotProxyBox" class="copilot-proxy">
-                  <summary>网络代理（公司网络访问 GitHub 需要代理 / 报 407 时填写）</summary>
+                  <summary data-i18n="proxySummary">网络代理（公司网络访问 GitHub 需要代理 / 报 407 时填写）</summary>
                   <div class="copilot-auth-row">
-                    <select id="pfProxyMode" aria-label="代理模式">
+                    <select id="pfProxyMode" data-i18n-aria="proxyModeAria" aria-label="代理模式">
                       <option value="auto">自动（环境变量 / 系统代理）</option>
                       <option value="manual">手动指定代理</option>
                       <option value="direct">直连（不走代理）</option>
                     </select>
-                    <input id="pfProxyUrl" placeholder="http://proxy.corp.com:8080" aria-label="代理地址" />
+                    <input id="pfProxyUrl" placeholder="http://proxy.corp.com:8080" data-i18n-aria="proxyUrlAria" aria-label="代理地址" />
                   </div>
                   <div class="copilot-auth-row">
-                    <input id="pfProxyUser" placeholder="代理账号（域账号：DOMAIN\用户名）" aria-label="代理账号" />
-                    <input id="pfProxyPass" type="password" placeholder="代理密码（407 认证需要）" aria-label="代理密码" />
+                    <input id="pfProxyUser" data-i18n-placeholder="phProxyUser" placeholder="代理账号（域账号：DOMAIN\用户名）" data-i18n-aria="proxyUserAria" aria-label="代理账号" />
+                    <input id="pfProxyPass" type="password" data-i18n-placeholder="phProxyPass" placeholder="代理密码（407 认证需要）" data-i18n-aria="proxyPassAria" aria-label="代理密码" />
                   </div>
                   <div class="copilot-auth-row">
-                    <button id="pfProxySave" type="button" class="btn">保存代理设置</button>
-                    <button id="pfProxyTest" type="button" class="btn">测试代理连通</button>
-                    <span id="pfProxyMsg" class="pf-hint">账号密码只存本机 · 支持 Basic / NTLM 域认证</span>
+                    <button id="pfProxySave" type="button" class="btn" data-i18n="proxySave">保存代理设置</button>
+                    <button id="pfProxyTest" type="button" class="btn" data-i18n="proxyTest">测试代理连通</button>
+                    <span id="pfProxyMsg" class="pf-hint" data-i18n="proxyMsg">账号密码只存本机 · 支持 Basic / NTLM 域认证</span>
                   </div>
                 </details>
               </div>
-              <label class="full">模型名称
+              <label class="full"><span data-i18n="pfModelLabel">模型名称</span>
                 <div class="model-pick-row">
                   <input id="pfModel" list="pfModelOptions" placeholder="deepseek-chat" />
-                  <button id="fetchModels" type="button" class="btn">拉取模型列表</button>
+                  <button id="fetchModels" type="button" class="btn" data-i18n="fetchModels">拉取模型列表</button>
                 </div>
-                <select id="pfModelSelect" class="model-pick-select hidden" aria-label="选择接口可用模型"></select>
+                <select id="pfModelSelect" class="model-pick-select hidden" data-i18n-aria="modelPickAria" aria-label="选择接口可用模型"></select>
                 <datalist id="pfModelOptions"></datalist>
-                <span id="modelFetchHint" class="pf-hint">可手动填写模型名，或点「拉取模型列表」获取同一连接下所有可用模型</span>
+                <span id="modelFetchHint" class="pf-hint" data-i18n="modelFetchHint">可手动填写模型名，或点「拉取模型列表」获取同一连接下所有可用模型</span>
               </label>
-              <label>最大输出 Tokens
+              <label><span data-i18n="pfMaxTokens">最大输出 Tokens</span>
                 <input id="pfMaxTokens" type="number" min="256" step="256" placeholder="8192" />
               </label>
-              <label>输入价格（元 / 百万 tokens，可选，用于成本估算）
-                <input id="pfPriceIn" type="number" min="0" step="0.01" placeholder="例如 8" />
+              <label><span data-i18n="pfPriceIn">输入价格（元 / 百万 tokens，可选，用于成本估算）</span>
+                <input id="pfPriceIn" type="number" min="0" step="0.01" data-i18n-placeholder="phPriceIn" placeholder="例如 8" />
               </label>
-              <label>输出价格（元 / 百万 tokens，可选，用于成本估算）
-                <input id="pfPriceOut" type="number" min="0" step="0.01" placeholder="例如 28" />
+              <label><span data-i18n="pfPriceOut">输出价格（元 / 百万 tokens，可选，用于成本估算）</span>
+                <input id="pfPriceOut" type="number" min="0" step="0.01" data-i18n-placeholder="phPriceOut" placeholder="例如 28" />
               </label>
               <label class="check full">
                 <input id="pfVision" type="checkbox" />
-                <span>该模型支持图片输入（截图会作为图片发给模型；纯文本模型请取消勾选，只保留文字说明）</span>
+                <span data-i18n="pfVision">该模型支持图片输入（截图会作为图片发给模型；纯文本模型请取消勾选，只保留文字说明）</span>
               </label>
               <label class="check full">
                 <input id="pfComplex" type="checkbox" />
-                <span>该模型能驾驭复杂编排（子 Agent、异步子流程、批量工具编排；弱模型请取消勾选，只保留基础工具）</span>
+                <span data-i18n="pfComplex">该模型能驾驭复杂编排（子 Agent、异步子流程、批量工具编排；弱模型请取消勾选，只保留基础工具）</span>
               </label>
             </div>
+            <div class="form-grid" style="margin-top: 14px">
+              <label><span data-i18n="lightProfile">轻量任务模型（可选，简单问题自动路由到它省钱）</span>
+                <select id="setLightProfile"></select>
+              </label>
+              <label class="check" style="align-self: end">
+                <input id="setAutoModelRouting" type="checkbox" /><span data-i18n="autoRouting">按能力自动选择合适模型；当前模型不支持任务能力时自动切换</span>
+              </label>
+            </div>
+            <div class="role-route-box">
+              <div class="sec-title"><span data-i18n="roleTitle">角色路由</span> <span class="sec-sub" data-i18n="roleSub">把一次操作拆成五个角色；默认路径走本地规则，不额外烧 token</span></div>
+              <div class="role-route-grid">
+                <div class="role-item"><b data-i18n="roleBrainName">Brain（必填）</b><span data-i18n="roleBrainDesc">主模型，读目标与截图规划下一步</span><em data-i18n="roleBrainNote">顶栏当前模型</em></div>
+                <div class="role-item"><b>Decide</b><span data-i18n="roleDecideDesc">风险/可执行性判断</span><em data-i18n="roleDecideNote">本地规则 + 语义审批；Skydive 可另配决策模型</em></div>
+                <div class="role-item"><b>Motor</b><span data-i18n="roleMotorDesc">把目标变成鼠标键盘动作</span><em data-i18n="roleMotorNote">确定性技能注册表优先，命中即直达</em></div>
+                <div class="role-item"><b>Verify</b><span data-i18n="roleVerifyDesc">检查动作是否改变了预期状态</span><em data-i18n="roleVerifyNote">控件树 / DOM / OCR 坐标复核，本地完成</em></div>
+                <div class="role-item"><b>Speech</b><span data-i18n="roleSpeechDesc">语音转文字</span><em data-i18n="roleSpeechNote">Apple / Whisper / Windows 本地识别</em></div>
+              </div>
+              <p class="role-route-note" data-i18n="roleNote">这些角色由「轻量任务模型」「按能力自动路由」以及 Skydive 面板的「决策模型」共同决定，无需重复配置。默认路径（Decide/Motor/Verify）优先本地规则，只有 Brain 必须调用模型。</p>
+            </div>
             <div class="form-actions settings-actions">
-              <button id="saveProfile" class="btn primary">保存配置</button>
-              <button id="testProfile" class="btn">测试连接</button>
-              <button id="deleteProfile" class="btn danger-ghost">删除</button>
+              <button id="saveProfile" class="btn primary" data-i18n="saveProfile">保存配置</button>
+              <button id="testProfile" class="btn" data-i18n="testProfile">测试连接</button>
+              <button id="deleteProfile" class="btn danger-ghost" data-i18n="deleteProfile">删除</button>
               <span id="testResult" class="test-result"></span>
             </div>
             <div class="add-row">
               <select id="presetSelect"></select>
-              <button id="addProfile" class="btn">＋ 按预设添加</button>
+              <button id="addProfile" class="btn" data-i18n="addPreset">＋ 按预设添加</button>
             </div>
           </section>
 
           <section class="sec settings-sec" data-panel="workspace">
-            <div class="sec-title">工作区与行为</div>
-            <label class="full">工作目录（Agent 执行命令、读写文件的默认目录）
-              <input id="setWorkspace" placeholder="例如 D:\\projects\\demo 或 /Users/xxx/work" />
+            <div class="sec-title" data-i18n="wsPanelTitle">工作区</div>
+            <label class="full"><span data-i18n="wsDirLabel">工作目录（Agent 执行命令、读写文件的默认目录）</span>
+              <input id="setWorkspace" data-i18n-placeholder="wsDirPh" placeholder="例如 D:\\projects\\demo 或 /Users/xxx/work" />
             </label>
-            <label class="full">系统提示词补充（可选）
-              <textarea id="setSystemExtra" rows="3" placeholder="例如：所有回答都用中文；写代码时优先用 TypeScript…"></textarea>
+            <label class="full"><span data-i18n="systemExtraLabel">系统提示词补充（可选）</span>
+              <textarea id="setSystemExtra" rows="3" data-i18n-placeholder="systemExtraPh" placeholder="例如：所有回答都用中文；写代码时优先用 TypeScript…"></textarea>
             </label>
-            <div class="behavior-row">
-              <label>单次任务最大工具轮数
-                <input id="setMaxRounds" type="number" min="1" max="60" />
-              </label>
-              <label>上下文自动压缩阈值（字符数）
+            <div class="form-grid">
+              <label><span data-i18n="compressLabel">上下文自动压缩阈值（字符数）</span>
                 <input id="setCompressChars" type="number" min="8000" step="1000" />
               </label>
-              <label>轻量任务模型（可选，简单问题自动路由到它省钱）
-                <select id="setLightProfile"></select>
-              </label>
-              <label>任务时间预算（秒，超时暂停并总结）
-                <input id="setTaskTimeLimit" type="number" min="30" max="7200" step="30" />
-              </label>
-              <label>任务成本预算（元，0 表示不限）
-                <input id="setTaskCostLimit" type="number" min="0" step="0.01" />
-              </label>
-              <label class="check full"><input id="setAutoModelRouting" type="checkbox" /><span>按视觉、工具调用、代码、长上下文、成本与延迟自动选择合适模型；当前模型不支持任务能力时自动切换</span></label>
             </div>
-            <div class="behavior-row" style="margin-top: 12px">
-              <label>界面语言（渐进式覆盖，未收录文案仍显示中文）
+            <div class="form-grid" style="margin-top: 12px">
+              <label class="full"><span data-i18n="blacklistLabel">命令黑名单（每行一条，命令里包含该片段就拒绝执行）</span>
+                <textarea id="setCmdBlacklist" rows="2" data-i18n-placeholder="phBlacklist" placeholder="例如：rm -rf&#10;format"></textarea>
+              </label>
+              <label class="full"><span data-i18n="whitelistLabel">自动放行的命令前缀（每行一条，匹配的命令不再逐条询问；仅对 run_command 生效）</span>
+                <textarea id="setCmdWhitelist" rows="2" data-i18n-placeholder="phWhitelist" placeholder="例如：git status&#10;npm test"></textarea>
+              </label>
+              <label class="full"><span data-i18n="memoryLabel">项目记忆 AGENTS.md（保存在当前工作目录，每次对话自动作为长期记忆发给模型）</span>
+                <textarea id="setMemory" rows="3" data-i18n-placeholder="memoryPh" placeholder="例如：这个项目用 Node 18，不要引入第三方依赖；回答用中文…"></textarea>
+              </label>
+            </div>
+            <div class="form-actions settings-actions">
+              <button id="saveSettings" class="btn primary js-save-settings" type="button" data-i18n="saveSettings">保存设置</button>
+              <button id="saveMemory" class="btn" data-i18n="saveMemory">保存项目记忆</button>
+              <span id="memoryStatus" class="test-result"></span>
+            </div>
+          </section>
+
+          <section class="sec settings-sec" data-panel="preferences">
+            <div class="sec-title" data-i18n="prefTitle">外观与偏好</div>
+            <div class="form-grid">
+              <label><span data-i18n="localeLabel">界面语言（渐进式覆盖，未收录文案仍显示中文）</span>
                 <select id="setLocale">
                   <option value="zh-CN">简体中文</option>
                   <option value="en">English</option>
                 </select>
               </label>
-            </div>
-            <div class="role-route-box">
-              <div class="sec-title">角色路由 <span class="sec-sub">把一次操作拆成五个角色；默认路径走本地规则，不额外烧 token</span></div>
-              <div class="role-route-grid">
-                <div class="role-item"><b>Brain（必填）</b><span>主模型，读目标与截图规划下一步</span><em>顶栏当前模型</em></div>
-                <div class="role-item"><b>Decide</b><span>风险/可执行性判断</span><em>本地规则 + 语义审批；Skydive 可另配决策模型</em></div>
-                <div class="role-item"><b>Motor</b><span>把目标变成鼠标键盘动作</span><em>确定性技能注册表优先，命中即直达</em></div>
-                <div class="role-item"><b>Verify</b><span>检查动作是否改变了预期状态</span><em>控件树 / DOM / OCR 坐标复核，本地完成</em></div>
-                <div class="role-item"><b>Speech</b><span>语音转文字</span><em>Apple / Whisper / Windows 本地识别</em></div>
-              </div>
-              <p class="role-route-note">这些角色由上面的「轻量任务模型」「按能力自动路由」以及 Skydive 面板的「决策模型」共同决定，无需重复配置。默认路径（Decide/Motor/Verify）优先本地规则，只有 Brain 必须调用模型。</p>
-            </div>
-            <div class="form-grid" style="margin-top: 12px">
-              <label class="full">命令黑名单（每行一条，命令里包含该片段就拒绝执行）
-                <textarea id="setCmdBlacklist" rows="2" placeholder="例如：rm -rf&#10;format"></textarea>
+              <label><span data-i18n="themeLabel">外观主题</span>
+                <select id="setTheme" data-i18n-aria="themeLabel" aria-label="外观主题">
+                  <option value="dark">深色</option>
+                  <option value="light">亮色</option>
+                  <option value="sand">暖沙护眼</option>
+                </select>
               </label>
-              <label class="full">自动放行的命令前缀（每行一条，匹配的命令不再逐条询问；仅对 run_command 生效）
-                <textarea id="setCmdWhitelist" rows="2" placeholder="例如：git status&#10;npm test"></textarea>
+              <label><span data-i18n="maxRounds">单次任务最大工具轮数</span>
+                <input id="setMaxRounds" type="number" min="1" max="60" />
               </label>
-              <label class="full">项目记忆 AGENTS.md（保存在当前工作目录，每次对话自动作为长期记忆发给模型）
-                <textarea id="setMemory" rows="3" placeholder="例如：这个项目用 Node 18，不要引入第三方依赖；回答用中文…"></textarea>
+              <label><span data-i18n="timeLimit">任务时间预算（秒，超时暂停并总结）</span>
+                <input id="setTaskTimeLimit" type="number" min="30" max="7200" step="30" />
+              </label>
+              <label><span data-i18n="costLimit">任务成本预算（元，0 表示不限）</span>
+                <input id="setTaskCostLimit" type="number" min="0" step="0.01" />
               </label>
             </div>
             <div class="form-actions settings-actions">
-              <button id="saveSettings" class="btn primary">保存设置</button>
-              <button id="saveMemory" class="btn">保存项目记忆</button>
-              <span id="memoryStatus" class="test-result"></span>
+              <button class="btn primary js-save-settings" type="button" data-i18n="saveSettings">保存设置</button>
             </div>
           </section>
 
           <section class="sec settings-sec" data-panel="mcp">
-            <div class="sec-title">MCP 工具扩展 <span class="sec-sub">接入本地 MCP Server（stdio），保存后立即生效</span></div>
-            <label class="full">MCP 配置（JSON，格式：{"servers":{"名称":{"command":"命令","args":["参数"],"env":{}}}}）
+            <div class="sec-title"><span data-i18n="mcpTitle">MCP 工具扩展</span> <span class="sec-sub" data-i18n="mcpSub">接入本地 MCP Server（stdio），保存后立即生效</span></div>
+            <label class="full"><span data-i18n="mcpConfigLabel">MCP 配置（JSON，格式：{"servers":{"名称":{"command":"命令","args":["参数"],"env":{}}}}）</span>
               <textarea id="setMcpConfig" rows="5" spellcheck="false" placeholder='{"servers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/path"]}}}'></textarea>
             </label>
             <div class="form-actions settings-actions">
-              <button id="saveMcp" class="btn primary">保存并启动</button>
-              <button id="reloadMcp" class="btn">重新加载</button>
+              <button id="saveMcp" class="btn primary" data-i18n="saveMcp">保存并启动</button>
+              <button id="reloadMcp" class="btn" data-i18n="reloadMcp">重新加载</button>
               <span id="mcpStatus" class="test-result"></span>
             </div>
             <div class="form-actions">
@@ -479,141 +497,139 @@
           </section>
 
           <section class="sec settings-sec" data-panel="bridge">
-            <div class="sec-title">Astra Bridge <span class="sec-sub">给 Claude Code / 豆包工作 / WorkBuddy / TRAE / DeepSeek 等任意 MCP Agent 提供本地电脑操作能力</span></div>
+            <div class="sec-title"><span data-i18n="bridgeTitle">Astra Bridge</span> <span class="sec-sub" data-i18n="bridgeSub">给 Claude Code / 豆包工作 / WorkBuddy / TRAE / DeepSeek 等任意 MCP Agent 提供本地电脑操作能力</span></div>
             <div id="bridgeStatusCard" class="bridge-status-card">
               <div class="bridge-status-head">
-                <span id="bridgePill" class="bridge-pill">检查中…</span>
-                <span id="bridgeSummary" class="bridge-summary">正在读取 Astra Bridge 状态…</span>
+                <span id="bridgePill" class="bridge-pill" data-i18n="bridgeChecking">检查中…</span>
+                <span id="bridgeSummary" class="bridge-summary" data-i18n="bridgeReading">正在读取 Astra Bridge 状态…</span>
               </div>
               <div id="bridgeChecks" class="bridge-checks"></div>
             </div>
             <div class="form-grid" style="margin-top: 12px">
               <label class="check full">
                 <input id="brEnabled" type="checkbox" />
-                <span>随 Astra 工作台自动启动 Astra Bridge（关闭后不随应用启动，也可手动运行 start-bridge 脚本）</span>
+                <span data-i18n="brEnabled">随 Astra 工作台自动启动 Astra Bridge（关闭后不随应用启动，也可手动运行 start-bridge 脚本）</span>
               </label>
               <label class="check">
                 <input id="brReadOnly" type="checkbox" />
-                <span>只读模式（只允许 observe / verify，阻止任何实际操作）</span>
+                <span data-i18n="brReadOnly">只读模式（只允许 observe / verify，阻止任何实际操作）</span>
               </label>
               <label class="check">
                 <input id="brApproval" type="checkbox" />
-                <span>危险动作审批（退出、关闭窗口等按键需在 act 传 approve:true）</span>
+                <span data-i18n="brApproval">危险动作审批（退出、关闭窗口等按键需在 act 传 approve:true）</span>
               </label>
               <label class="check full">
                 <input id="brPhysicalConfirm" type="checkbox" />
-                <span>本地物理确认硬隔离（开启后，危险操作只能在本机 Astra 界面批准，外部 Agent 持 token 也不能代批）</span>
+                <span data-i18n="brPhysicalConfirm">本地物理确认硬隔离（开启后，危险操作只能在本机 Astra 界面批准，外部 Agent 持 token 也不能代批）</span>
               </label>
-              <label>监听地址
+              <label><span data-i18n="brHostLabel">监听地址</span>
                 <input id="brHost" placeholder="127.0.0.1" />
               </label>
-              <label>端口
+              <label><span data-i18n="brPortLabel">端口</span>
                 <input id="brPort" type="number" min="1024" max="65535" placeholder="18791" />
               </label>
-              <label>访问 Token（可选，留空表示本机免 Token）
-                <input id="brToken" type="password" placeholder="设置后客户端需带 Authorization: Bearer <token>" autocomplete="off" />
+              <label><span data-i18n="brTokenLabel">访问 Token（可选，留空表示本机免 Token）</span>
+                <input id="brToken" type="password" data-i18n-placeholder="brTokenPh" placeholder="设置后客户端需带 Authorization: Bearer <token>" autocomplete="off" />
               </label>
-              <label>审计日志上限（MB）
+              <label><span data-i18n="brAuditLabel">审计日志上限（MB）</span>
                 <input id="brAuditMb" type="number" min="1" max="100" placeholder="5" />
               </label>
-              <label>工具暴露档位
+              <label><span data-i18n="brToolProfile">工具暴露档位</span>
                 <select id="brToolProfile">
                   <option value="full">完整（61 个工具，默认）</option>
                   <option value="core">核心（6 个：observe/act/status/resume/stop/overlay）</option>
                 </select>
-                <span class="pf-hint">核心档只向外部 Agent 暴露 6 个主工具，降低选择成本；调用仍可用全部能力。</span>
+                <span class="pf-hint" data-i18n="bpCoreHint">核心档只向外部 Agent 暴露 6 个主工具，降低选择成本；调用仍可用全部能力。</span>
               </label>
             </div>
             <div class="form-actions settings-actions">
-              <button id="brSave" class="btn primary">保存并应用</button>
-              <button id="brRefresh" class="btn">刷新状态</button>
-              <button id="brRestart" class="btn">重启服务</button>
-              <button id="brStop" class="btn danger-ghost">全局停止</button>
-              <button id="brResume" class="btn">恢复</button>
-              <button id="brCancel" class="btn">取消当前操作</button>
+              <button id="brSave" class="btn primary" data-i18n="bridgeSave">保存并应用</button>
+              <button id="brRefresh" class="btn" data-i18n="bridgeRefresh">刷新状态</button>
+              <button id="brRestart" class="btn" data-i18n="bridgeRestart">重启服务</button>
+              <button id="brStop" class="btn danger-ghost" data-i18n="bridgeStop">全局停止</button>
+              <button id="brResume" class="btn" data-i18n="bridgeResume">恢复</button>
+              <button id="brCancel" class="btn" data-i18n="bridgeCancel">取消当前操作</button>
               <span id="brMsg" class="test-result"></span>
             </div>
 
-            <div class="sec-title" style="margin-top: 18px">客户端接入配置 <span class="sec-sub">MCP 端点：<code id="brEndpoint">http://127.0.0.1:18791/mcp</code></span></div>
+            <div class="sec-title" style="margin-top: 18px"><span data-i18n="bridgeClientTitle">客户端接入配置</span> <span class="sec-sub"><span data-i18n="bridgeEndpointLabel">MCP 端点：</span><code id="brEndpoint">http://127.0.0.1:18791/mcp</code></span></div>
             <div class="bridge-client-row">
               <select id="brClientSelect"></select>
-              <button id="brCopyHttp" class="btn">复制 HTTP 配置</button>
-              <button id="brCopyStdio" class="btn">复制 stdio 配置</button>
-              <button id="brCopyUrl" class="btn">复制端点 URL</button>
+              <button id="brCopyHttp" class="btn" data-i18n="bridgeCopyHttp">复制 HTTP 配置</button>
+              <button id="brCopyStdio" class="btn" data-i18n="bridgeCopyStdio">复制 stdio 配置</button>
+              <button id="brCopyUrl" class="btn" data-i18n="bridgeCopyUrl">复制端点 URL</button>
             </div>
-            <pre id="brClientCfg" class="audit-pre bridge-pre">加载中…</pre>
+            <pre id="brClientCfg" class="audit-pre bridge-pre" data-i18n="loading">加载中…</pre>
             <div id="brClientNote" class="bridge-note"></div>
 
-            <div class="sec-title" style="margin-top: 18px">最近调用审计 <span class="sec-sub">observe / act / control 全部写入本地日志</span></div>
+            <div class="sec-title" style="margin-top: 18px"><span data-i18n="bridgeAuditTitle">最近调用审计</span> <span class="sec-sub" data-i18n="bridgeAuditSub">observe / act / control 全部写入本地日志</span></div>
             <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-              <button id="brLoadAudit" class="btn">查看最近调用日志</button>
+              <button id="brLoadAudit" class="btn" data-i18n="bridgeLoadAudit">查看最近调用日志</button>
               <span id="brAuditPath" class="test-result"></span>
             </div>
             <pre id="brAuditLog" class="audit-pre hidden"></pre>
           </section>
 
-          <section class="sec settings-sec" data-panel="logs">
-            <div class="settings-stack">
+          <section class="sec settings-sec" data-panel="system">
+            <div class="sec-title"><span data-i18n="privacyTitle">数据边界</span> <span class="sec-sub" data-i18n="privacySub">每种运行模式，哪些数据离开本机、发往哪里</span></div>
+            <p class="privacy-lead"><span data-i18n="privacyLead1">服务只监听</span> <code>127.0.0.1</code> <span data-i18n="privacyLead2">并校验 Host / Origin / Content-Type；API Key 与对话记录只保存在本机浏览器。下表按运行模式列出可能被发送到外部的数据，便于你判断隐私边界。</span></p>
+            <div class="privacy-table-wrap">
+              <table class="privacy-table">
+                <thead>
+                  <tr><th data-i18n="privacyHdrMode">运行模式</th><th data-i18n="privacyHdrData">离开本机的数据</th><th data-i18n="privacyHdrDest">发送去向</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td data-i18n="pr1Mode">模型与设置 / 自检 / 诊断</td><td data-i18n="pr1Data">仅对已配置端点做连通探测，不发送屏幕或对话内容</td><td data-i18n="pr1Dest">仅本机</td></tr>
+                  <tr><td data-i18n="pr2Mode">本地 Ollama（若配置）</td><td data-i18n="pr2Data">提示词、截图（如开启视觉）、文档文本</td><td><code>127.0.0.1</code> <span data-i18n="pr2Dest1">或局域网地址，可完全离线</span></td></tr>
+                  <tr><td data-i18n="pr3Mode">回合制 API（DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）</td><td data-i18n="pr3Data">对话文本、工具调用结果、按需截图（仅视觉模型）、文档片段</td><td data-i18n="pr3Dest">你在模型配置里填写的 Base URL</td></tr>
+                  <tr><td data-i18n="pr4Mode">Anthropic Claude / Google Gemini</td><td data-i18n="pr4Data">同上，按各自协议发送</td><td data-i18n="pr4Dest">对应厂商官方接口</td></tr>
+                  <tr><td data-i18n="pr5Mode">GitHub Copilot（账号授权）</td><td data-i18n="pr5Data">对话文本与代码上下文；授权令牌只保存在本机</td><td data-i18n="pr5Dest">GitHub Copilot 官方接口</td></tr>
+                  <tr><td data-i18n="pr6Mode">Skydive 语音（全双工）</td><td data-i18n="pr6Data">麦克风音频、周期性画面、控件树/DOM 文本</td><td data-i18n="pr6Dest">当前所选模型接口</td></tr>
+                  <tr><td data-i18n="pr7Mode">Astra Bridge 外部调用</td><td data-i18n="pr7Data">由外部客户端提交的指令与返回的屏幕/操作结果</td><td><code>127.0.0.1:18791</code> <span data-i18n="pr7Dest1">（可配 token 鉴权）</span></td></tr>
+                  <tr><td data-i18n="pr8Mode">联网搜索 / 抓网页</td><td data-i18n="pr8Data">搜索关键词、目标 URL</td><td data-i18n="pr8Dest">DuckDuckGo / 目标网站</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="privacy-note" data-i18n="privacyNote">说明：截图不落盘（临时文件用完即删）；含密码控件的截图不返回、密码值自动打码；可在工作区设置里开启「私有模式」进一步限制屏幕采集范围。数据边界由你在模型配置里选择的端点决定，本表仅作披露，不改动任何行为。</p>
+
+            <div class="settings-stack" style="margin-top: 18px">
               <div>
-                <div class="sec-title">关于与更新 <span class="sec-sub">当前版本 <span id="aboutVersion">—</span></span></div>
+                <div class="sec-title"><span data-i18n="aboutTitle">关于与更新</span> <span class="sec-sub"><span data-i18n="aboutVersionLabel">当前版本</span> <span id="aboutVersion">—</span></span></div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-                  <button id="checkUpdateBtn" class="btn" type="button">检查更新</button>
+                  <button id="checkUpdateBtn" class="btn" type="button" data-i18n="checkUpdate">检查更新</button>
                 </div>
               </div>
               <div>
-                <div class="sec-title">操作日志与导出</div>
+                <div class="sec-title" data-i18n="logTitle">操作日志与导出</div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-                  <button id="loadAudit" class="btn">查看最近操作日志</button>
-                  <button id="exportMd" class="btn">导出当前对话 Markdown</button>
-                  <button id="exportJson" class="btn">导出 JSON</button>
+                  <button id="loadAudit" class="btn" data-i18n="loadAudit">查看最近操作日志</button>
+                  <button id="exportMd" class="btn" data-i18n="exportMd">导出当前对话 Markdown</button>
+                  <button id="exportJson" class="btn" data-i18n="exportJson">导出 JSON</button>
                 </div>
                 <pre id="auditLog" class="audit-pre hidden"></pre>
               </div>
               <div>
-                <div class="sec-title">用量账本 <span class="sec-sub">按天累计的 token 与成本，落盘在本机 data/usage.jsonl</span></div>
+                <div class="sec-title"><span data-i18n="usageTitle">用量账本</span> <span class="sec-sub" data-i18n="usageSub">按天累计的 token 与成本，落盘在本机 data/usage.jsonl</span></div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-                  <button id="loadUsage" class="btn">查看用量账本</button>
+                  <button id="loadUsage" class="btn" data-i18n="loadUsage">查看用量账本</button>
                 </div>
                 <pre id="usageLog" class="usage-pre hidden"></pre>
               </div>
               <div>
-                <div class="sec-title">首次设置向导 <span class="sec-sub">模型 · 权限 · 语音 · 屏幕范围，可随时重新走一遍</span></div>
+                <div class="sec-title"><span data-i18n="onboardTitle">首次设置向导</span> <span class="sec-sub" data-i18n="onboardSub">模型 · 权限 · 语音 · 屏幕范围，可随时重新走一遍</span></div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-                  <button id="runOnboardBtn" class="btn">重新运行首次设置向导</button>
+                  <button id="runOnboardBtn" class="btn" data-i18n="rerunOnboard">重新运行首次设置向导</button>
                 </div>
               </div>
               <div>
-                <div class="sec-title">统一运行诊断 <span class="sec-sub">屏幕 · 多屏/窗口 · 权限 · 语音 · 截图/OCR · 本地服务</span></div>
+                <div class="sec-title"><span data-i18n="diagTitle">统一运行诊断</span> <span class="sec-sub" data-i18n="diagSub">屏幕 · 多屏/窗口 · 权限 · 语音 · 截图/OCR · 本地服务</span></div>
                 <div class="form-actions" style="margin-top: 0; padding-top: 0; border-top: none">
-                  <button id="runDiagnostics" class="btn">读取持续自检</button>
-                  <button id="deepDiagnostics" class="btn primary">运行真实截图/权限检查</button>
+                  <button id="runDiagnostics" class="btn" data-i18n="readSelfCheck">读取持续自检</button>
+                  <button id="deepDiagnostics" class="btn primary" data-i18n="runDiagnostics">运行真实截图/权限检查</button>
                 </div>
-                <pre id="diagnosticsOut" class="audit-pre">尚未读取</pre>
+                <pre id="diagnosticsOut" class="audit-pre" data-i18n="diagnosticsEmpty">尚未读取</pre>
               </div>
             </div>
-          </section>
-
-          <section class="sec settings-sec" data-panel="privacy">
-            <div class="sec-title">数据边界 <span class="sec-sub">每种运行模式，哪些数据离开本机、发往哪里</span></div>
-            <p class="privacy-lead">服务只监听 <code>127.0.0.1</code> 并校验 Host / Origin / Content-Type；API Key 与对话记录只保存在本机浏览器。下表按运行模式列出可能被发送到外部的数据，便于你判断隐私边界。</p>
-            <div class="privacy-table-wrap">
-              <table class="privacy-table">
-                <thead>
-                  <tr><th>运行模式</th><th>离开本机的数据</th><th>发送去向</th></tr>
-                </thead>
-                <tbody>
-                  <tr><td>模型与设置 / 自检 / 诊断</td><td>仅对已配置端点做连通探测，不发送屏幕或对话内容</td><td>仅本机</td></tr>
-                  <tr><td>本地 Ollama（若配置）</td><td>提示词、截图（如开启视觉）、文档文本</td><td><code>127.0.0.1</code> 或局域网地址，可完全离线</td></tr>
-                  <tr><td>回合制 API（DeepSeek / 通义 / Kimi / GLM / OpenAI 兼容）</td><td>对话文本、工具调用结果、按需截图（仅视觉模型）、文档片段</td><td>你在模型配置里填写的 Base URL</td></tr>
-                  <tr><td>Anthropic Claude / Google Gemini</td><td>同上，按各自协议发送</td><td>对应厂商官方接口</td></tr>
-                  <tr><td>GitHub Copilot（账号授权）</td><td>对话文本与代码上下文；授权令牌只保存在本机</td><td>GitHub Copilot 官方接口</td></tr>
-                  <tr><td>Skydive 语音（全双工）</td><td>麦克风音频、周期性画面、控件树/DOM 文本</td><td>当前所选模型接口</td></tr>
-                  <tr><td>Astra Bridge 外部调用</td><td>由外部客户端提交的指令与返回的屏幕/操作结果</td><td><code>127.0.0.1:18791</code>（可配 token 鉴权）</td></tr>
-                  <tr><td>联网搜索 / 抓网页</td><td>搜索关键词、目标 URL</td><td>DuckDuckGo / 目标网站</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <p class="privacy-note">说明：截图不落盘（临时文件用完即删）；含密码控件的截图不返回、密码值自动打码；可在工作区设置里开启「私有模式」进一步限制屏幕采集范围。数据边界由你在模型配置里选择的端点决定，本表仅作披露，不改动任何行为。</p>
           </section>
         </div>
       </div>
@@ -623,14 +639,30 @@
   <div id="feedbackModal" class="modal-mask hidden">
     <div class="modal modal-feedback">
       <div class="modal-head">
-        <h2>反馈 · Feedback</h2>
-        <button id="closeFeedback" class="icon-btn" aria-label="关闭反馈"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <h2 data-i18n="feedbackTitle">反馈</h2>
+        <button id="closeFeedback" class="icon-btn" data-i18n-aria="closeFeedbackAria" data-i18n-title="close" aria-label="关闭反馈"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="modal-body">
-        <textarea id="feedbackText" rows="6" placeholder="描述遇到的问题或建议，可附上对话标题与复现步骤…"></textarea>
+        <textarea id="feedbackText" rows="6" data-i18n-placeholder="feedbackPlaceholder" placeholder="描述遇到的问题或建议，可附上对话标题与复现步骤…"></textarea>
         <div class="form-actions">
-          <button id="feedbackCopy" class="btn" type="button">复制反馈</button>
-          <button id="feedbackSubmit" class="btn primary" type="button">保存到本地</button>
+          <button id="feedbackCopy" class="btn" type="button" data-i18n="feedbackCopy">复制反馈</button>
+          <button id="feedbackSubmit" class="btn primary" type="button" data-i18n="feedbackSubmit">保存到本地</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="promptModal" class="modal-mask hidden">
+    <div class="modal modal-prompt">
+      <div class="modal-head">
+        <h2 id="promptTitle"></h2>
+        <button id="promptCancel" class="icon-btn" type="button" data-i18n-aria="close" aria-label="关闭"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <input id="promptInput" type="text" autocomplete="off" spellcheck="false" />
+        <div class="form-actions">
+          <button id="promptNo" class="btn" type="button" data-i18n="cancel">取消</button>
+          <button id="promptYes" class="btn primary" type="button" data-i18n="confirm">确定</button>
         </div>
       </div>
     </div>
@@ -639,16 +671,16 @@
   <div id="updateModal" class="modal-mask hidden">
     <div class="modal modal-update">
       <div class="modal-head">
-        <h2>发现新版本</h2>
-        <button id="closeUpdate" class="icon-btn" aria-label="关闭更新提示"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <h2 data-i18n="updateTitle">发现新版本</h2>
+        <button id="closeUpdate" class="icon-btn" data-i18n-aria="closeUpdate" aria-label="关闭更新提示"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="modal-body">
         <div class="update-ver">v<span id="updateVersion"></span></div>
         <div id="updateNotes" class="update-notes"></div>
         <div class="form-actions">
-          <button id="updateIgnore" class="btn" type="button">忽略此版本</button>
-          <button id="updateLater" class="btn" type="button">稍后</button>
-          <button id="updateGo" class="btn primary" type="button">立即更新</button>
+          <button id="updateIgnore" class="btn" type="button" data-i18n="updateIgnore">忽略此版本</button>
+          <button id="updateLater" class="btn" type="button" data-i18n="updateLater">稍后</button>
+          <button id="updateGo" class="btn primary" type="button" data-i18n="updateGo">立即更新</button>
         </div>
       </div>
     </div>
@@ -659,41 +691,41 @@
       <div class="sd-main-body">
       <div class="sd-head">
         <div>
-          <div class="sd-title"><img src="/icon-192.png?v=0.8.2" alt="" class="sd-title-icon" /> Skydive 模式 <span class="sd-badge">四期 · 全功能</span></div>
-          <div class="sd-sub">流式语音与流式动作 · 本地快速通道 · 双重复核 · 高风险审批 · 用户接管 · 回放与预览</div>
+          <div class="sd-title"><img src="/icon-192.png?v=0.8.2" alt="" class="sd-title-icon" /> <span data-i18n="sdTitle">Skydive 模式</span> <span class="sd-badge" data-i18n="sdBadge">四期 · 全功能</span></div>
+          <div class="sd-sub" data-i18n="sdSub">流式语音与流式动作 · 本地快速通道 · 双重复核 · 高风险审批 · 用户接管 · 回放与预览</div>
         </div>
-        <button id="sdClose" class="icon-btn" title="关闭" aria-label="关闭 Skydive"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <button id="sdClose" class="icon-btn" data-i18n-title="close" data-i18n-aria="closeSkydiveAria" title="关闭" aria-label="关闭 Skydive"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="sd-hint">
         <ul>
-          <li>AI 会直接模拟鼠标键盘执行任务，主窗口自动最小化。</li>
+          <li data-i18n="sdHint1">AI 会直接模拟鼠标键盘执行任务，主窗口自动最小化。</li>
           <li id="sdShortcutHint"><b>急停：Ctrl + Shift + Space</b> · <b>暂停/继续：Ctrl + Shift + P</b> · <b>语音/插话 PTT：Ctrl + Shift + U</b></li>
-          <li>请选择支持图片输入的视觉模型；首次使用语音输入时，系统可能会请求麦克风或语音识别权限。</li>
+          <li data-i18n="sdHint3">请选择支持图片输入的视觉模型；首次使用语音输入时，系统可能会请求麦克风或语音识别权限。</li>
         </ul>
       </div>
       <div id="sdPerm" class="sd-perm hidden">
-        <div id="sdPermTitle" class="sd-perm-title">当前系统权限提示</div>
+        <div id="sdPermTitle" class="sd-perm-title" data-i18n="sdPermTitle">当前系统权限提示</div>
         <div id="sdPermText" class="sd-perm-text"></div>
         <div class="sd-perm-actions">
-          <button id="sdPermScreen" class="btn">打开「屏幕录制」设置</button>
-          <button id="sdPermAx" class="btn hidden">打开「辅助功能」设置</button>
-          <button id="sdPermGrant" class="btn primary hidden">请求屏幕录制权限</button>
-          <button id="sdPermRelaunch" class="btn">重启应用</button>
-          <button id="sdPermRecheck" class="btn">重新检测</button>
+          <button id="sdPermScreen" class="btn" data-i18n="sdPermScreen">打开「屏幕录制」设置</button>
+          <button id="sdPermAx" class="btn hidden" data-i18n="sdPermAx">打开「辅助功能」设置</button>
+          <button id="sdPermGrant" class="btn primary hidden" data-i18n="sdPermGrant">请求屏幕录制权限</button>
+          <button id="sdPermRelaunch" class="btn" data-i18n="sdPermRelaunch">重启应用</button>
+          <button id="sdPermRecheck" class="btn" data-i18n="sdPermRecheck">重新检测</button>
         </div>
-        <div id="sdPermTip" class="sd-perm-tip">请在「系统设置 → 隐私与安全性」里完成授权后，<b>完全退出并重新打开应用</b>使权限生效。</div>
+        <div id="sdPermTip" class="sd-perm-tip"><span data-i18n="sdPermTip1">请在「系统设置 → 隐私与安全性」里完成授权后，</span><b data-i18n="sdPermTip2">完全退出并重新打开应用</b> <span data-i18n="sdPermTip3">使权限生效。</span></div>
       </div>
       <div class="sd-opts">
-        <label class="sd-chk" title="把屏幕上的文字及坐标喂给模型，并支持按文字点击（需要截图；文本感知模式下自动跳过）"><input type="checkbox" id="sdOcrChk" checked /> OCR 文字定位</label>
-        <label class="sd-chk" title="开始、完成或出错时用系统语音播报"><input type="checkbox" id="sdSpeakChk" checked /> 语音播报</label>
-        <label class="sd-chk" title="自动按需：先用控件树/DOM，文字信息不足、操作失败或模型请求查看时才截图；视觉模式每步截图；文本模式不截图">截图策略
+        <label class="sd-chk" data-i18n-title="sdOcrTip" title="把屏幕上的文字及坐标喂给模型，并支持按文字点击（需要截图；文本感知模式下自动跳过）"><input type="checkbox" id="sdOcrChk" checked /> <span data-i18n="sdOcr">OCR 文字定位</span></label>
+        <label class="sd-chk" data-i18n-title="sdSpeakTip" title="开始、完成或出错时用系统语音播报"><input type="checkbox" id="sdSpeakChk" checked /> <span data-i18n="sdSpeak">语音播报</span></label>
+        <label class="sd-chk" data-i18n-title="sdShotTip" title="自动按需：先用控件树/DOM，文字信息不足、操作失败或模型请求查看时才截图；视觉模式每步截图；文本模式不截图"><span data-i18n="sdShotModeLabel">截图策略</span>
           <select id="sdShotMode" class="sd-mode-select">
             <option value="auto" selected>自动按需（推荐）</option>
             <option value="vision">视觉模式（每步截图）</option>
             <option value="text">文本感知（不截图）</option>
           </select>
         </label>
-        <label class="sd-chk" title="直接执行 / 后台静默 / 观察（只读问答，不操作键鼠）/ 预演 / 讲解（标注并等你操作后继续，可直接说“剩下的你来做”交给 Act）">运行模式
+        <label class="sd-chk" data-i18n-title="sdRunTip" title="直接执行 / 后台静默 / 观察（只读问答，不操作键鼠）/ 预演 / 讲解（标注并等你操作后继续，可直接说“剩下的你来做”交给 Act）"><span data-i18n="sdRunModeLabel">运行模式</span>
           <select id="sdRunMode" class="sd-mode-select">
             <option value="act" selected>直接执行（Act）</option>
             <option value="background">后台静默（不动指针）</option>
@@ -701,136 +733,136 @@
             <option value="dry">预演（只看不点）</option>
             <option value="guide">边教边做（Guide）</option>
           </select>
-          <button id="sdRecommendMode" class="btn sd-btn-mini" title="根据任务目标自动推荐 Watch / Guide / Act / 后台 / 预演">推荐模式</button>
+          <button id="sdRecommendMode" class="btn sd-btn-mini" data-i18n-title="sdRecommendTip" title="根据任务目标自动推荐 Watch / Guide / Act / 后台 / 预演" data-i18n="sdRecommendMode">推荐模式</button>
           <span id="sdModeRecommend" class="sd-meta"></span>
         </label>
         <details class="sd-adv">
-          <summary>高级选项（语音、感知执行、安全边界、快捷键等调试项）</summary>
+          <summary data-i18n="sdAdvSummary">高级选项（语音、感知执行、安全边界、快捷键等调试项）</summary>
           <div class="sd-adv-body">
             <div class="sd-adv-group">
-              <div class="sd-adv-group-title">语音</div>
-              <label class="sd-chk sd-voice-row" id="sdVoiceEngineLabel" title="语音识别引擎：使用系统自带识别"><span id="sdVoiceEngineText">语音引擎</span>
+              <div class="sd-adv-group-title" data-i18n="advGroupVoice">语音</div>
+              <label class="sd-chk sd-voice-row" id="sdVoiceEngineLabel" data-i18n-title="sdEngineTip" title="语音识别引擎：使用系统自带识别"><span id="sdVoiceEngineText" data-i18n="sdVoiceEngineText">语音引擎</span>
                 <select id="sdVoiceEngine" class="sd-mode-select">
-                  <option value="apple">系统本机识别</option>
+                  <option value="apple" data-i18n="voiceEngineApple">系统本机识别</option>
                 </select>
                 <span id="sdVoiceStatus" class="sd-voice-status"></span>
               </label>
-              <label class="sd-chk" title="唤醒词：说“Astra/阿斯特拉/小A”后开始任务；按住说话：只响应 PTT；连续对话：识别完自动进入下一轮"><span id="sdVoiceModeText">语音对话模式</span>
+              <label class="sd-chk" data-i18n-title="sdVoiceModeTip" title="唤醒词：说“Astra/阿斯特拉/小A”后开始任务；按住说话：只响应 PTT；连续对话：识别完自动进入下一轮"><span id="sdVoiceModeText" data-i18n="sdVoiceModeText">语音对话模式</span>
                 <select id="sdVoiceConversationMode" class="sd-mode-select">
                   <option value="wake">唤醒词（严格）</option>
                   <option value="ptt">按住说话</option>
                   <option value="continuous" selected>连续对话（智能过滤）</option>
                 </select>
-                <span id="sdVoiceListenState" class="sd-voice-status">未收音</span>
+                <span id="sdVoiceListenState" class="sd-voice-status" data-i18n="voiceIdle">未收音</span>
               </label>
             </div>
             <div class="sd-adv-group">
-              <div class="sd-adv-group-title">感知与执行</div>
-              <label class="sd-chk" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> 控件树</label>
-              <label class="sd-chk" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> 先预览再执行</label>
-              <label class="sd-chk" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> 显示动作标记</label>
-              <label class="sd-chk" id="sdBarChkLabel" title="默认不显示底部控制条，执行时更干净；急停用全局快捷键或连按两次 Esc，暂停用全局暂停快捷键"><input type="checkbox" id="sdBarChk" /> 显示底部控制条</label>
-              <label class="sd-chk" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> 逐行执行</label>
-              <label class="sd-chk" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> 变化帧感知</label>
-              <label class="sd-chk" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> 决策模型复核</label>
-              <label class="sd-chk" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> 全双工（边思考边执行）</label>
-              <label class="sd-chk" title="Calm 守卫：前台点击前 300ms 内若指针移动过就取消本次点击，把控制权交还给你"><input type="checkbox" id="sdCalmChk" /> Calm 守卫</label>
+              <div class="sd-adv-group-title" data-i18n="advGroupPerception">感知与执行</div>
+              <label class="sd-chk" data-i18n-title="sdAxTip" title="把前台应用的按钮/输入框等控件及坐标喂给模型"><input type="checkbox" id="sdAxChk" checked /> <span data-i18n="sdAx">控件树</span></label>
+              <label class="sd-chk" data-i18n-title="sdDryTip" title="执行动作前先在全屏叠加层预览动作位置约 1.2 秒再执行，便于观察（更慢）"><input type="checkbox" id="sdDryChk" /> <span data-i18n="sdDry">先预览再执行</span></label>
+              <label class="sd-chk" data-i18n-title="sdOverlayTip" title="默认不在屏幕上画点击位置标记；勾选后每个动作执行前会在屏幕上标出要点哪里"><input type="checkbox" id="sdOverlayChk" /> <span data-i18n="sdOverlayChk">显示动作标记</span></label>
+              <label class="sd-chk" id="sdBarChkLabel" data-i18n-title="sdBarTip" title="默认不显示底部控制条，执行时更干净；急停用全局快捷键或连按两次 Esc，暂停用全局暂停快捷键"><input type="checkbox" id="sdBarChk" /> <span data-i18n="sdBarChk">显示底部控制条</span></label>
+              <label class="sd-chk" data-i18n-title="sdLineTip" title="模型每写出一行动作就立刻执行，不必等整段生成完（更快开始动，也更快拿到反馈）"><input type="checkbox" id="sdLineChk" checked /> <span data-i18n="sdLine">逐行执行</span></label>
+              <label class="sd-chk" data-i18n-title="sdFrameTip" title="模型思考期间持续捕获画面，只保留变化帧并供下一步复用，减少整屏截图"><input type="checkbox" id="sdFrameChk" checked /> <span data-i18n="sdFrame">变化帧感知</span></label>
+              <label class="sd-chk" data-i18n-title="sdDecideTip" title="用一个快模型复核“是不是真的完成了 / 是不是该换方法”，避免主模型自说自话"><input type="checkbox" id="sdDecideChk" checked /> <span data-i18n="sdDecide">决策模型复核</span></label>
+              <label class="sd-chk" data-i18n-title="sdDuplexTip" title="全双工：规划、执行、感知拆成三个并发角色，执行当前动作时提前预规划后续动作；遇插话、界面突变、失败立即抢占重规划（默认开启，可关闭退回半双工）"><input type="checkbox" id="sdFullDuplexChk" checked /> <span data-i18n="sdFullDuplex">全双工（边思考边执行）</span></label>
+              <label class="sd-chk" data-i18n-title="sdCalmTip" title="Calm 守卫：前台点击前 300ms 内若指针移动过就取消本次点击，把控制权交还给你"><input type="checkbox" id="sdCalmChk" /> <span data-i18n="sdCalm">Calm 守卫</span></label>
             </div>
             <div class="sd-adv-group">
-              <div class="sd-adv-group-title">安全与边界</div>
-              <label class="sd-chk" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> 私有模式</label>
-              <label class="sd-chk" title="用来复核完成度的快模型；默认跟主模型一样">决策模型
+              <div class="sd-adv-group-title" data-i18n="advGroupSafety">安全与边界</div>
+              <label class="sd-chk" data-i18n-title="sdPrivateTip" title="只截前台应用窗口、屏蔽密码类控件，绝不回退整屏截图"><input type="checkbox" id="sdPrivateChk" /> <span data-i18n="sdPrivate">私有模式</span></label>
+              <label class="sd-chk" data-i18n-title="sdDeciderTip" title="用来复核完成度的快模型；默认跟主模型一样"><span data-i18n="sdDecider">决策模型</span>
                 <select id="sdDecider" class="sd-mode-select"></select>
               </label>
-              <label class="sd-chk" title="会话安全：限定允许操作的应用/窗口（逗号分隔；留空不限制）">授权范围
-                <input id="sdAllowedApps" class="sd-mode-select" style="width:150px" placeholder="如 Safari, 备忘录" />
+              <label class="sd-chk" data-i18n-title="sdAllowedAppsTip" title="会话安全：限定允许操作的应用/窗口（逗号分隔；留空不限制）"><span data-i18n="sdAllowedApps">授权范围</span>
+                <input id="sdAllowedApps" class="sd-mode-select" style="width:150px" data-i18n-placeholder="phAllowedApps" placeholder="如 Safari, 备忘录" />
               </label>
-              <label class="sd-chk" title="会话安全：单任务最长运行分钟数，超时自动停止">最长运行
-                <input id="sdMaxMinutes" type="number" min="1" max="120" value="10" style="width:64px" /> 分钟
+              <label class="sd-chk" data-i18n-title="sdMaxMinutesTip" title="会话安全：单任务最长运行分钟数，超时自动停止"><span data-i18n="sdMaxMinutesLabel">最长运行</span>
+                <input id="sdMaxMinutes" type="number" min="1" max="120" value="10" style="width:64px" /> <span data-i18n="sdMinute">分钟</span>
               </label>
             </div>
             <div class="sd-adv-group">
-              <div class="sd-adv-group-title">快捷键与流程宏</div>
-              <label class="sd-chk" title="全局急停快捷键（Electron Accelerator 格式，如 CommandOrControl+Shift+Space）">急停快捷键
+              <div class="sd-adv-group-title" data-i18n="advGroupShortcut">快捷键与流程宏</div>
+              <label class="sd-chk" data-i18n-title="sdShortcutStopTip" title="全局急停快捷键（Electron Accelerator 格式，如 CommandOrControl+Shift+Space）"><span data-i18n="sdShortcutStop">急停快捷键</span>
                 <input id="sdShortcutStop" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+Space" />
               </label>
-              <label class="sd-chk" title="全局暂停/继续快捷键">暂停快捷键
+              <label class="sd-chk" data-i18n-title="sdShortcutPauseTip" title="全局暂停/继续快捷键"><span data-i18n="sdShortcutPause">暂停快捷键</span>
                 <input id="sdShortcutPause" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+P" />
               </label>
-              <label class="sd-chk" title="语音按住说话 / 点按插话快捷键（改用自定义键时回退为点按式）">语音 PTT 快捷键
+              <label class="sd-chk" data-i18n-title="sdShortcutPttTip" title="语音按住说话 / 点按插话快捷键（改用自定义键时回退为点按式）"><span data-i18n="sdShortcutPtt">语音 PTT 快捷键</span>
                 <input id="sdShortcutPtt" class="sd-mode-select" style="width:170px" placeholder="CommandOrControl+Shift+U" />
               </label>
               <div class="sd-adv-group-actions">
-                <button id="sdShortcutsSave" class="btn sd-btn-mini primary" title="保存并立即生效">保存快捷键</button>
-                <button id="sdShortcutsReset" class="btn sd-btn-mini" title="恢复默认快捷键">恢复默认</button>
-                <button id="sdClearMacros" class="btn sd-btn-mini" title="清除已保存的固定流程宏">清空宏</button>
+                <button id="sdShortcutsSave" class="btn sd-btn-mini primary" data-i18n-title="sdShortcutsSaveTip" title="保存并立即生效" data-i18n="sdShortcutsSave">保存快捷键</button>
+                <button id="sdShortcutsReset" class="btn sd-btn-mini" data-i18n-title="sdShortcutsResetTip" title="恢复默认快捷键" data-i18n="sdShortcutsReset">恢复默认</button>
+                <button id="sdClearMacros" class="btn sd-btn-mini" data-i18n-title="sdClearMacrosTip" title="清除已保存的固定流程宏" data-i18n="sdClearMacros">清空宏</button>
               </div>
             </div>
           </div>
         </details>
         <div class="sd-panel-box" id="sdDemoPanel">
-          <div class="sd-panel-box-title">演示学习 · 录制一遍，生成可复用流程 / 技能</div>
+          <div class="sd-panel-box-title" data-i18n="demoTitle">演示学习 · 录制一遍，生成可复用流程 / 技能</div>
           <div class="sd-panel-box-row">
-            <button id="sdDemoStart" class="btn sd-btn-mini" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换">● 演示录制</button>
-            <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" title="停止录制并生成可参数化的 Workflow">■ 停止并生成</button>
-            <button id="sdDemoNarr" class="btn sd-btn-mini hidden" title="边录边口播：长录音分块转写，实时字幕；停止后自动作为口播证据">🎙 旁白</button>
-            <button id="sdDemoMine" class="btn sd-btn-mini" title="查看并运行已保存的演示流程">我的流程</button>
+            <button id="sdDemoStart" class="btn sd-btn-mini" data-i18n-title="demoStartTip" title="开始录制你在屏幕上的点击、输入、快捷键和窗口切换" data-i18n="demoStart">● 演示录制</button>
+            <button id="sdDemoStop" class="btn sd-btn-mini danger hidden" data-i18n-title="demoStopTip" title="停止录制并生成可参数化的 Workflow" data-i18n="demoStop">■ 停止并生成</button>
+            <button id="sdDemoNarr" class="btn sd-btn-mini hidden" data-i18n-title="demoNarrTip" title="边录边口播：长录音分块转写，实时字幕；停止后自动作为口播证据" data-i18n="demoNarr">🎙 旁白</button>
+            <button id="sdDemoMine" class="btn sd-btn-mini" data-i18n-title="demoMineTip" title="查看并运行已保存的演示流程" data-i18n="demoMine">我的流程</button>
           </div>
           <div id="sdDemoNarrSub" class="hidden" style="margin-top:6px;max-height:90px;overflow-y:auto;border:1px solid rgba(125,211,252,.18);border-radius:8px;padding:6px 8px"></div>
-          <div id="sdDemoHint" class="sd-meta" style="margin-top:6px">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
+          <div id="sdDemoHint" class="sd-meta" style="margin-top:6px" data-i18n="demoHint">先点「演示录制」，然后照常在其他应用里操作一遍；停止后可审核、参数化并保存为 Workflow / Skill。</div>
           <div id="sdWorkflowSuggestions" class="sd-wf-suggestions" style="margin-top:8px"></div>
           <div id="sdDemoReview" class="hidden" style="margin-top:8px">
-            <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
+            <textarea id="sdDemoJson" rows="7" style="width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px" data-i18n-placeholder="demoJsonPh" placeholder="录制生成的 Workflow JSON，可在这里直接修改"></textarea>
             <div class="sd-panel-box-row" style="margin-top:6px">
-              <button id="sdDemoSave" class="btn sd-btn-mini primary">保存 Workflow</button>
-              <button id="sdDemoSkill" class="btn sd-btn-mini">存为技能</button>
-              <button id="sdDemoExport" class="btn sd-btn-mini">导出 Skill</button>
-              <button id="sdDemoReplay" class="btn sd-btn-mini" title="按当前流程名回放一次：先自动保存（注册为可回放宏），再直接开始 Skydive 执行">▶ 一键回测</button>
-              <button id="sdDemoDiscard" class="btn sd-btn-mini">丢弃</button>
+              <button id="sdDemoSave" class="btn sd-btn-mini primary" data-i18n="demoSave">保存 Workflow</button>
+              <button id="sdDemoSkill" class="btn sd-btn-mini" data-i18n="demoSkill">存为技能</button>
+              <button id="sdDemoExport" class="btn sd-btn-mini" data-i18n="demoExport">导出 Skill</button>
+              <button id="sdDemoReplay" class="btn sd-btn-mini" data-i18n-title="demoReplayTip" title="按当前流程名回放一次：先自动保存（注册为可回放宏），再直接开始 Skydive 执行" data-i18n="demoReplay">▶ 一键回测</button>
+              <button id="sdDemoDiscard" class="btn sd-btn-mini" data-i18n="demoDiscard">丢弃</button>
             </div>
           </div>
         </div>
         <div class="sd-panel-box" id="sdItpPanel">
-          <div class="sd-panel-box-title">AI 同传 · 语音原文与译文并排显示</div>
+          <div class="sd-panel-box-title" data-i18n="itpTitle">AI 同传 · 语音原文与译文并排显示</div>
           <div class="sd-panel-box-row">
-            <button id="sdItpStart" class="btn sd-btn-mini">● 开启同传</button>
-            <button id="sdItpStop" class="btn sd-btn-mini danger hidden">结束并归档</button>
-            <select id="sdItpTarget" class="sd-mode-select" style="width:130px" title="目标语言">
-              <option value="en-US">译 → 英语</option>
-              <option value="ja-JP">译 → 日语</option>
-              <option value="zh-CN">译 → 中文</option>
+            <button id="sdItpStart" class="btn sd-btn-mini" data-i18n="itpStart">● 开启同传</button>
+            <button id="sdItpStop" class="btn sd-btn-mini danger hidden" data-i18n="itpStop">结束并归档</button>
+            <select id="sdItpTarget" class="sd-mode-select" style="width:130px" data-i18n-title="itpTargetTip" title="目标语言">
+              <option value="en-US" data-i18n="itpLangEnglish">译 → 英语</option>
+              <option value="ja-JP" data-i18n="itpLangJapanese">译 → 日语</option>
+              <option value="zh-CN" data-i18n="itpLangZh">译 → 中文</option>
             </select>
-            <label class="sd-chk" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> 播报译文</label>
-            <label class="sd-chk" title="常驻监听：麦克风持续串流，静音自动分段转写，不必每次点语音按钮"><input id="sdItpLive" type="checkbox" /> 常驻监听</label>
-            <button id="sdItpHistoryBtn" class="btn sd-btn-mini" title="回览历史同传会话（归档与进行中检查点）">历史</button>
+            <label class="sd-chk" data-i18n-title="itpSpeakTip" title="播报译文"><input id="sdItpSpeak" type="checkbox" /> <span data-i18n="itpSpeak">播报译文</span></label>
+            <label class="sd-chk" data-i18n-title="itpLiveTip" title="常驻监听：麦克风持续串流，静音自动分段转写，不必每次点语音按钮"><input id="sdItpLive" type="checkbox" /> <span data-i18n="itpLive">常驻监听</span></label>
+            <button id="sdItpHistoryBtn" class="btn sd-btn-mini" data-i18n-title="itpHistoryTip" title="回览历史同传会话（归档与进行中检查点）" data-i18n="itpHistory">历史</button>
           </div>
           <div id="sdItpHistoryList" class="hidden" style="margin-top:8px;display:flex;flex-direction:column;gap:4px;max-height:150px;overflow-y:auto"></div>
-          <div id="sdItpHint" class="sd-meta" style="margin-top:6px">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
+          <div id="sdItpHint" class="sd-meta" style="margin-top:6px" data-i18n="itpHint">开启后用语音说一句，原文与译文并排显示；译文只在本次会话展示，结束后归档原文。</div>
           <div id="sdItpBoard" style="display:none;margin-top:8px;grid-template-columns:1fr 1fr;gap:8px">
-            <div><div class="sd-meta">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
-            <div><div class="sd-meta">译文</div><div id="sdItpTargetCol" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+            <div><div class="sd-meta" data-i18n="itpSource">原文</div><div id="sdItpSource" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
+            <div><div class="sd-meta" data-i18n="itpTargetCol">译文</div><div id="sdItpTargetCol" class="sd-itp-col" style="max-height:180px;overflow-y:auto;margin-top:4px"></div></div>
           </div>
         </div>
-        <span class="sd-opts-note">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 全双工默认开启 · 语音波形/VAD</span>
+        <span class="sd-opts-note" data-i18n="sdOptsNote">流式动作 · 本地快速通道 / 宏 · 控件树优先 · 按需截图 · 全双工默认开启 · 语音波形/VAD</span>
       </div>
       <div class="sd-form">
         <div class="sd-share-bar">
-          <span class="sd-share-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> 共享范围</span>
-          <select id="sdShareSelect" class="sd-mode-select" title="选择 Astra 要查看/操作的屏幕或应用窗口"><option value="auto">自动（当前活动窗口 / 主屏）</option></select>
-          <button id="sdSharePick" class="btn sd-btn-mini" title="打开屏幕 / 应用窗口选择器，包含缩略信息与实时共享状态">选择屏幕 / 窗口…</button>
-          <button id="sdShareRefresh" class="btn sd-btn-mini" title="重新枚举当前屏幕和可见窗口">刷新</button>
-          <span id="sdShareStatus" class="sd-share-status">共享：自动（当前活动窗口 / 主屏）</span>
+          <span class="sd-share-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> <span data-i18n="shareTitle">共享范围</span></span>
+          <select id="sdShareSelect" class="sd-mode-select" data-i18n-title="sdShareSelectTip" title="选择 Astra 要查看/操作的屏幕或应用窗口"><option value="auto" data-i18n="shareAuto">自动（当前活动窗口 / 主屏）</option></select>
+          <button id="sdSharePick" class="btn sd-btn-mini" data-i18n-title="sdSharePickTip" title="打开屏幕 / 应用窗口选择器，包含缩略信息与实时共享状态" data-i18n="sharePick">选择屏幕 / 窗口…</button>
+          <button id="sdShareRefresh" class="btn sd-btn-mini" data-i18n-title="sdShareRefreshTip" title="重新枚举当前屏幕和可见窗口" data-i18n="shareRefresh">刷新</button>
+          <span id="sdShareStatus" class="sd-share-status" data-i18n="shareStatusAuto">共享：自动（当前活动窗口 / 主屏）</span>
         </div>
-        <textarea id="sdGoal" rows="2" placeholder="输入任务目标，例如：打开系统设置 → 显示器，把亮度调到 50%。支持随时通过控制条插话纠偏。"></textarea>
+        <textarea id="sdGoal" rows="2" data-i18n-placeholder="goalPh" placeholder="输入任务目标，例如：打开系统设置 → 显示器，把亮度调到 50%。支持随时通过控制条插话纠偏。"></textarea>
         <div class="sd-row">
-          <label class="sd-step-label">最大步数 <input id="sdMaxSteps" type="number" min="1" max="100" value="30" /></label>
-          <div class="sd-meta">模型：<span id="sdModel">…</span></div>
-          <div class="sd-meta">叠加层：<span id="sdOverlay">…</span></div>
-          <button id="sdVoiceGoal" class="btn" title="点击后说出任务目标（约 8 秒内说完会自动停止）"><svg class="ui-ico"><use href="#i-mic"/></svg> 语音输入目标</button>
+          <label class="sd-step-label"><span data-i18n="maxSteps">最大步数</span> <input id="sdMaxSteps" type="number" min="1" max="100" value="30" /></label>
+          <div class="sd-meta"><span data-i18n="modelLabel">模型：</span><span id="sdModel">…</span></div>
+          <div class="sd-meta"><span data-i18n="overlayLabel">叠加层：</span><span id="sdOverlay">…</span></div>
+          <button id="sdVoiceGoal" class="btn" data-i18n-title="sdVoiceGoalTip" title="点击后说出任务目标（约 8 秒内说完会自动停止）"><svg class="ui-ico"><use href="#i-mic"/></svg> <span data-i18n="voiceGoal">语音输入目标</span></button>
           <div class="sd-actions">
-            <button id="sdStart" class="btn primary"><svg class="ui-ico"><use href="#i-play"/></svg> 开始 Skydive</button>
-            <button id="sdPause" class="btn hidden"><svg class="ui-ico"><use href="#i-pause"/></svg> 暂停</button>
-            <button id="sdStop" class="btn danger hidden"><svg class="ui-ico"><use href="#i-stop"/></svg> 停止</button>
+            <button id="sdStart" class="btn primary"><svg class="ui-ico"><use href="#i-play"/></svg> <span data-i18n="startSkydive">开始 Skydive</span></button>
+            <button id="sdPause" class="btn hidden"><svg class="ui-ico"><use href="#i-pause"/></svg> <span data-i18n="sdPause">暂停</span></button>
+            <button id="sdStop" class="btn danger hidden"><svg class="ui-ico"><use href="#i-stop"/></svg> <span data-i18n="sdStop">停止</span></button>
           </div>
         </div>
       </div>
@@ -838,37 +870,37 @@
         <div class="sd-preview-box">
           <div id="sdPreviewBadge" class="sd-live hidden"><span class="sd-live-dot"></span>LIVE</div>
           <img id="sdPreview" class="sd-preview hidden" alt="当前屏幕预览" />
-          <div id="sdPreviewEmpty" class="sd-preview-empty">开始后这里会实时显示 AI 看到的屏幕</div>
+          <div id="sdPreviewEmpty" class="sd-preview-empty" data-i18n="previewEmpty">开始后这里会实时显示 AI 看到的屏幕</div>
         </div>
         <div class="sd-side">
           <div id="sdAskBox" class="sd-ask hidden">
             <div id="sdAskText" class="sd-ask-text"></div>
             <div id="sdAskOptions" class="sd-ask-opts"></div>
           </div>
-          <div id="sdStatus" class="sd-status">准备就绪</div>
-          <div id="sdStats" class="sd-meta sd-stats">统计：尚未运行（截图 0 次）</div>
+          <div id="sdStatus" class="sd-status" data-i18n="sdStatusReady">准备就绪</div>
+          <div id="sdStats" class="sd-meta sd-stats" data-i18n="sdStatsEmpty">统计：尚未运行（截图 0 次）</div>
           <div id="sdPerfBox" class="sd-perf-box">
             <div class="sd-perf-head">
-              <b>性能基准</b>
-              <span id="sdPerfSummary" class="sd-perf-sum">尚无采样 · 点击右侧运行本地基准</span>
-              <button id="sdPerfRun" class="btn sd-btn-mini" title="实测 3 轮本地感知与截图耗时，并与需求文档目标对比">运行基准</button>
+              <b data-i18n="perfTitle">性能基准</b>
+              <span id="sdPerfSummary" class="sd-perf-sum" data-i18n="perfSummary">尚无采样 · 点击右侧运行本地基准</span>
+              <button id="sdPerfRun" class="btn sd-btn-mini" data-i18n-title="sdPerfRunTip" title="实测 3 轮本地感知与截图耗时，并与需求文档目标对比" data-i18n="perfRun">运行基准</button>
             </div>
             <div id="sdPerfAlerts" class="sd-perf-alerts"></div>
             <div id="sdPerfTable" class="sd-perf-table"></div>
           </div>
           <div class="sd-log-tools">
-            <button id="sdReplayBtn" class="btn sd-btn-mini" title="查看历史任务每一步的截图与动作回放"><svg class="ui-ico"><use href="#i-replay"/></svg> 回放记录</button>
-            <button id="sdDoctor" class="btn sd-btn-mini" title="自检：权限、辅助工具、数据目录、MCP、版本"><svg class="ui-ico"><use href="#i-pulse"/></svg> 自检</button>
+            <button id="sdReplayBtn" class="btn sd-btn-mini" data-i18n-title="sdReplayTip" title="查看历史任务每一步的截图与动作回放"><svg class="ui-ico"><use href="#i-replay"/></svg> <span data-i18n="replayBtn">回放记录</span></button>
+            <button id="sdDoctor" class="btn sd-btn-mini" data-i18n-title="sdDoctorTip" title="自检：权限、辅助工具、数据目录、MCP、版本"><svg class="ui-ico"><use href="#i-pulse"/></svg> <span data-i18n="doctor">自检</span></button>
           </div>
           <div id="sdLog" class="sd-log"></div>
         </div>
       </div>
       </div>
       <div class="sd-say">
-        <div id="sdVoiceWave" class="sd-voice-wave" title="实时语音波形（说话时跳动）" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <input id="sdSayInput" type="text" placeholder="随时插话纠偏，例如：先别点了，改去打开浏览器…（运行中可用）" disabled />
-        <button id="sdVoiceSay" class="btn" title="语音插话（运行中可用）" disabled><svg class="ui-ico"><use href="#i-mic"/></svg> 语音插话</button>
-        <button id="sdSayBtn" class="btn" disabled>发送插话</button>
+        <div id="sdVoiceWave" class="sd-voice-wave" data-i18n-title="sdWaveTip" title="实时语音波形（说话时跳动）" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        <input id="sdSayInput" type="text" data-i18n-placeholder="sayInputPh" placeholder="随时插话纠偏，例如：先别点了，改去打开浏览器…（运行中可用）" disabled />
+        <button id="sdVoiceSay" class="btn" data-i18n-title="sdVoiceSayTip" title="语音插话（运行中可用）" disabled><svg class="ui-ico"><use href="#i-mic"/></svg> <span data-i18n="voiceSay">语音插话</span></button>
+        <button id="sdSayBtn" class="btn" data-i18n="sayBtn" disabled>发送插话</button>
       </div>
     </div>
   </div>
@@ -877,14 +909,14 @@
     <div class="sd-modal sd-share-modal">
       <div class="sd-head">
         <div>
-          <div class="sd-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> 选择共享屏幕或应用窗口 <span class="sd-badge">多屏 · 窗口跟踪</span></div>
-          <div class="sd-sub">只截取你选中的屏幕或窗口；窗口移动 / 关闭时绑定标注会自动失效并重新观察。Astra 自身窗口不会出现在列表里。</div>
+          <div class="sd-title"><svg class="ui-ico"><use href="#i-monitor"/></svg> <span data-i18n="shareModalTitle">选择共享屏幕或应用窗口</span> <span class="sd-badge">多屏 · 窗口跟踪</span></div>
+          <div class="sd-sub" data-i18n="shareModalSub">只截取你选中的屏幕或窗口；窗口移动 / 关闭时绑定标注会自动失效并重新观察。Astra 自身窗口不会出现在列表里。</div>
         </div>
-        <button id="sdShareModalClose" class="icon-btn" title="关闭" aria-label="关闭共享选择器"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <button id="sdShareModalClose" class="icon-btn" data-i18n-title="close" data-i18n-aria="closeShareAria" title="关闭" aria-label="关闭共享选择器"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="sd-share-toolbar">
-        <button id="sdShareReload" class="btn sd-btn-mini" title="重新枚举当前屏幕和可见窗口">↻ 刷新列表</button>
-        <span class="sd-meta">选择后立即生效；也可在任务运行中切换共享范围（下一步生效）。</span>
+        <button id="sdShareReload" class="btn sd-btn-mini" data-i18n-title="sdShareRefreshTip" title="重新枚举当前屏幕和可见窗口" data-i18n="shareReload">↻ 刷新列表</button>
+        <span class="sd-meta" data-i18n="shareModalHint">选择后立即生效；也可在任务运行中切换共享范围（下一步生效）。</span>
       </div>
       <div id="sdShareList" class="sd-share-list"></div>
     </div>
@@ -894,21 +926,21 @@
     <div class="sd-modal sd-replay-modal">
       <div class="sd-head">
         <div>
-          <div class="sd-title"><svg class="ui-ico"><use href="#i-replay"/></svg> 任务回放 <span class="sd-badge">每一步截图 · 动作 · 耗时</span></div>
-          <div class="sd-sub">选择一次历史运行，逐步回看 AI 当时看到的屏幕和执行的每个动作</div>
+          <div class="sd-title"><svg class="ui-ico"><use href="#i-replay"/></svg> <span data-i18n="replayModalTitle">任务回放</span> <span class="sd-badge">每一步截图 · 动作 · 耗时</span></div>
+          <div class="sd-sub" data-i18n="replayModalSub">选择一次历史运行，逐步回看 AI 当时看到的屏幕和执行的每个动作</div>
         </div>
-        <button id="sdReplayClose" class="icon-btn" title="关闭" aria-label="关闭回放"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+        <button id="sdReplayClose" class="icon-btn" data-i18n-title="close" data-i18n-aria="closeReplayAria" title="关闭" aria-label="关闭回放"><svg class="ui-ico"><use href="#i-close"/></svg></button>
       </div>
       <div class="sd-replay-bar">
         <select id="sdReplaySelect" class="sd-replay-select"></select>
-        <button id="sdReplayPrev" class="btn"><svg class="ui-ico"><use href="#i-chevron-left"/></svg> 上一步</button>
-        <button id="sdReplayPlay" class="btn primary"><svg class="ui-ico"><use href="#i-play"/></svg> 播放</button>
-        <button id="sdReplayNext" class="btn">下一步 <svg class="ui-ico"><use href="#i-chevron-right"/></svg></button>
+        <button id="sdReplayPrev" class="btn"><svg class="ui-ico"><use href="#i-chevron-left"/></svg> <span data-i18n="replayPrev">上一步</span></button>
+        <button id="sdReplayPlay" class="btn primary"><svg class="ui-ico"><use href="#i-play"/></svg> <span data-i18n="replayPlay">播放</span></button>
+        <button id="sdReplayNext" class="btn"><span data-i18n="replayNext">下一步</span> <svg class="ui-ico"><use href="#i-chevron-right"/></svg></button>
         <span id="sdReplayPos" class="sd-meta">0 / 0</span>
       </div>
       <div class="sd-replay-stage">
         <img id="sdReplayImg" class="sd-replay-img hidden" alt="历史步骤截图" />
-        <div id="sdReplayEmpty" class="sd-preview-empty">暂无回放记录，先运行一次 Skydive 任务吧</div>
+        <div id="sdReplayEmpty" class="sd-preview-empty" data-i18n="replayEmpty">暂无回放记录，先运行一次 Skydive 任务吧</div>
         <div id="sdReplayDesc" class="sd-replay-desc"></div>
       </div>
     </div>
@@ -919,7 +951,7 @@
     <button id="undoToastBtn" class="undo-btn" type="button"></button>
   </div>
   <div id="toast" class="toast hidden"></div>
-  <div id="convCtxMenu" class="ctl-menu conv-ctx-menu hidden" role="menu" aria-label="会话更多操作"></div>
+  <div id="convCtxMenu" class="ctl-menu conv-ctx-menu hidden" role="menu" data-i18n-aria="convCtxMenuAria" aria-label="会话更多操作"></div>
   <script src="/i18n.js"></script>
   <script src="/task-context.js"></script>
   <script src="/model-router.js"></script>

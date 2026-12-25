@@ -762,7 +762,7 @@ const server = http.createServer(async (req, res) => {
         } else if (typeof c.stdio === 'string') {
           stdioText = c.stdio;
         }
-        return { key, label, endpoint: c.endpoint || `http://${host}:${port}/mcp`, http: c.http && c.http.command ? c.http.command : `claude mcp add --transport http astra-bridge http://${host}:${port}/mcp`, stdio: stdioText, note: c.note || '', steps: c.steps || [] };
+        return { key, label, endpoint: c.endpoint || `http://${host}:${port}/mcp`, http: c.http && c.http.command ? c.http.command : `claude mcp add --transport http astra-bridge http://${host}:${port}/mcp`, stdio: stdioText, note: c.note || '', noteKey: c.noteKey || '', steps: c.steps || [] };
       });
       return sendJson(res, 200, { ok: true, endpoint: `http://${host}:${port}/mcp`, clients, token_required: Boolean(cfg.token) });
     }

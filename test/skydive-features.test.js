@@ -104,7 +104,7 @@ ok(/sdFullDuplexChk" checked/.test(html) && /optChecked\('sdFullDuplexChk', true
 ok(/splitSpeechChunks/.test(sky) && /流式句级 TTS/.test(sky) && /voice-streaming-tts/.test(server), 'P2 句级流式语音播报');
 ok(/ann-arrow-flow/.test(overlay) && /@keyframes arrowFlow/.test(overlay) && /animated-overlay/.test(server), 'P2 Overlay 动画箭头');
 ok(/noteWorkflowFrequency/.test(sky) && /astra_workflow_counts/.test(sky) && /workflow-suggestion/.test(server), 'P2 反复流程识别并主动建议自动化');
-ok(/mouse.*鼠标操作延迟/.test(read('public/perf-metrics.js')) && /estop.*急停响应/.test(read('public/perf-metrics.js')) && /capturefps/.test(read('public/perf-metrics.js')) && /realtask/.test(read('public/perf-metrics.js')), 'P2 性能看板补全全部指标');
+ok(/mouse/.test(read('public/perf-metrics.js')) && /estop/.test(read('public/perf-metrics.js')) && /capturefps/.test(read('public/perf-metrics.js')) && /realtask/.test(read('public/perf-metrics.js')) && /perfLabel_mouse/.test(read('public/i18n.js')) && /perfLabel_estop/.test(read('public/i18n.js')), 'P2 性能看板补全全部指标');
 ok(/function dataTransfer/.test(engine) && /function workingContext/.test(engine) && /cross-app-transfer/.test(server), 'P2 跨应用数据搬运与用户工作上下文');
 
 
@@ -130,7 +130,7 @@ ok(!/mainWindow\.setContentProtection\(true\);\s*\}\s*catch \(_\) \{\}\s*\n\s*ma
 
 
 // v0.14.4：主对话防重复工具空转，并支持项目概览本地直答
-ok(/sameToolStreak >= 3/.test(app) && /连续.*完全相同的工具调用/.test(app) && /toolSigCounts/.test(app), '主对话：连续相同工具调用第 3 次自动停止，避免 30 步空转');
+ok(/sameToolStreak >= 3/.test(app) && /interceptRepeat/.test(app) && /toolSigCounts/.test(app), '主对话：连续相同工具调用第 3 次自动停止，避免 30 步空转');
 ok(/buildLocalProjectOverview/.test(app) && /extractLocalPath/.test(app) && /project_analyze/.test(app) && /项目语义概览/.test(read('src/project-insight.js')), '主对话：分析目录/项目时使用一次语义扫描并给出概览');
 
 
@@ -153,8 +153,8 @@ ok(/obBrowserGuide/.test(ob) && /refreshBrowserChannel/.test(ob) && /浏览器�
 const guideText = read('src/screen.js');
 ok(/高级/.test(guideText) && /开发者/.test(guideText) && /允许 Apple 事件中的 JavaScript/.test(guideText), '指引覆盖高级→开发者→允许确认三步路径');
 ok(/CHROME_JS_GUIDE/.test(guideText) && /browserGuideFor/.test(guideText) && /自动化/.test(guideText), 'Chrome 系指引与 Safari 分流（自动化授权检查）');
-ok(/浏览器网页通道/.test(ob) && /UIA \/ 坐标与 OCR 兜底/.test(ob), 'Windows 权限步浏览器通道说明按系统出（无需额外授权）');
-ok(/自动化（控制应用 \/ 浏览器）/.test(ob) && /obAutomationOpen/.test(ob) && /openPermission\('automation'\)/.test(ob), 'macOS 权限步补充自动化（控制应用/浏览器）授权说明与直达设置入口');
+ok(/浏览器网页通道/.test(ob) && /obWinBrowserD/.test(read('public/i18n.js')), 'Windows 权限步浏览器通道说明按系统出（无需额外授权）');
+ok(/obAutomationOpen/.test(ob) && /openPermission\('automation'\)/.test(ob) && /obAutomationNote/.test(read('public/i18n.js')), 'macOS 权限步补充自动化（控制应用/浏览器）授权说明与直达设置入口');
 ok(/Privacy_Automation/.test(read('electron/main.js')), '主进程支持打开 macOS 自动化隐私面板');
 
 ok(/先判断消息性质再行动/.test(app) && /不要调用任何工具、不要创建任务清单/.test(app), '系统提示词分流：纯对话/提问/描述背景不进入工具执行流程');

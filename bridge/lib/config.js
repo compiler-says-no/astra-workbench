@@ -65,6 +65,7 @@ function buildConfig(client, opts = {}) {
       stdio: {
         command: `claude mcp add astra-bridge -- "${NODE_BIN}" "${BIN}" stdio`,
       },
+      noteKey: 'bridgeNote_claude',
       note: 'Claude Code 优先用 HTTP 命令；如果网络传输受限，用 stdio 命令。已启动服务时先运行 `claude mcp list` 确认。',
     };
   }
@@ -76,6 +77,7 @@ function buildConfig(client, opts = {}) {
       configPath: path.join(os.homedir(), '.cursor', 'mcp.json'),
       json: { mcpServers: { 'astra-bridge': httpServer } },
       stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+      noteKey: 'bridgeNote_cursor',
       note: '写入 ~/.cursor/mcp.json，或 Cursor 设置 → MCP → Add new MCP server。',
     };
   }
@@ -86,6 +88,7 @@ function buildConfig(client, opts = {}) {
       configPath: path.join(os.homedir(), '.vscode', 'mcp.json'),
       json: { servers: { 'astra-bridge': { type: 'http', url: endpoint } } },
       stdioJson: { servers: { 'astra-bridge': { type: 'stdio', command: NODE_BIN, args: [BIN, 'stdio'] } } },
+      noteKey: 'bridgeNote_vscode',
       note: 'VS Code / Copilot Chat 使用 settings 或 mcp.json（servers 字段）；不同版本字段名略有差异。',
     };
   }
@@ -96,6 +99,7 @@ function buildConfig(client, opts = {}) {
       configPath: path.join(os.homedir(), '.trae', 'mcp.json'),
       json: { mcpServers: { 'astra-bridge': httpServer } },
       stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+      noteKey: 'bridgeNote_trae',
       note: 'TRAE → 设置 → MCP → 添加，或把 mcpServers 内容合并到 TRAE 的 MCP 配置（路径以你本机版本为准；--write 会尝试写入 ~/.trae/mcp.json）。',
     };
   }
@@ -105,6 +109,7 @@ function buildConfig(client, opts = {}) {
       format: 'json',
       json: { mcpServers: { 'astra-bridge': httpServer } },
       stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+      noteKey: 'bridgeNote_workbuddy',
       note: 'WorkBuddy → 设置 → MCP / 工具 → 添加自定义 MCP：选 HTTP（url 填 endpoint），或选 stdio（command/args 填 stdioJson 的值）。',
     };
   }
@@ -114,6 +119,7 @@ function buildConfig(client, opts = {}) {
       format: 'json',
       json: { mcpServers: { 'astra-bridge': httpServer } },
       stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+      noteKey: 'bridgeNote_doubao',
       note: '豆包工作 → MCP 设置 → 添加自定义 MCP：选 HTTP（填 endpoint），或 stdio（command/args 填 stdioJson 的值）。',
     };
   }
@@ -123,6 +129,7 @@ function buildConfig(client, opts = {}) {
       format: 'json',
       json: { mcpServers: { 'astra-bridge': httpServer } },
       stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+      noteKey: 'bridgeNote_deepseek',
       note: 'DeepSeek Harness → MCP 配置 → 添加 HTTP server 或 stdio server；任选一种即可。',
     };
   }
@@ -132,6 +139,7 @@ function buildConfig(client, opts = {}) {
     format: 'generic',
     json: { mcpServers: { 'astra-bridge': httpServer } },
     stdioJson: { mcpServers: { 'astra-bridge': stdioServer } },
+    noteKey: 'bridgeNote_generic',
     note: '任何支持 MCP 的客户端都可用：优先 HTTP Streamable（POST endpoint），只支持 stdio 的客户端用 stdioJson。',
   };
 }

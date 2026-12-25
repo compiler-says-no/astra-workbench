@@ -35,7 +35,7 @@ ok(!/\$detail\.Count -gt 0 \?/.test(src), 'PS 脚本不含 PS7 三目运算符')
 
 // ---- onboard.js：错误透出 ----
 ok(/r && r\.error[\s\S]{0,300}String\(r\.error\)\.replace\(\/\\uFFFD\+\/g, ''\)\.slice\(0, 220\)/.test(onboard), 'runMicTest 透出后端 r.error 并清理乱码符');
-ok(/out\.textContent = '没听到内容，再试一次'/.test(onboard), '无 error 时的兜底文案保留');
+ok(/out\.textContent = T\('obNoHeard'\)/.test(onboard), '无 error 时的兜底文案保留');
 
 // ---- 编译助手绕开 PowerShell 受限模式 ----
 ok(/function findWinSttHelper/.test(src) && /astra-stt-win\.exe/.test(src), 'win32 优先查找编译版 STT 助手 exe');
