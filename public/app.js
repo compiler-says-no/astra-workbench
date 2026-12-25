@@ -109,6 +109,15 @@ const DOC_FORMAT_HINTS = [
   { ext: 'md', re: /(Markdown|md|提纲|笔记)/i },
 ];
 
+// 各意图期望优先用到的工具族（仅用于诊断与验收；是否真正下发仍受权限/模型/白名单约束，不会被这里强制放开）
+const INTENT_TOOL_FAMILY = {
+  doc_create: ['create_document'],
+  doc_read: ['read_document', 'ocr_image'],
+  research: ['web_search', 'web_fetch'],
+  code_edit: ['read_file', 'search_files', 'grep_content', 'edit_file', 'write_file', 'run_command'],
+  desktop: ['screenshot', 'mouse_click', 'type_text', 'open_app'],
+};
+
 function detectIntent(text) {
   const t = String(text || '');
   const intents = [];
@@ -2469,8 +2478,12 @@ function verifyOutcome(conv, runStats, intent) {
   const issues = [];
   if (intent.wantsFile) {
     const docCalls = runStats.tools.filter((t) => t.name === 'create_document');
-    if (!docCalls.length) issues.push(T('verifyDocMissing', { format: intent.docFormat || 'docx' }));
-    else if (!docCalls.some((t) => t.ok)) issues.push(T('verifyDocFailed'));
+    const missing = Array.isArray(conv._missingIntent) && conv._missingIntent.includes('create_document');
+    if (!docCalls.length) {
+      issues.push(missing ? T('verifyDocDisabled') : T('verifyDocMissing', { format: intent.docFormat || 'docx' }));
+    } else if (!docCalls.some((t) => t.ok)) {
+      issues.push(T('verifyDocFailed'));
+    }
   }
   if (Array.isArray(conv.todos) && conv.todos.length && runStats.tools.length) {
     const pending = conv.todos.filter((t) => t.status !== 'completed');
@@ -2528,6 +2541,24 @@ async function runAgent(conv) {
           id: uid('m'), role: 'meta', kind: 'tools_snapshot', round: round + 1,
           title: T('traceRoundTools', { round: round + 1, count: toolDefs.length }), content: toolSnapshot,
         });
+      }
+
+      // 意图期望但被权限/技能/模型/模式裁掉的工具：仅诊断标注，不绕过白名单与权限
+      const registered = registeredToolNames();
+      const issued = new Set(toolDefs.map((t) => t.name));
+      const missingIntent = intent
+        ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))].filter((n) => registered.has(n) && !issued.has(n))
+        : [];
+      conv._missingIntent = missingIntent;
+      if (missingIntent.length) {
+        const lastMissing = [...conv.messages].reverse().find((m) => m.role === 'meta' && m.kind === 'intent_missing');
+        const missingText = missingIntent.join(', ');
+        if (!lastMissing || lastMissing.content !== missingText) {
+          conv.messages.push({
+            id: uid('m'), role: 'meta', kind: 'intent_missing', round: round + 1,
+            title: T('traceIntentMissing'), content: missingText,
+          });
+        }
       }
 
       // 先占一条「正在流式输出」的助手消息，文本会边到边显示
