@@ -13,6 +13,11 @@
   --amber: #fbbf24;
   --red: #f87171;
   --radius: 14px;
+  /* 纯图标按钮统一规格（左右侧栏 / 面板头 / 工具栏） */
+  --ico-btn-size: 30px;
+  --ico-btn-bg: #1b2030;
+  --ico-btn-hover: #252c42;
+  --ico-btn-radius: 9px;
   --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
 }
@@ -53,11 +58,12 @@ body {
 .brand-name { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
 .brand-sub { font-size: 11.5px; color: var(--muted); margin-top: -2px; }
 .brand-toggle {
-  margin-left: auto; width: 28px; height: 28px; border: none; background: transparent;
-  color: var(--muted); border-radius: 8px; cursor: pointer; flex-shrink: 0;
+  margin-left: auto; width: var(--ico-btn-size); height: var(--ico-btn-size); border: none;
+  background: var(--ico-btn-bg); color: var(--muted); border-radius: var(--ico-btn-radius);
+  cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
-.brand-toggle:hover { background: #1b2033; color: #fff; }
+.brand-toggle:hover { background: var(--ico-btn-hover); color: #fff; }
 .collapsed-only { display: none; }
 
 /* 左侧栏收起态：窄条图标列 */
@@ -89,11 +95,11 @@ body {
 .conv-toolbar-title { font-size: 12.5px; font-weight: 600; color: var(--muted); }
 .conv-toolbar-actions { display: flex; align-items: center; gap: 2px; }
 .conv-tool-btn {
-  width: 28px; height: 28px; border: none; background: transparent; color: var(--muted);
-  border-radius: 8px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  width: var(--ico-btn-size); height: var(--ico-btn-size); border: none; background: transparent; color: var(--muted);
+  border-radius: var(--ico-btn-radius); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
 }
-.conv-tool-btn:hover { background: #1b2033; color: #fff; }
-.conv-tool-btn[aria-expanded="true"] { background: #1b2033; color: var(--accent); }
+.conv-tool-btn:hover { background: var(--ico-btn-hover); color: #fff; }
+.conv-tool-btn[aria-expanded="true"] { background: var(--ico-btn-hover); color: var(--accent); }
 
 .conv-search-row {
   display: flex; align-items: center; gap: 6px; margin-bottom: 8px; padding: 6px 8px;
@@ -103,9 +109,9 @@ body {
 .conv-search-row .conv-search { flex: 1; margin-bottom: 0; padding: 0; border: none; background: transparent; font-size: 12.5px; }
 .conv-search-close {
   border: none; background: transparent; color: var(--muted); cursor: pointer;
-  width: 22px; height: 22px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 26px; height: 26px; border-radius: var(--ico-btn-radius); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
-.conv-search-close:hover { color: #fff; background: #202740; }
+.conv-search-close:hover { color: #fff; background: var(--ico-btn-hover); }
 .conv-item.archived .c-title { color: var(--muted-2); }
 
 .conv-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 2px; }
@@ -120,7 +126,7 @@ body {
 .conv-item .c-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-2); animation: pulse 1.2s infinite; flex-shrink: 0; }
 .conv-item .c-del {
   opacity: 0; border: none; background: transparent; color: var(--muted);
-  cursor: pointer; font-size: 13px; padding: 0 3px; border-radius: 5px; flex-shrink: 0;
+  cursor: pointer; font-size: 13px; padding: 0 3px; border-radius: var(--ico-btn-radius); flex-shrink: 0;
 }
 .conv-item:hover .c-del { opacity: 1; }
 .conv-item .c-del:hover { color: var(--red); background: rgba(248, 113, 113, 0.12); }
@@ -453,8 +459,9 @@ body {
   padding: 16px 20px; border-bottom: 1px solid var(--border);
 }
 .modal-head h2 { margin: 0; font-size: 16px; }
-.icon-btn { border: none; background: #1b2030; color: var(--muted); width: 30px; height: 30px; border-radius: 9px; cursor: pointer; }
-.icon-btn:hover { color: #fff; background: #252c42; }
+.icon-btn { border: none; background: var(--ico-btn-bg); color: var(--muted); width: var(--ico-btn-size); height: var(--ico-btn-size); border-radius: var(--ico-btn-radius); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.icon-btn:hover { color: #fff; background: var(--ico-btn-hover); }
+.icon-btn.active { color: var(--accent); background: var(--ico-btn-hover); }
 .modal-body { padding: 18px 20px 22px; overflow-y: auto; display: flex; flex-direction: column; gap: 24px; }
 .sec-title { font-weight: 700; font-size: 13.5px; margin-bottom: 10px; }
 .sec-sub { font-weight: 400; color: var(--muted-2); font-size: 11.5px; margin-left: 6px; }
@@ -1199,17 +1206,16 @@ input::placeholder, textarea::placeholder { color: #8792ad; opacity: 1; }
 .conv-item .c-ren,
 .conv-item .c-arch {
   opacity: 0; border: none; background: transparent; color: var(--muted);
-  width: 26px; height: 26px; border-radius: 7px; cursor: pointer; flex-shrink: 0;
+  width: 26px; height: 26px; border-radius: var(--ico-btn-radius); cursor: pointer; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
 }
 .conv-item:hover .c-ren,
 .conv-item:hover .c-arch { opacity: 1; }
 .conv-item .c-ren:hover,
-.conv-item .c-arch:hover { color: #fff; background: #202740; }
+.conv-item .c-arch:hover { color: #fff; background: var(--ico-btn-hover); }
 .conv-item:focus-within { outline: 1px solid rgba(124, 108, 255, 0.55); outline-offset: -1px; }
 
 /* 9. 点击区与键盘焦点环 */
-.icon-btn { width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; }
 .btn { min-height: 34px; }
 .attach-btn { width: 38px; height: 38px; display: inline-flex; align-items: center; justify-content: center; }
 .sd-btn-mini { padding: 6px 12px !important; font-size: 12px !important; min-height: 32px !important; }
@@ -1506,10 +1512,10 @@ summary:focus-visible, [tabindex]:focus-visible {
 .side-tab .ui-ico { width: 14px; height: 14px; }
 .side-tab-close {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 19px; height: 19px; border: none; background: transparent; color: var(--muted-2);
-  border-radius: 6px; cursor: pointer; font-size: 12px; line-height: 1; padding: 0; flex-shrink: 0;
+  width: 22px; height: 22px; border: none; background: transparent; color: var(--muted-2);
+  border-radius: var(--ico-btn-radius); cursor: pointer; font-size: 12px; line-height: 1; padding: 0; flex-shrink: 0;
 }
-.side-tab-close:hover { background: rgba(255,255,255,0.12); color: #fff; }
+.side-tab-close:hover { background: var(--ico-btn-hover); color: #fff; }
 .side-tab-add { padding: 6px 9px; }
 .side-tab-add .ui-ico { width: 15px; height: 15px; }
 .side-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
@@ -1551,11 +1557,11 @@ summary:focus-visible, [tabindex]:focus-visible {
 .term-shell-cur { font-family: var(--mono); font-size: 11px; color: var(--muted-2); flex: 0 0 auto; }
 .term-arrow {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
-  width: 20px; height: 20px; border: none; border-radius: 6px; background: transparent;
+  width: 26px; height: 26px; border: none; border-radius: var(--ico-btn-radius); background: transparent;
   color: var(--muted); cursor: pointer; padding: 0;
 }
-.term-arrow:hover, .term-arrow[aria-expanded="true"] { background: #1a2135; color: var(--text); }
-.term-arrow .ui-ico { width: 13px; height: 13px; }
+.term-arrow:hover, .term-arrow[aria-expanded="true"] { background: var(--ico-btn-hover); color: var(--text); }
+.term-arrow .ui-ico { width: 15px; height: 15px; }
 .term-type-menu { left: 0; right: 0; width: auto; top: calc(100% - 2px); }
 
 .browser-bar { display: flex; gap: 6px; padding: 10px 12px; }
