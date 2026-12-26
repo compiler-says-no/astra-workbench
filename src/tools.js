@@ -31,6 +31,9 @@ const narration = createNarrationRecorder({
 const MAX_OUTPUT = 24000;
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, '..', 'data');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+
+// 加载用户技能包目录（P2-8）；失败不影响内置技能
+try { skills.initUserSkills(DATA_DIR); } catch (_) {}
 const BACKUP_INDEX = path.join(BACKUP_DIR, 'index.json');
 const MAX_BACKUPS = 200;
 

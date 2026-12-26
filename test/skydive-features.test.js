@@ -21,6 +21,7 @@ const preload = read('electron/preload.js');
 const server = read('server.js');
 const tools = read('src/tools.js');
 const app = read('public/app.js');
+const i18n = read('public/i18n.js');
 const req = read('README.md');
 
 ok(/option value="watch"/.test(html) && /只观察问答/.test(html), 'UI 增加 Watch 只观察模式');
@@ -123,6 +124,7 @@ ok(/workflow-miner/.test(server), '服务端 features 声明 workflow-miner');
 ok(/ASTRA_CAPABILITY_REPLY/.test(app) && /tryLocalDirect/.test(app) && /resolveOpenSiteUrl/.test(app) && /ASTRA_SITE_ALIASES/.test(app) && /'百度': 'https:\/\/www\.baidu\.com'/.test(app), '主对话：能力问答本地直答、打开常见网站/域名直接调用 open_url');
 ok(/能力问答：直接本地回答/.test(sky) && /callTool\('run_skill', \{ text: g \}\)/.test(sky) && /'百度': 'https:\/\/www\.baidu\.com'/.test(read('src/skills/web.js')) && /function openInBrowser/.test(read('src/skills/web.js')), 'Skydive 快速通道：能力问答本地直答，打开网站/搜索走确定性技能注册表');
 ok(/不要反复尝试 open_app/.test(sky), 'Skydive 快速通道打开应用失败时写入禁止重试提示');
+ok((() => { const fp = sky.indexOf('await runFastPath(goal)'); const mc = sky.indexOf('await runMacro(goal)'); return fp > -1 && mc > fp; })(), '确定性快速通道先于历史宏回放执行，避免旧坐标宏抢先落空');
 
 
 // v0.14.3：主窗口默认允许用户截屏，仅 Skydive 隐藏运行时开启防截屏
@@ -169,6 +171,16 @@ ok(/\/api\/stt/.test(app), '主对话语音在网页端回退到本地 /api/stt 
 ok(/iconVisible/.test(preload) && /skydive:icon-visible/.test(main) && /setSkyIconVisible/.test(main), '浮窗显隐经 IPC 接通主进程');
 ok(/iconVisible\(modeChk\.checked\)/.test(sky) && /skyIconForcedHidden/.test(main), 'Skydive 开关联动待命浮窗：关则隐藏并停待命聆听，开则显示并恢复');
 
+// 收起面板 ≠ 退出待命：× 与遮罩只走 collapsePanel 收视图；只有取消顶栏开关才 closeModal 退出待命
+ok(/function collapsePanel\(\)/.test(sky) && /close\.addEventListener\('click', collapsePanel\)/.test(sky) && /e\.target === els\(\)\.modal\) collapsePanel\(\)/.test(sky), '面板 × / 遮罩点击只收起视图，不取消待命开关');
+ok(/setVoiceStandby\(Boolean\(modeChk\.checked\)\)/.test(sky), '顶栏开关状态同步后端待命聆听启停');
+ok(/astra_onboard_prefs/.test(sky) && /onboardPref\.standby !== false/.test(sky), '启动按向导待命偏好回填总闸，避免后端聆听而开关显示关');
+
+// 运行中允许主动打开面板：主动入口传 raise，running 时 showInactive 不抢焦点打断目标应用
+ok(/function showMainPanel\(opts\)/.test(main) && /!raise/.test(main), 'showMainPanel 区分主动入口，运行中主动请求不被硬拦截');
+ok(/mainWindow\.showInactive\(\)/.test(main), '运行中显示面板用 showInactive，不抢前台焦点');
+ok(/skyicon:open-panel', \(\) => showMainPanel\(\{ raise: true \}\)/.test(main), '悬浮小图标点击运行中可打开面板');
+
 // 开关绑定不被缺失的浮窗按钮中断；关闭分支彻底复位待命定时器与状态
 ok(/if \(btn\) btn\.addEventListener\('click', \(\) => \{ if \(btn\.disabled\) return; openModal\(\); \}\)/.test(sky), 'bind 中浮窗按钮缺失不中断开关绑定');
 ok(/voiceStandby\.started = false/.test(main) && /voiceStandby\.processingTimer\)/.test(main) && /voiceStandby\.ttsTimer\)/.test(main) && /cancelVoiceResume\(\)/.test(main), '关闭 Skydive 开关时复位待命状态并清理恢复/播报定时器');
@@ -177,6 +189,53 @@ ok(/voiceStandby\.started = false/.test(main) && /voiceStandby\.processingTimer\
 ok(/function setDockVisible\(/.test(main) && /setActivationPolicy\('regular'\)/.test(main) && /setActivationPolicy\('accessory'\)/.test(main), '提供 Dock 显隐：主工作台 regular、待命 accessory');
 ok(/setDockVisible\(true\)/.test(main), '关闭 Skydive / 唤回主面板时恢复 Dock 图标');
 ok(/setDockVisible\(false\)/.test(main), '进入待命模式时隐藏 Dock 图标');
+
+// 模型限流/超时等暂时性错误：识别后等待重试，不直接终止任务
+ok(/function isTransientModelError\(/.test(sky), '提供暂时性模型错误识别函数');
+ok(/访问量过大/.test(sky) && /稍后再试/.test(sky) && /429|503|529/.test(sky), '限流/过载/超时文案纳入暂时性错误识别');
+ok(/transientRetry < TRANSIENT_MAX/.test(sky), '规划器/循环对暂时性错误限定重试次数');
+ok(/scheduleActiveWatchdog\(/.test(main) && /activeWatchdog/.test(main) && /看门狗复位待命聆听/.test(main), '后端任务结束信号缺失时看门狗兜底复位待命聆听');
+
+// 任务级计划骨架：目标 → 计划 → 分步执行
+ok(/plan: \[\]/.test(sky), 'Skydive 状态内置任务级计划清单');
+ok(/function normalizePlanList\(/.test(sky) && /function applyPlan\(/.test(sky) && /function renderPlan\(/.test(sky), '计划解析/落盘/渲染三件套就位');
+ok(/aAct === 'plan' \|\| aAct === 'update_plan'/.test(sky), 'plan/update_plan 动作被拦截在键鼠执行队列之外');
+ok(/【计划要求】/.test(sky) && /【本次任务计划】/.test(sky), '首轮引导模型先出计划，已有计划时回喂当前进度');
+ok(/id="sdPlan"/.test(html), '面板提供计划清单容器');
+ok(/sdPlanTitle: '任务计划'/.test(i18n) && /sdPlanTitle: 'Plan'/.test(i18n), '计划标题中英双语');
+// 二期闭环：单项状态回写 / 收尾验收 / 脱节重规划
+ok(/function applyPlanUpdate\(/.test(sky) && /function advancePlan\(/.test(sky), '计划单项状态更新与进度推进就位');
+ok(/PLAN_STATUS = \['pending', 'in_progress', 'completed', 'blocked'\]/.test(sky), '计划状态机枚举受限');
+ok(/function finalizePlan\(/.test(sky) && /status === 'done'/.test(sky), '收尾按验收结果回写计划完成/受阻');
+ok(/function planReplanHint\(/.test(sky) && /planReplanHint\(\)/.test(sky), '脱节时注入重规划提示（普通+双工）');
+ok(/update_plan/.test(sky) && /"action":"update_plan"/.test(sky), 'prompt 暴露单项回写协议');
+// 三期：失败计数受阻跳过 / 验收点接入复核
+ok(/function notePlanItemFail\(/.test(sky) && /function notePlanItemOk\(/.test(sky) && /PLAN_ITEM_MAX_FAILS = 3/.test(sky), '计划项失败计数与受阻阈值就位（软失败三次机会）');
+ok(/function classifyActionFailure\(/.test(sky) && /FAIL_KIND_HARD/.test(sky), '失败按瞬时/硬/软三类判定');
+ok(/notePlanItemFail\(res\.error, 'exec'\)/.test(sky) && /notePlanItemFail\([^,]+, 'coord'\)/.test(sky) && /'riskCancel'/.test(sky), '普通+双工按失败类型反馈到当前计划项');
+ok(/function currentPlanBrief\(/.test(sky) && /currentPlanBrief\(\)/.test(sky), '当前计划项与验收点带入决策模型复核');
+ok(/fails: 0/.test(sky), '计划项初始化失败计数清零');
+// 五期：完成回写前置校验 + 逐项复核 / 换策略重试 / 未确认项留待办
+ok(/function verifyPlanItem\(/.test(sky) && /planDecideCount/.test(sky), '逐项计划验收复核（独立计数上限）就位');
+ok(/state\.lastActionOk === false/.test(sky) && /state\.lastActionOk = true/.test(sky), '完成回写以前一步动作成功为前置校验');
+ok(/换策略：改用不同动作类型/.test(sky), '软失败第二次注入换策略重试提示');
+ok(/function planPendingSummary\(/.test(sky) && /未完成计划项/.test(sky), '收尾汇总未完成计划项');
+ok(/p\.status = 'pending'/.test(sky), '收尾未确认项保留待办，不批量勾完成');
+ok(/async function applyPlanUpdate\(/.test(sky), '计划回写支持异步复核');
+// 对标豆包工作：运行中插话 / 推理强度档 / 产物上下文 / 骨架持久化
+ok(/function interjectMessage\(/.test(app) && /kind: 'interject'/.test(app), '运行中追加指令入队，不打断当前工具');
+ok(/function applyEffort\(/.test(app) && /reasoningEffort/.test(app) && /EFFORT_PRESETS/.test(app), '推理强度档位映射温度与额度');
+ok(/provider: applyEffort\(cand, conv\)/.test(app), '主模型请求按推理强度透传参数');
+ok(/本会话已生成产物/.test(app) && /_artifactPaths/.test(app), '已生成产物清单注入项目上下文');
+ok(/if \(!Array\.isArray\(c\.todos\)\) c\.todos = \[\]/.test(app), '旧会话骨架字段兜底迁移，重启可恢复');
+ok(/setEffort/.test(html) && /effortLabel/.test(i18n), '设置项提供推理强度选择并双语');
+
+// P2-8 用户技能包：目录加载 + 后端启停 API + 前端开关
+ok(/initUserSkills\(DATA_DIR\)/.test(tools) && /initUserSkills/.test(tools), '后端启动扫描用户技能目录并注册');
+ok(/\/api\/skills\/user/.test(server) && /\/api\/skills\/user\/toggle/.test(server), '后端提供用户技能列表与启停接口');
+ok(/function loadUserSkillsInfo\(/.test(app) && /\/api\/skills\/user/.test(app), '前端拉取用户技能包列表');
+ok(/toggle-user-skill/.test(app) && /userSkills/.test(app), '前端技能菜单展示用户技能并支持启停');
+ok(/userSkillGroup/.test(i18n), '用户技能分组文案双语');
 
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);

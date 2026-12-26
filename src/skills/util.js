@@ -83,4 +83,26 @@ function spawnDetached(cmd, args, opts = {}) {
 
 function clampNum(n, min, max) { return Math.min(max, Math.max(min, Number(n) || 0)); }
 
-module.exports = { winHelper, IS_MAC, IS_WIN, sleep, run, osa, ps, spawnDetached, clampNum };
+/** 读取当前前台应用名（mac 进程名 / Win 进程名）；读不到返回空串。 */
+async function getForegroundApp() {
+  if (IS_MAC) {
+    const r = await osa('tell application "System Events" to get name of first application process whose frontmost is true', 4000);
+    return r.code === 0 ? String(r.stdout || '').trim() : '';
+  }
+  if (IS_WIN) {
+    const r = await ps('(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | Sort-Object StartTime -Descending | Select-Object -First 1).ProcessName', 6000);
+    return r.code === 0 ? String(r.stdout || '').trim() : '';
+  }
+  return '';
+}
+
+/** 工作台自身进程名匹配（Electron 主进程 / helper / 中文名）。 */
+const SELF_APP_RE = /astra|electron|workbench|工作台|helper|节点/i;
+
+/** 判断前台是否为工作台自身；读不到前台（空串）时不误判为自身。 */
+function isSelfForeground(name) {
+  const n = String(name || '').trim();
+  return !!n && SELF_APP_RE.test(n);
+}
+
+module.exports = { winHelper, IS_MAC, IS_WIN, sleep, run, osa, ps, spawnDetached, clampNum, getForegroundApp, isSelfForeground };

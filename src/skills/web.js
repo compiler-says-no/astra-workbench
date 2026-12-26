@@ -53,7 +53,7 @@ const webOpenSkill = {
   risk: 'confirm',
   priority: 90,
   match(text) {
-    const m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:打开|访问|浏览|进入|open)\s*(?:一下)?\s*(?:网站|网页)?\s*([^\s，,。]+?)\s*(?:网站|网页|首页)?[。！!]?$/i);
+    const m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:浏览器|网页|站点|网站|浏览器里)?\s*(?:打开|访问|浏览|进入|open)\s*(?:一下)?\s*(?:网站|网页)?\s*([^\s，,。]+?)\s*(?:网站|网页|首页)?[。！!]?$/i);
     if (!m || !m[1]) return null;
     const url = normalizeUrl(m[1]);
     if (!url) return null;
@@ -62,7 +62,7 @@ const webOpenSkill = {
   async run(params) {
     const r = await openInBrowser(params.url);
     if (r.error) return { ok: false, fallback: true, summary: r.error };
-    return { ok: true, summary: `已用默认浏览器打开${params.name || '网站'}：${params.url}`, verified: false, data: { url: params.url } };
+    return { ok: true, summary: `已请求用默认浏览器打开${params.name || '网站'}：${params.url}（未复核）`, verified: false, data: { url: params.url } };
   },
 };
 
@@ -85,6 +85,15 @@ function findEngine(raw) {
 
 const ENGINE_WORDS = '百度|谷歌|必应|bing|google|baidu|知乎|b站|哔哩哔哩|bilibili|淘宝|天猫|京东|微博';
 
+function searchQueryOk(query) {
+  if (!query) return false;
+  if (/然后|接着|之后|并且|点击|打开|输入/.test(query)) return false;
+  // 逗号后若为补充动作（对比/比较/看看/查一下/介绍/说明），视为复合指令，不接管
+  const tail = query.split(/[，,]/).slice(1).join(' ');
+  if (/对比|比较|看看|查一下|介绍|说明|怎么样|如何/.test(tail)) return false;
+  return true;
+}
+
 function matchWebSearch(text) {
   const t = text;
   let m;
@@ -93,14 +102,13 @@ function matchWebSearch(text) {
   if (m && m[2]) {
     const engine = findEngine(m[1]);
     const query = stripQuote(m[2]);
-    return { engine: engine.name, query, url: engine.build(query) };
+    if (searchQueryOk(query)) return { engine: engine.name, query, url: engine.build(query) };
   }
   // 2) 无引擎动作 + 关键词：「搜索一下 西安天气」「搜一下 xxx」
   m = t.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:搜索一下|搜一下|搜索|帮我搜|搜)\s*[：: ]?\s*(.+?)\s*[。！!]?$/);
   if (m && m[1]) {
     const query = stripQuote(m[1]);
-    if (!query) return null;
-    return { engine: '百度', query, url: SEARCH_ENGINES[0].build(query) };
+    if (searchQueryOk(query)) return { engine: '百度', query, url: SEARCH_ENGINES[0].build(query) };
   }
   return null;
 }
@@ -116,7 +124,7 @@ const webSearchSkill = {
   async run(params) {
     const r = await openInBrowser(params.url);
     if (r.error) return { ok: false, fallback: true, summary: r.error };
-    return { ok: true, summary: `已在${params.engine}搜索「${params.query}」：${params.url}`, verified: false, data: { url: params.url, engine: params.engine, query: params.query } };
+    return { ok: true, summary: `已请求在${params.engine}搜索「${params.query}」：${params.url}（未复核）`, verified: false, data: { url: params.url, engine: params.engine, query: params.query } };
   },
 };
 

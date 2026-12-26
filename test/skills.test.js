@@ -1,10 +1,15 @@
 'use strict';
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const skills = require('../src/skills/builtin');
 const core = require('../src/skills/index');
+const userSkillsMod = require('../src/skills/user');
 const { listTools, executeTool } = require('../src/tools');
 const contract = require('../src/tool-contract');
 const policy = require('../src/tool-policy');
+const skillUtil = require('../src/skills/util');
 
 // 桌面专属技能（打开应用/窗口/系统开关/快捷键/剪贴板/截图等）只在 darwin/win32 注册；
 // Linux CI 上 matchSkill 会按平台过滤，相关解析断言在此跳过，纯跨平台技能（web 打开/搜索）照常验证。
@@ -33,6 +38,16 @@ function matchOf(text) {
 
   // 优先级：打开百度 → web.open（跨平台）；计算器/蓝牙/窗口为桌面技能
   ok(matchOf('打开百度').name === 'web.open', '技能优先级：站点先于应用，百度落到 web.open');
+  ok(matchOf('浏览器打开百度').name === 'web.open' && matchOf('浏览器打开百度').params.url === 'https://www.baidu.com', 'web.open 兼容「浏览器/网页 打开站点」前缀说法');
+  ok(matchOf('浏览器打开百度,然后搜索钢琴') === null, '带然后的复合指令不被 web.open 接管，交后续通道');
+  // 统一复合守卫：多步骤指令确定性技能一律不接管
+  ok(core.isCompoundCommand('打开百度,然后搜索钢琴') === true, '守卫：显式连接词判定为复合指令');
+  ok(core.isCompoundCommand('关闭蓝牙,然后打开Wi-Fi') === true, '守卫：逗号分隔两个动作动词判定为复合指令');
+  ok(core.isCompoundCommand('搜索西安,洛阳天气') === false, '守卫：搜索词并列地名不误判为复合指令');
+  ok(matchOf('搜索钢琴,然后打开浏览器') === null, 'web.search 不吞后半句复合指令');
+  ok(matchOf('搜索西安天气,对比一下') === null, 'web.search 不吞补充动作（对比/看看）');
+  ok(matchOf('输入你好,然后按回车') === null, 'input.type 不吞后半句复合指令');
+  ok(matchOf('提醒我买牛奶,晚上提醒') === null, 'reminder 不吞后半句复合指令');
   if (DESKTOP) {
     ok(matchOf('打开计算器').name === 'app.open', '技能优先级：计算器落到 app.open');
     ok(matchOf('关闭蓝牙').name === 'system.toggle' && matchOf('关闭窗口').name === 'window.manage', '技能优先级：关闭蓝牙走系统开关，关闭窗口走窗口管理而非退出应用');
@@ -208,6 +223,32 @@ function matchOf(text) {
   ok(badAct && badAct.error && /action 必须是/.test(badAct.error || ''), 'browser_act 非法动作直接报错，不产生副作用');
   const readAct = await executeTool('browser_act', { action: 'read' }, process.cwd());
   ok(readAct && typeof readAct.result === 'string', 'browser_act read 读取前台浏览器页面清单（无浏览器时如实回空）');
+
+  /* ---------- 前台自身判断 ---------- */
+  ok(skillUtil.isSelfForeground('Astra 工作台') && skillUtil.isSelfForeground('Electron') && skillUtil.isSelfForeground('astra-helper'), '自身进程名识别为前台自身');
+  ok(!skillUtil.isSelfForeground('Safari') && !skillUtil.isSelfForeground('微信') && !skillUtil.isSelfForeground(''), '外部应用与空前台不误判为自身');
+
+  /* ---------- 用户技能包目录加载（P2-8） ---------- */
+  {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-skill-test-'));
+    const mk = (dir, obj) => {
+      fs.mkdirSync(path.join(tmp, 'user_skills', dir), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'user_skills', dir, 'manifest.json'), JSON.stringify(obj));
+    };
+    mk('demo', { name: 'demo', title: '演示包甲', description: '打开示例', keywords: ['演示包甲'], action: { type: 'open_url', url: 'https://example.com' } });
+    mk('bad', { name: 'bad', keywords: ['badkw'], action: { type: 'shell', cmd: 'rm -rf /' } });
+    const r = userSkillsMod.loadUserSkills(tmp, core);
+    ok(r.loaded === 1 && r.errors.length === 1, '用户技能包：合法包加载，shell 动作被拒并记错误');
+    const m = core.matchSkill('用一下演示包甲');
+    ok(m && m.skill.name === 'user.demo', '用户技能包：关键词命中注册技能');
+    const off = userSkillsMod.setEnabled(tmp, core, 'user.demo', false);
+    ok(off.ok && core.matchSkill('演示包甲') === null, '用户技能包：停用后不再命中');
+    const on = userSkillsMod.setEnabled(tmp, core, 'user.demo', true);
+    ok(on.ok && core.matchSkill('演示包甲') !== null, '用户技能包：重新启用后恢复命中');
+    const bad = userSkillsMod.buildSkillDef({ name: 'x', keywords: ['k'], action: { type: 'open_url', url: 'ftp://no' } });
+    ok(bad.error && /url/.test(bad.error), '用户技能包：非 http(s) 链接被拒');
+    userSkillsMod.unloadUserSkills(core);
+  }
 
   console.log(`\n${passed} 项技能注册表测试全部通过`);
 })().catch((e) => { console.error(e); process.exit(1); });

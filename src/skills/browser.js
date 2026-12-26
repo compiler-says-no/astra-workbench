@@ -6,6 +6,7 @@
  */
 
 const screen = require('../screen');
+const { getForegroundApp, isSelfForeground } = require('./util');
 
 function matchBrowserTabs(text) {
   const t = text;
@@ -51,6 +52,8 @@ const browserTabsSkill = {
 
     const keyMap = { new: mod + '+t', next: 'ctrl+tab', prev: 'ctrl+shift+tab', close: mod + '+w' };
     const label = { new: '新建标签页', next: '下一个标签页', prev: '上一个标签页', close: '关闭当前标签页' };
+    const fg = await getForegroundApp();
+    if (isSelfForeground(fg)) return { ok: false, fallback: true, summary: '当前前台是工作台自身，浏览器标签操作需在浏览器前台执行，已交给通用流程' };
     const keys = keyMap[action];
     const r = await screen.keyPress(keys);
     if (r.error) return { ok: false, summary: label[action] + '失败：' + r.error, verified: false };

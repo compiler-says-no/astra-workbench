@@ -31,4 +31,10 @@ try {
   }
 } catch (_) {}
 
+// 用户技能包目录加载（P2-8）：由 tools.js 在拿到 DATA_DIR 后调用 initUserSkills
+const user = require('./user');
+core.initUserSkills = (dataDir) => user.loadUserSkills(dataDir, core);
+core.reloadUserSkills = (dataDir) => { user.unloadUserSkills(core); return user.loadUserSkills(dataDir, core); };
+core.userSkills = user;
+
 module.exports = core;

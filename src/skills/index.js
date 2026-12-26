@@ -29,6 +29,26 @@ function normalizeText(text) {
   return String(text || '').trim().replace(/^[，。！？、；：\s]+|[，。！？、；：\s]+$/g, '').replace(/\s+/g, ' ');
 }
 
+/** 强连接词：出现即视为多步骤复合指令，确定性技能不接管，交模型编排。 */
+const CONNECTOR_RE = /(然后|接着|再然后|之后|另外|第二步|再来|然后再|先把|先去)/;
+
+/** 动作动词：用于判断逗号/分号分隔的两段是否各是一个独立动作。 */
+const ACTION_VERB_RE = /(打开|关掉|关闭|退出|切到|切换|输入|键入|打字|点击|搜索|粘贴|复制|剪切|滚动|播放|暂停|停止|下一首|上一首|发送|新建|添加|浏览|访问|进入|调成|调到|设为|收起|最大化|最小化|还原|分屏|刷新|全选|撤销|重做|保存|回车|退格|放大|缩小|显示桌面|提醒|打开文件夹|打开目录)/;
+
+/**
+ * 判断是否为多步骤复合指令。
+ * 规则保守：显式连接词直接判定；逗号/分号分隔出两段及以上、且命中两个及以上动作动词才判定。
+ * 单一动作指令（含参数里带逗号的搜索词）不会被误挡。
+ */
+function isCompoundCommand(text) {
+  const t = String(text || '');
+  if (CONNECTOR_RE.test(t)) return true;
+  const parts = t.split(/[，,；;]/).map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) return false;
+  const verbParts = parts.filter((p) => ACTION_VERB_RE.test(p));
+  return verbParts.length >= 2;
+}
+
 function platformSupported(skill) {
   if (!skill.platforms || !skill.platforms.length) return true;
   return skill.platforms.includes(process.platform);
@@ -83,6 +103,7 @@ function listSkills() {
 function matchSkill(text) {
   const t = normalizeText(text);
   if (!t) return null;
+  if (isCompoundCommand(t)) return null;
   for (const skill of registry) {
     if (!platformSupported(skill)) continue;
     let params = null;
@@ -177,4 +198,4 @@ function resetSkills() {
   seq = 0;
 }
 
-module.exports = { defineSkill, registerSkill, unregisterSkill, getSkill, listSkills, matchSkill, runSkill, toToolResult, normalizeText, resetSkills };
+module.exports = { defineSkill, registerSkill, unregisterSkill, getSkill, listSkills, matchSkill, runSkill, toToolResult, normalizeText, resetSkills, isCompoundCommand };

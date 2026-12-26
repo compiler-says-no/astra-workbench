@@ -8,6 +8,7 @@ const { spawn } = require('child_process');
 const providers = require('./src/providers');
 const { chat, chatStream } = providers;
 const { listTools, executeTool, resolvePath } = require('./src/tools');
+const skillsRegistry = require('./src/skills/builtin');
 const runtimeLock = require('./src/runtime-lock');
 const mcp = require('./src/mcp');
 const screen = require('./src/screen');
@@ -526,6 +527,25 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/api/tools') {
       return sendJson(res, 200, { schemaVersion: 1, tools: listTools() });
+    }
+
+    // ── 用户技能包（P2-8）：列出 / 重载 / 启停 ──
+    if (req.method === 'GET' && pathname === '/api/skills/user') {
+      const userNames = new Set(skillsRegistry.userSkills.listLoadedNames());
+      const skills = skillsRegistry.listSkills().map((s) => ({ ...s, source: userNames.has(s.name) ? 'user' : 'builtin' }));
+      const disabled = skillsRegistry.userSkills.readDisabledMap(DATA_DIR);
+      return sendJson(res, 200, { skills, disabled });
+    }
+    if (req.method === 'POST' && pathname === '/api/skills/user/reload') {
+      const r = skillsRegistry.reloadUserSkills(DATA_DIR);
+      return sendJson(res, 200, r);
+    }
+    if (req.method === 'POST' && pathname === '/api/skills/user/toggle') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '');
+      if (!name) return sendJson(res, 400, { ok: false, error: '缺少 name' });
+      const r = skillsRegistry.userSkills.setEnabled(DATA_DIR, skillsRegistry, name, body.enabled !== false);
+      return sendJson(res, r.ok ? 200 : 500, r);
     }
 
     // ── 右侧面板：常驻终端会话 ──

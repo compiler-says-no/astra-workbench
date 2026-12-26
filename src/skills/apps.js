@@ -43,7 +43,7 @@ const appOpenSkill = {
   async run(params) {
     const r = await screen.openApp(params.name);
     if (r && r.error) return { ok: false, fallback: true, summary: r.error };
-    return { ok: true, summary: (r && r.result) || `已打开「${params.name}」`, verified: false, data: { name: params.name } };
+    return { ok: true, summary: `已请求打开「${params.name}」（前台状态未复核）`, verified: false, data: { name: params.name } };
   },
 };
 

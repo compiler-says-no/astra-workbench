@@ -137,11 +137,14 @@ function setBtnIco(btn, name, label) {
     frameWatch: true, // 变化帧感知
     fullDuplex: true, // v0.14.0：全双工默认开启（可手动关闭退回半双工）
     duplex: null, // 全双工运行时（事件总线 / 协调器 / 三角色状态）
+    plan: [], // 任务级计划骨架：{ id, title, accept, status: pending|in_progress|completed|blocked }
     privateMode: false, // 只截前台窗口 + 过滤密码框
     calmGuardMs: 0, // Calm 守卫：点击前 N ms 内指针移动过则取消；0=关闭（opt-in）
     deciderEnabled: true, // 决策模型复核
     deciderProfile: null,
     decideCount: 0,
+    planDecideCount: 0, // 逐项计划验收复核计数（独立于总目标复核）
+    lastActionOk: null, // 最近一次动作是否成功：true/false/null（无动作）
     watch: { timer: null, last: null, seq: 0 },
     stepW: 1728,
     stepH: 1117,
@@ -363,6 +366,193 @@ function setBtnIco(btn, name, label) {
       (st.ptt ? T('sPtt', { n: st.ptt }) : '') +
       (st.refs ? T('sRefs', { n: st.refs }) : '') +
       (st.macro ? T('sMacro', { n: st.macro }) : '');
+  }
+
+  /* ------------------------------ 任务级计划骨架 ------------------------------ */
+  function normalizePlanList(raw) {
+    let arr = Array.isArray(raw) ? raw : null;
+    if (!arr && raw && typeof raw === 'object') arr = raw.plan || raw.steps || raw.items;
+    if (!Array.isArray(arr)) return [];
+    return arr
+      .map((x, i) => {
+        const title = x && typeof x === 'object' ? x.title || x.text || x.content || x.label : x;
+        const accept = x && typeof x === 'object' ? x.accept || x.acceptance || x.criteria || x.note : '';
+        const t = String(title == null ? '' : title).trim();
+        if (!t) return null;
+        return { id: 'p' + state.runId + '-' + i, title: t.slice(0, 120), accept: String(accept || '').trim().slice(0, 120), status: i === 0 ? 'in_progress' : 'pending', fails: 0 };
+      })
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+
+  const PLAN_STATUS = ['pending', 'in_progress', 'completed', 'blocked'];
+
+  function applyPlan(raw) {
+    const list = normalizePlanList(raw);
+    if (!list.length) return false;
+    state.plan = list;
+    renderPlan();
+    return true;
+  }
+
+  function advancePlan() {
+    const plan = state.plan;
+    if (!Array.isArray(plan) || !plan.length) return;
+    // 当前进行项完成后，自动推进到下一个待办项
+    const idx = plan.findIndex((p) => p.status === 'in_progress');
+    if (idx >= 0 && plan[idx].status === 'completed') {
+      const next = plan.findIndex((p, k) => k > idx && p.status === 'pending');
+      if (next >= 0) plan[next].status = 'in_progress';
+    }
+    // 没有进行项且仍有待办：把最前的待办置为进行中
+    if (!plan.some((p) => p.status === 'in_progress')) {
+      const next = plan.findIndex((p) => p.status === 'pending');
+      if (next >= 0) plan[next].status = 'in_progress';
+    }
+  }
+
+  const PLAN_ITEM_MAX_FAILS = 3; // 软失败最多尝试次数：1 换方法、2 换策略、3 受阻
+  // 失败分类：transient 瞬时环境（不扣额度，等重看屏）/ hard 确定性硬失败（直接受阻）/ soft 结果不符（计次换方法）
+  const FAIL_KIND_HARD = new Set(['coord', 'ver', 'riskCancel', 'blockedApp', 'unsupported']);
+
+  function classifyActionFailure(err, kind) {
+    if (FAIL_KIND_HARD.has(kind)) return 'hard';
+    if (kind === 'typeVerify') return 'soft';
+    const m = String(err || '');
+    if (/截图|screencapture|超时|timeout|限流|访问量过大|429|503|529|过载|未加载/.test(m)) return 'transient';
+    return 'soft';
+  }
+
+  function currentPlanItem() {
+    const plan = state.plan;
+    if (!Array.isArray(plan) || !plan.length) return null;
+    const idx = plan.findIndex((p) => p.status === 'in_progress');
+    return idx >= 0 ? { idx, item: plan[idx] } : null;
+  }
+
+  function notePlanItemFail(reason, kind) {
+    const cur = currentPlanItem();
+    state.lastActionOk = false;
+    if (!cur) return;
+    const cls = classifyActionFailure(reason, kind);
+    if (cls === 'transient') return; // 瞬时错误：不占计划项失败额度，下一步重新感知
+    if (cls === 'hard') cur.item.fails = PLAN_ITEM_MAX_FAILS;
+    else cur.item.fails = (cur.item.fails || 0) + 1;
+    if (cur.item.fails >= PLAN_ITEM_MAX_FAILS) {
+      cur.item.status = 'blocked';
+      const why = String(reason || '多次执行失败').slice(0, 60);
+      cur.item.accept = cur.item.accept ? cur.item.accept + ' · ' + why : why;
+      advancePlan();
+      renderPlan();
+    } else if (cls === 'soft') {
+      if (cur.item.fails === 1) {
+        state.history.push('⚠️ 这一步结果不符，换一种操作方法或目标重试，不要原样重复。');
+      } else {
+        state.history.push('⚠️ 连续两次未成功，换策略：改用不同动作类型（换入口/快捷键/目标元素）再试一次；仍不行就标 blocked。');
+      }
+    }
+  }
+
+  function notePlanItemOk() {
+    state.lastActionOk = true;
+    const cur = currentPlanItem();
+    if (cur) cur.item.fails = 0;
+  }
+
+  function currentPlanBrief() {
+    const cur = currentPlanItem();
+    if (!cur) return '';
+    const p = cur.item;
+    return `当前计划项：${p.title}${p.accept ? '（验收点：' + p.accept + '）' : ''}`;
+  }
+
+  async function verifyPlanItem(item) {
+    if (!item) return true;
+    state.planDecideCount = (state.planDecideCount || 0) + 1;
+    const verd = await askDecider(`请判断计划项「${item.title}」的验收点「${item.accept}」是否已在当前界面达成；只看当前界面与最近操作记录，不要把尚未执行成功的动作算作完成。`);
+    if (!verd) return true; // 复核不可用（弱模型/无 decider）不阻塞流程
+    return verd.done === true;
+  }
+
+  async function applyPlanUpdate(raw) {
+    const plan = state.plan;
+    if (!Array.isArray(plan) || !plan.length || !raw || typeof raw !== 'object') return false;
+    // 带完整清单时按整体覆盖处理
+    if (Array.isArray(raw.plan) || Array.isArray(raw.steps) || Array.isArray(raw.items)) return applyPlan(raw);
+    const idx = Number(raw.index ?? raw.step ?? raw.i);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= plan.length) return false;
+    const st = String(raw.status || raw.state || '').trim().toLowerCase();
+    if (!PLAN_STATUS.includes(st)) return false;
+    if (st === 'completed') {
+      // 前置校验：最近一步动作未成功，不采纳完成回写，避免把失败步标成完成
+      if (state.lastActionOk === false) {
+        state.history.push('⚠️ 上一步动作未成功，暂不能标完成；先确认结果再回写。');
+        renderPlan();
+        return false;
+      }
+      // 逐项验收复核：仅当前进行项、带验收点且未超复核上限时调决策模型
+      const cur = currentPlanItem();
+      if (cur && cur.idx === idx && plan[idx].accept && (state.planDecideCount || 0) < 4) {
+        const ok = await verifyPlanItem(plan[idx]);
+        if (state.stopped) { plan[idx].status = st; advancePlan(); renderPlan(); return true; }
+        if (!ok) {
+          state.history.push(`⚠️ 验收点未达成：${plan[idx].accept}；保持进行中，补齐后再标完成。`);
+          renderPlan();
+          return false;
+        }
+      }
+    }
+    plan[idx].status = st;
+    const note = String(raw.note || raw.accept || '').trim();
+    if (note) plan[idx].accept = note.slice(0, 120);
+    advancePlan();
+    renderPlan();
+    return true;
+  }
+
+  function finalizePlan(status, message) {
+    const plan = Array.isArray(state.plan) ? state.plan : [];
+    if (!plan.length) return;
+    const timedOut = /已达到最大步数|超过最长运行时间/.test(String(message || ''));
+    if (status === 'done' && !timedOut) {
+      // 未确认项保留待办，不在收尾批量勾完成；blocked 保持受阻
+      plan.forEach((p) => {
+        if (p.status === 'in_progress' || p.status === 'pending') p.status = 'pending';
+      });
+    } else if (status === 'error' || timedOut) {
+      // 异常/超限：进行中项标受阻，其余保持
+      plan.forEach((p) => { if (p.status === 'in_progress') p.status = 'blocked'; });
+    }
+    renderPlan();
+  }
+
+  function planPendingSummary() {
+    const plan = Array.isArray(state.plan) ? state.plan : [];
+    const rest = plan.filter((p) => p.status !== 'completed' && p.status !== 'blocked');
+    if (!rest.length) return '';
+    return rest.map((p) => `  - [${p.status}] ${p.title}${p.accept ? '（验收：' + p.accept + '）' : ''}`).join('\n');
+  }
+
+  function planReplanHint() {
+    const brief = currentPlanBrief();
+    if (!brief) return;
+    state.history.push(`⚠️ ${brief} 可能与界面脱节：请核对是否达成，已完成回写 completed，受阻标 blocked；计划不再适用时重新输出 plan 整体更新。`);
+  }
+
+  function renderPlan() {
+    const el = $('sdPlan');
+    if (!el) return;
+    const plan = Array.isArray(state.plan) ? state.plan : [];
+    if (!plan.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+    const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const items = plan.map((p) => {
+      const st = ['in_progress', 'completed', 'blocked'].includes(p.status) ? p.status : 'pending';
+      const tick = st === 'completed' ? '✓' : st === 'in_progress' ? '◐' : st === 'blocked' ? '!' : '○';
+      const accept = p.accept ? `<span class="sd-plan-accept">${esc(p.accept)}</span>` : '';
+      return `<li class="${st}"><span class="tick">${tick}</span><span>${esc(p.title)}${accept}</span></li>`;
+    }).join('');
+    el.innerHTML = `<h4>${ico('list')} ${T('sdPlanTitle')}</h4><ul>${items}</ul>`;
+    el.classList.remove('hidden');
   }
 
   function fillDeciderOptions() {
@@ -1229,14 +1419,29 @@ function setBtnIco(btn, name, label) {
     }
   }
 
+  // 只收起面板视图：不改动待命总开关、不收小图标，后台待命聆听继续。供面板 × / 遮罩点击使用。
+  function collapsePanel() {
+    stopSpeak();
+    state.open = false;
+    els().modal.classList.add('hidden');
+    const d = desktop();
+    if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(false);
+  }
+
   function closeModal() {
     // 运行中关闭面板不打断任务：后台继续由悬浮控制条 / 小图标控制，可随时再点图标打开查看
     stopSpeak();
     state.open = false;
+    const wasRunning = Boolean(state.running);
     syncModeSwitch(false);
     els().modal.classList.add('hidden');
     const d = desktop();
     if (d && typeof d.skydive.panelVisible === 'function') d.skydive.panelVisible(false);
+    // 未在运行时关闭面板即退出待命：收起顶部小图标并停聆听，避免图标残留被后端置顶兜底重新拉起；
+    // 任务运行中保留小图标，供后台继续控制。
+    if (!wasRunning && d && d.skydive && typeof d.skydive.iconVisible === 'function') {
+      d.skydive.iconVisible(false);
+    }
   }
 
   function barState(status, text) {
@@ -1297,6 +1502,14 @@ function setBtnIco(btn, name, label) {
       need_screenshot: 'see',
       request_screenshot: 'see',
       screenshot: 'see',
+      plan: 'plan',
+      set_plan: 'plan',
+      plan_steps: 'plan',
+      task_plan: 'plan',
+      todo: 'plan',
+      update_plan: 'update_plan',
+      plan_status: 'update_plan',
+      todo_status: 'update_plan',
     };
     return map[s] || s;
   }
@@ -1946,6 +2159,8 @@ function setBtnIco(btn, name, label) {
       const blocked = allowedAppBlocked();
       if (blocked) return { error: blocked };
     }
+    // 统一在动作执行前上报 AI 合成输入：标记 Synthetic 并刷新光标基线，避免 AI 自己的指针移动被监视器当成真人接管。
+    bumpAiInput();
     switch (a.action) {
       case 'click':
       case 'double_click':
@@ -2192,6 +2407,12 @@ function setBtnIco(btn, name, label) {
     );
   }
 
+  // 限流/过载/超时/网络抖动等暂时性错误：值得等待后重试，不应直接终止整个任务
+  function isTransientModelError(msg) {
+    const t = String(msg || '').toLowerCase();
+    return /访问量过大|访问过多|稍后再试|稍后重试|繁忙|排队|过载|限流|频率|429|503|529|overload|rate.?limit|too many|throttl|busy|timeout|超时|网络请求失败|网络错误|network|econnreset|econnrefused|socket|fetch failed|terminated|interrupted/i.test(t);
+  }
+
   function rememberTextOnly(profile) {
     try {
       if (profile) profile.vision = false;
@@ -2204,6 +2425,12 @@ function setBtnIco(btn, name, label) {
   function buildPrompt(goal, imgW, imgH, history, interjections, perception) {
     const parts = [];
     parts.push('用户目标：' + goal);
+    if (Array.isArray(state.plan) && state.plan.length) {
+      const planText = state.plan.map((p, i) => `${i + 1}. [${p.status}] ${p.title}${p.accept ? '（验收：' + p.accept + '）' : ''}`).join('\n');
+      parts.push('\n【本次任务计划】\n' + planText + '\n围绕当前进行项推进：该步动作执行成功、且验收点已在界面达成后，才用 {"action":"update_plan","index":序号,"status":"completed"} 回写；未成功或未达成保持进行中，不要勾完成；受阻标 "blocked" 并在 note 说明；连续两次不成则换一种动作类型/目标再试；计划不再适用时再用 plan 动作整体更新。计划/回写动作里不要执行键鼠。');
+    } else {
+      parts.push('\n【计划要求】若是需要多步完成的任务，首轮先输出一个计划动作：{"action":"plan","plan":[{"title":"步骤标题","accept":"该步验收点"}]}，列出 2–6 步；单步任务可跳过。后续可用 {"action":"update_plan","index":序号,"status":"completed|blocked"} 单项更新进度。计划与回写只用于展示进度，不要在这些动作里执行键鼠。');
+    }
     if (state.sharedContextHint) parts.push('\n【主对话共享的上一阶段上下文】\n' + state.sharedContextHint);
     let nowText = '';
     try {
@@ -2646,6 +2873,7 @@ function setBtnIco(btn, name, label) {
       step: f.step,
       desc: f.desc || '',
       ok: f.ok !== false,
+      verified: f.verified === true,
       ms: f.ms || 0,
       at: f.at || 0,
       image: f.image || '',
@@ -2686,7 +2914,7 @@ function setBtnIco(btn, name, label) {
         if (!sk.error && sk.result) {
           pushBar('running', T('barSkill', { t: sk.title || sk.skill || T('fallbackSkill') }));
           log('快速通道', `技能「${sk.title || sk.skill}」命中：${sk.result}（跳过模型）`, 'info');
-          state.runFrames.push({ step: 0, desc: `快速通道·技能：${sk.result}`, ok: true, ms: 0, at: 0, image: '' });
+          state.runFrames.push({ step: 0, desc: `快速通道·技能：${sk.result}`, ok: true, verified: sk.verified === true, ms: 0, at: 0, image: '' });
           return { done: true, summary: sk.result };
         }
         const why = sk.error || T('sdSkillNoResult');
@@ -2896,6 +3124,8 @@ function setBtnIco(btn, name, label) {
       pushBar('running', T('barMacroStep', { i: i + 1, n: actions.length, d: desc }));
       let res;
       try {
+        // 宏重放同样逐步上报 AI 合成输入：标记 Synthetic 并刷新基线，避免固定流程里的点击/移动被当成真人接管。
+        bumpAiInput();
         if (action.action === 'wait') {
           const sw = await smartWait(clamp(Math.round(num(action.ms) || 800), 100, 10000));
           res = { result: sw.result };
@@ -2965,7 +3195,7 @@ function setBtnIco(btn, name, label) {
       step: f.step || replay.index + 1,
       desc: f.desc || T('replayFrameNoDesc'),
       ms: f.ms ? f.ms + ' ms' : '—',
-      state: f.ok ? T('replayFrameSuccess') : T('replayFrameFail'),
+      state: f.ok ? (f.verified === false ? T('replayFrameUnverified') : T('replayFrameSuccess')) : T('replayFrameFail'),
       summary: replay.meta.summary ? T('replaySummaryPrefix') + replay.meta.summary : '',
     });
     if (pos) pos.textContent = `${replay.index + 1} / ${frames.length}`;
@@ -3251,9 +3481,14 @@ function setBtnIco(btn, name, label) {
         const v = next.value;
         if (!v || typeof v !== 'object') continue;
         if (v.say && !live.say) live.say = String(v.say);
+        const vAct = normalizeActionName(v.action);
+        if (vAct === 'plan' || vAct === 'update_plan') void applyPlanUpdate(v);
+        else if (Array.isArray(v.plan) && !v.action) applyPlan(v);
         const list = Array.isArray(v.actions) ? v.actions : v.action ? [v] : [];
         for (const a of list) {
           if (a && typeof a === 'object' && a.action) {
+            const aAct = normalizeActionName(a.action);
+            if (aAct === 'plan' || aAct === 'update_plan') { void applyPlanUpdate(a); continue; }
             live.actions.push(a);
             if (!live.firstAt) live.firstAt = Date.now();
           }
@@ -3315,14 +3550,16 @@ function setBtnIco(btn, name, label) {
     if (!p || !state.deciderEnabled) return null;
     const system =
       '你是桌面操作任务的结果校验器。只根据给出的证据判断“用户目标是否已经在界面上真的完成”，不要臆测、不要替主模型找理由。只输出一个 JSON：{"done":true 或 false,"hint":"未完成时用一句话说明还差什么"}';
+    const planBrief = currentPlanBrief();
     const msg = [
       '用户目标：' + state.goal,
+      planBrief,
       question,
       '最近操作记录：',
       state.history.slice(-8).join('\n') || '（无）',
       '当前界面控件/文字：' + (axDigest() || '（无）'),
       '当前本机时间：' + new Date().toLocaleString('zh-CN'),
-    ].join('\n');
+    ].filter(Boolean).join('\n');
     try {
       const out = await postJson('/api/llm', {
         provider: Object.assign({}, p, { maxTokens: 120, temperature: 0 }),
@@ -3917,6 +4154,8 @@ function setBtnIco(btn, name, label) {
     const profile = state.profile;
     const waitSignal = rt.stopController.signal;
     let round = 0;
+    let transientRetry = 0;
+    const TRANSIENT_MAX = 3;
 
     while (!duplexStopped(rt, myToken)) {
       await waitWhilePaused();
@@ -4043,6 +4282,15 @@ function setBtnIco(btn, name, label) {
       if (!live.actions.length) {
         const emsg = live.error && live.error.message ? live.error.message : live.error ? String(live.error) : '';
         if (live.error && !(live.error.name === 'AbortError')) {
+          if (isTransientModelError(emsg) && transientRetry < TRANSIENT_MAX) {
+            transientRetry += 1;
+            log(`#${round}`, `模型暂时不可用（${String(emsg).slice(0, 60)}），${transientRetry}/${TRANSIENT_MAX} 后重试`, 'warn');
+            try { controller.abort(); } catch (_) {}
+            if (rt.controller === controller) rt.controller = null;
+            if (state.controller === controller) state.controller = null;
+            await sleep(1500 * transientRetry);
+            continue;
+          }
           try { controller.abort(); } catch (_) {}
           if (rt.controller === controller) rt.controller = null;
           if (state.controller === controller) state.controller = null;
@@ -4056,6 +4304,9 @@ function setBtnIco(btn, name, label) {
         await sleep(120);
         continue;
       }
+
+      // 本轮规划成功：清掉之前的限流/超时重试计数
+      transientRetry = 0;
 
       // 防止模型卡死循环：连续返回同样的动作
       const sigOf = (list) => list.map((a) => JSON.stringify(a)).join('|');
@@ -4086,6 +4337,7 @@ function setBtnIco(btn, name, label) {
           return;
         }
         state.decideCount += 1;
+        planReplanHint();
       }
 
       let i = 0;
@@ -4379,6 +4631,7 @@ function setBtnIco(btn, name, label) {
       frame.desc = frame.desc ? `${frame.desc} → ${blockedDesc}` : blockedDesc;
       state.needVisualNext = true;
       state.macroInvalid = true;
+      notePlanItemFail(coordError, 'coord');
       duplexPreempt(rt, '无效坐标已拦截', 'high', coordError);
       return;
     }
@@ -4393,6 +4646,7 @@ function setBtnIco(btn, name, label) {
       frame.desc = frame.desc ? frame.desc + ' → ' + desc + '（复核冲突已取消）' : desc + '（复核冲突已取消）';
       state.needVisualNext = true;
       state.macroInvalid = true;
+      notePlanItemFail(ver.error, 'ver');
       duplexPreempt(rt, '坐标复核冲突', 'high', ver.error);
       return;
     }
@@ -4430,6 +4684,7 @@ function setBtnIco(btn, name, label) {
         frame.desc = frame.desc + '（用户取消）';
         state.macroInvalid = true;
         state.needVisualNext = true;
+        notePlanItemFail('用户取消高风险操作', 'riskCancel');
         setStatus(T('stRiskCancel'), 'paused');
         pushBar("running", T("barCancelled"));
         duplexPreempt(rt, '高风险操作被用户取消', 'high', desc);
@@ -4517,18 +4772,23 @@ function setBtnIco(btn, name, label) {
       log(`#${step}`, `${desc} → 失败：${res.error}`, 'error');
       state.history.push(`${step}. ${desc} → 失败：${res.error}`);
       setStatus(T('stDuplexStepFail', { step, err: res.error }));
+      notePlanItemFail(res.error, 'exec');
       duplexPreempt(rt, '动作执行失败', 'high', res.error);
       return;
     }
     let rtext = res && res.result ? String(res.result) : '成功';
+    let typedOk = true;
     if (action.action === 'type') {
       const v = await verifyTypedByAx(action.text);
       if (v.note) {
         rtext += '（' + v.note + '）';
         log(`#${step}`, v.note, v.ok ? 'info' : 'warn');
+        typedOk = Boolean(v.ok);
         if (!v.ok) state.needVisualNext = true;
       }
     }
+    if (typedOk) notePlanItemOk();
+    else notePlanItemFail('输入校验未通过', 'typeVerify');
     if (action.action === 'open_app') await sleep(450);
     log(`#${step}`, `${desc} → ${rtext}`, 'ok');
     state.history.push(`${step}. ${desc} → ${rtext}`);
@@ -4701,6 +4961,8 @@ function setBtnIco(btn, name, label) {
   async function loop() {
     const myToken = state.token;
     const profile = state.profile;
+    let transientRetry = 0;
+    const TRANSIENT_MAX = 3;
     try {
       // P0：先最小化主窗口再截首帧，避免“截图→最小化→再截图”的重复全屏截图
       if (!state.firstShotDone && !state.macroReplay) {
@@ -4995,11 +5257,19 @@ function setBtnIco(btn, name, label) {
             await waitForAction(cur, 0);
             if (state.stopped || myToken !== state.token) return;
           } else if (cur.error) {
+            if (isTransientModelError(emsg) && transientRetry < TRANSIENT_MAX) {
+              transientRetry += 1;
+              log(`#${step}`, `模型暂时不可用（${String(emsg).slice(0, 60)}），${transientRetry}/${TRANSIENT_MAX} 后重试`, 'warn');
+              await sleep(1500 * transientRetry);
+              step--; // 本轮限流不计入步数，回到本轮重新规划
+              continue;
+            }
             throw cur.error;
           }
         }
 
       state.stats.modelMs = (state.stats.modelMs || 0) + (Date.now() - tModel); recordPerf('plan', Date.now() - tModel);
+      transientRetry = 0;
       if (!state.firstAiRecorded && state.taskStartAt) { state.firstAiRecorded = true; recordPerf('firstai', Date.now() - state.taskStartAt); }
         renderStats();
 
@@ -5048,6 +5318,7 @@ function setBtnIco(btn, name, label) {
             return;
           }
           state.decideCount += 1;
+          planReplanHint();
         }
 
         const frame = { step, desc: '', ok: true, ms: 0, at: Date.now(), image: img ? img.data : '' };
@@ -5153,6 +5424,7 @@ function setBtnIco(btn, name, label) {
             frame.desc = frame.desc ? `${frame.desc} → ${blockedDesc}` : blockedDesc;
             state.needVisualNext = true;
             state.macroInvalid = true;
+            notePlanItemFail(coordError, 'coord');
             break;
           }
 
@@ -5170,6 +5442,7 @@ function setBtnIco(btn, name, label) {
             frame.desc = frame.desc + '（复核冲突已取消）';
             state.needVisualNext = true;
             state.macroInvalid = true;
+            notePlanItemFail(ver.error, 'ver');
             break;
           }
           if (ver.action) action.x = ver.action.x !== undefined ? ver.action.x : action.x;
@@ -5195,6 +5468,7 @@ function setBtnIco(btn, name, label) {
               frame.ok = false;
               frame.desc = frame.desc + '（用户取消）';
               state.macroInvalid = true;
+              notePlanItemFail('用户取消高风险操作', 'riskCancel');
               setStatus(T('stRiskCancel'), 'paused');
               pushBar("running", T("barCancelled"));
               break;
@@ -5273,17 +5547,22 @@ function setBtnIco(btn, name, label) {
             log(tag, `${desc} → 失败：${res.error}${subSay ? '（' + subSay + '）' : ''}`, 'error');
             state.history.push(`${step}${batchTotal > 1 ? '.' + (i + 1) : ''}. ${desc} → 失败：${res.error}`);
             setStatus(T('stStepFail', { step, err: res.error }));
+            notePlanItemFail(res.error, 'exec');
             break; // 批处理中某步失败：停止本批剩余动作，下一步重新观察屏幕
           } else {
             let rtext = res && res.result ? String(res.result) : '成功';
+            let typedOk = true;
             if (action.action === 'type') {
               const v = await verifyTypedByAx(action.text);
               if (v.note) {
                 rtext += '（' + v.note + '）';
                 log(tag, v.note, v.ok ? 'info' : 'warn');
+                typedOk = Boolean(v.ok);
                 if (!v.ok) state.needVisualNext = true;
               }
             }
+            if (typedOk) notePlanItemOk();
+            else notePlanItemFail('输入校验未通过', 'typeVerify');
             if (action.action === 'open_app') {
               await sleep(450);
             }
@@ -5443,6 +5722,8 @@ function setBtnIco(btn, name, label) {
     state.firstAiRecorded = false;
     state.runFrames = [];
     state.frameRing = [];
+    state.plan = [];
+    renderPlan();
     state.voiceSnapshot = null;
     state.ttsSayFed = '';
     state.ttsSayActive = false;
@@ -5482,6 +5763,8 @@ function setBtnIco(btn, name, label) {
     state.deciderProfile = state.deciderEnabled ? resolveDeciderProfile() : null;
     state.shareWindowLost = false;
     state.decideCount = 0;
+    state.planDecideCount = 0;
+    state.lastActionOk = null;
     state.watch = { timer: null, last: null, seq: 0 };
     stopFrameWatch();
     resetStats();
@@ -5557,7 +5840,18 @@ function setBtnIco(btn, name, label) {
       state.firstShotDone = true;
       // 记住启动前用户正在用的应用：之后工作台若被系统激活/对话框拉到前台，就把这个应用重新拉回来
       await guardFront('任务开始');
-      // P2：先尝试已保存的固定流程宏（完全不调用模型、不截图）
+      // P0：先尝试确定性快速通道（技能注册表/打开应用/纯输入），命中即收尾，不调模型
+      try {
+        const fast = await runFastPath(goal);
+        if (state.stopped || !state.running) return;
+        if (fast && fast.done) {
+          finish('done', fast.summary || T('sdFallbackDone'));
+          return;
+        }
+      } catch (err) {
+        log('快速通道', '快速通道异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
+      }
+      // P2：快速通道未覆盖，再试已保存的固定流程宏（完全不调用模型、不截图）
       try {
         const mac = await runMacro(goal);
         if (state.stopped || !state.running) return;
@@ -5566,7 +5860,7 @@ function setBtnIco(btn, name, label) {
           return;
         }
         if (state.macroReplay) {
-          // 宏执行失败：清除本轮宏记录，继续走快速通道/模型循环
+          // 宏执行失败：清除本轮宏记录，继续走模型循环
           state.macroReplay = false;
           state.macroActions = [];
           state.macroInvalid = false;
@@ -5579,23 +5873,17 @@ function setBtnIco(btn, name, label) {
         state.macroInvalid = false;
         state.fastPathUsed = false;
       }
-      // P0：再尝试本地快速通道（打开应用/滚动/纯输入），未命中再走模型循环
-      try {
-        const fast = await runFastPath(goal);
-        if (state.stopped || !state.running) return;
-        if (fast && fast.done) {
-          finish('done', fast.summary || T('sdFallbackDone'));
-          return;
-        }
-      } catch (err) {
-        log('快速通道', '快速通道异常，继续交给模型：' + (err && err.message ? err.message : String(err)), 'warn');
-      }
       if (state.fullDuplex) await runFullDuplex();
       else await loop();
     } catch (err) {
       if (!state.stopped) {
         finish('error', err && err.message ? err.message : String(err));
       }
+    }
+    // 兜底：宏 / 快速通道 / 主循环提前 return 且未正常收尾时，running 可能残留 true，
+    // 后端待命据此一直暂停聆听。这里统一走一次 finish 复位待命状态（finish 自带幂等保护，已收尾不会重复）。
+    if (state.running && !state.stopped) {
+      finish('done', T('sdFinishMaxSteps', { n: state.step || 0 }));
     }
   }
 
@@ -5776,9 +6064,13 @@ function setBtnIco(btn, name, label) {
     stopDuplexRuntime();
     if (state.maxDurationTimer) { clearTimeout(state.maxDurationTimer); state.maxDurationTimer = null; }
     if (!state.running && state.lastDone) return;
-    if (status !== 'done' || /已达到最大步数|超过最长运行时间|异常|失败/.test(String(message || ''))) {
+    finalizePlan(status, message);
+    const pendingSummary = planPendingSummary();
+    if (status !== 'done' || /已达到最大步数|超过最长运行时间|异常|失败/.test(String(message || '')) || pendingSummary) {
       const history = (state.history || []).slice(-12).map((h) => '- ' + String(h).slice(0, 180)).join('\n') || '- 尚未执行动作';
-      message = `${message || '任务暂停'}\n\n### 阶段总结\n- 已执行 ${state.step || 0} 步，耗时 ${Math.round((Date.now() - Number(state.runStart || Date.now())) / 1000)} 秒\n- 成功/失败详情：\n${history}\n\n可在主对话或 Skydive 中继续，最近动作与结果已共享。`;
+      message = `${message || '任务暂停'}\n\n### 阶段总结\n- 已执行 ${state.step || 0} 步，耗时 ${Math.round((Date.now() - Number(state.runStart || Date.now())) / 1000)} 秒\n- 成功/失败详情：\n${history}`;
+      if (pendingSummary) message += `\n- 未完成计划项：\n${pendingSummary}`;
+      message += '\n\n可在主对话或 Skydive 中继续，最近动作与结果已共享。';
     }
     state.lastDone = true;
     recordPerfTask(status === 'done');
@@ -6636,10 +6928,23 @@ function setBtnIco(btn, name, label) {
     const btn = $('skydiveBtn');
     const modeChk = $('skydiveModeChk');
     if (modeChk) {
+      // 启动回填待命总闸：与首次向导持久化的 prefs.standby（默认 true）对齐，避免后端在聆听而开关显示关
+      try {
+        const rawPref = localStorage.getItem('astra_onboard_prefs');
+        const onboardPref = rawPref ? JSON.parse(rawPref) : null;
+        modeChk.checked = !onboardPref || onboardPref.standby !== false;
+      } catch (_) { modeChk.checked = true; }
       const syncIcon = () => {
         const d = desktop();
         if (d && d.skydive && typeof d.skydive.iconVisible === 'function') {
           d.skydive.iconVisible(modeChk.checked);
+        }
+      };
+      // 顶栏开关 = 待命总闸：勾选开启后台聆听待命，取消则退出待命并停聆听
+      const syncStandby = () => {
+        const d = desktop();
+        if (d && d.skydive && typeof d.skydive.setVoiceStandby === 'function') {
+          d.skydive.setVoiceStandby(Boolean(modeChk.checked));
         }
       };
       const syncEnabled = () => {
@@ -6648,8 +6953,15 @@ function setBtnIco(btn, name, label) {
         syncIcon();
       };
       modeChk.addEventListener('change', () => {
-        if (modeChk.checked) { if (btn) btn.disabled = false; syncIcon(); }
-        else syncEnabled();
+        if (modeChk.checked) {
+          if (btn) btn.disabled = false;
+          syncIcon();
+          syncStandby();
+        } else {
+          if (state.open) closeModal();
+          syncIcon();
+          syncStandby();
+        }
       });
       // 启动后按开关初始状态同步一次：默认关 → 按钮禁用、浮窗隐藏
       syncEnabled();
@@ -6657,7 +6969,7 @@ function setBtnIco(btn, name, label) {
       btn.disabled = true;
     }
     if (btn) btn.addEventListener('click', () => { if (btn.disabled) return; openModal(); });
-    els().close.addEventListener('click', closeModal);
+    els().close.addEventListener('click', collapsePanel);
     els().start.addEventListener('click', () => startSkydive());
     els().pause.addEventListener('click', togglePause);
     els().stop.addEventListener('click', () => stopSkydive(T('stStoppedManual')));
@@ -6830,7 +7142,7 @@ function setBtnIco(btn, name, label) {
     });
     // 点击遮罩空白处关闭（运行中会先停止）
     els().modal.addEventListener('click', (e) => {
-      if (e.target === els().modal) closeModal();
+      if (e.target === els().modal) collapsePanel();
     });
     refreshModelInfo();
     bindReplay();

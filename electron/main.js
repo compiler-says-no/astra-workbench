@@ -108,6 +108,9 @@ const voiceStandby = {
   lastSpoken: '',
   lastSpokenAt: 0,
   ttsTimer: null,
+  // 任务 active 看门狗：前端漏回传结束信号时，超时主动复位待命，避免图标在但永不聆听
+  activeWatchdog: null,
+  lastActivityAt: 0,
 };
 
 function emitVoiceState(listening) {
@@ -1303,10 +1306,12 @@ async function guardFront() {
   }
 }
 
-function showMainPanel() {
-  // Skydive 正在执行时不把主窗口拉到前台（系统激活、对话框、Dock 点击都可能触发），只提示去悬浮图标查看
-  if (skydiveRunning() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
-    try { setIconState('running', '正在执行任务：面板暂不弹出，避免挡住目标应用（任务结束后可打开）'); } catch (_) {}
+function showMainPanel(opts) {
+  const raise = Boolean(opts && opts.raise);
+  // Skydive 正在执行时，非主动入口（系统自动激活等）不把主窗口拉到前台，避免挡住目标应用；
+  // 用户主动点悬浮图标 / 托盘 / Dock 打开面板（raise）则允许弹出，后台任务继续。
+  if (skydiveRunning() && mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible() && !raise) {
+    try { setIconState('running', '正在执行任务：点悬浮图标可打开面板查看'); } catch (_) {}
     return;
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -1315,13 +1320,14 @@ function showMainPanel() {
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   setDockVisible(true);
-  mainWindow.show();
-  mainWindow.focus();
-  if (process.platform === 'darwin') {
-    try {
-      app.focus({ steal: true });
-    } catch (_) {
-      /* ignore */
+  if (skydiveRunning()) {
+    // 运行中查看面板：显示但不抢前台焦点，避免打断当前自动化的目标应用
+    mainWindow.showInactive();
+  } else {
+    mainWindow.show();
+    mainWindow.focus();
+    if (process.platform === 'darwin') {
+      try { app.focus({ steal: true }); } catch (_) {}
     }
   }
   const send = () => {
@@ -1485,7 +1491,8 @@ function requestSttStream(seconds, track, onPartial, holder) {
 // P0：用户接管检测（AI 执行期间用户自己移动鼠标，立即暂停 AI 并作废在途动作）
 // lastPhysicalMoveAt：最近一次“非 AI 输入”引起的指针移动时刻，供 Calm 守卫判断。
 // lastInputSource：最近一次输入来源标签（Physical / Synthetic / ExternalInjected）。
-const takeoverMonitor = { timer: null, active: false, last: null, lastAiAt: 0, lastPhysicalMoveAt: 0, lastInputSource: 'Physical', externalInputInterrupted: false };
+// 初值取 Synthetic：未收到任何明确来源上报前，不默认把指针位移当成真人接管。
+const takeoverMonitor = { timer: null, active: false, last: null, lastAiAt: 0, lastPhysicalMoveAt: 0, lastInputSource: 'Synthetic', externalInputInterrupted: false };
 function stopTakeoverMonitor() {
   if (takeoverMonitor.timer) clearInterval(takeoverMonitor.timer);
   takeoverMonitor.timer = null;
@@ -1511,7 +1518,7 @@ function setActingMonitor(on) {
       try { takeoverMonitor.last = screen.getCursorScreenPoint(); } catch (_) {}
       return;
     }
-    if (Date.now() - takeoverMonitor.lastAiAt < 900) {
+    if (Date.now() - takeoverMonitor.lastAiAt < 1500) {
       try { takeoverMonitor.last = screen.getCursorScreenPoint(); } catch (_) {}
       return;
     }
@@ -1526,10 +1533,15 @@ function setActingMonitor(on) {
     if (!prev) return;
     const dx = p.x - prev.x;
     const dy = p.y - prev.y;
-    if (dx * dx + dy * dy >= 36) {
+    if (dx * dx + dy * dy >= 100) {
       // 输入来源分类：只有 Physical（真人）才记录为物理移动并触发接管。
+      // Synthetic（AI 合成输入）不触发接管，只刷新基线。
       // ExternalInjected（外部注入）默认不触发接管，除非显式开启 externalInputInterrupted。
       const src = takeoverMonitor.lastInputSource || 'Physical';
+      if (src === 'Synthetic') {
+        try { takeoverMonitor.last = screen.getCursorScreenPoint(); } catch (_) {}
+        return;
+      }
       if (src === 'ExternalInjected') {
         if (takeoverMonitor.externalInputInterrupted) {
           stopTakeoverMonitor();
@@ -1780,7 +1792,31 @@ function handleVoiceUtterance(text, opts) {
   return true;
 }
 
+function clearActiveWatchdog() {
+  if (voiceStandby.activeWatchdog) {
+    clearTimeout(voiceStandby.activeWatchdog);
+    voiceStandby.activeWatchdog = null;
+  }
+}
+
+function scheduleActiveWatchdog() {
+  clearActiveWatchdog();
+  voiceStandby.lastActivityAt = Date.now();
+  // 任务上限 10 分钟；13 分钟仍无任何 AI 活动且未收到结束信号，视为前端漏收尾，强制复位待命
+  voiceStandby.activeWatchdog = setTimeout(() => {
+    voiceStandby.activeWatchdog = null;
+    if (voiceStandby.running && !voiceQuitting) {
+      voiceLog('watchdog', '任务结束信号缺失，看门狗复位待命聆听');
+      voiceStandby.running = false;
+      voiceStandby.blocked = false;
+      voiceStandby.blockedReason = '';
+      if (!voiceStandby.ttsSpeaking) scheduleVoiceResume(600);
+    }
+  }, 13 * 60 * 1000);
+}
+
 function onSkydiveActiveChanged(active) {
+  voiceLog('active_changed', { active: Boolean(active) });
   if (active) {
     voiceStandby.running = true;
     voiceStandby.blocked = false;
@@ -1790,8 +1826,10 @@ function onSkydiveActiveChanged(active) {
       voiceStandby.processingTimer = null;
     }
     cancelVoiceResume();
+    scheduleActiveWatchdog();
     refreshVoiceStandby();
   } else {
+    clearActiveWatchdog();
     voiceStandby.running = false;
     // 等 TTS 播报和收尾完成后再恢复聆听，避免把播报声当成新指令
     if (!voiceQuitting) scheduleVoiceResume(4500);
@@ -1801,7 +1839,7 @@ function onSkydiveActiveChanged(active) {
 function showSkyIconMenu() {
   if (!skyIconWin || skyIconWin.isDestroyed()) return;
   const items = [
-    { label: '打开面板', click: () => showMainPanel() },
+    { label: '打开面板', click: () => showMainPanel({ raise: true }) },
     {
       label: voiceStandby.enabled ? '暂停语音聆听' : '继续语音聆听',
       click: () => {
@@ -1840,18 +1878,18 @@ function setupTray() {
     appTray.setToolTip('Astra 工作台');
     const rebuildMenu = () => {
       const menu = Menu.buildFromTemplate([
-        { label: '打开 Astra 工作台', click: () => showMainPanel() },
+        { label: '打开 Astra 工作台', click: () => showMainPanel({ raise: true }) },
         {
           label: 'Skydive：直接执行（Act）',
-          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'act' }); },
+          click: () => { showMainPanel({ raise: true }); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'act' }); },
         },
         {
           label: 'Skydive：边教边做（Guide）',
-          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'guide' }); },
+          click: () => { showMainPanel({ raise: true }); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'guide' }); },
         },
         {
           label: 'Skydive：只观察问答（Watch）',
-          click: () => { showMainPanel(); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'watch' }); },
+          click: () => { showMainPanel({ raise: true }); if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('skydive:launch', { mode: 'watch' }); },
         },
         { type: 'separator' },
         {
@@ -1875,8 +1913,8 @@ function setupTray() {
       appTray.setContextMenu(menu);
     };
     rebuildMenu();
-    appTray.on('click', () => showMainPanel());
-    appTray.on('double-click', () => showMainPanel());
+    appTray.on('click', () => showMainPanel({ raise: true }));
+    appTray.on('double-click', () => showMainPanel({ raise: true }));
   } catch (_) {
     appTray = null;
   }
@@ -1904,7 +1942,7 @@ function setupSkydiveIpc() {
   ipcMain.on('skydive:bar-update', (_e, state) => updateBar(state));
   ipcMain.on('skydive:bar-hide', () => hideBar());
   ipcMain.on('skydive:bar-cmd', (_e, cmd) => {
-    if (cmd && cmd.type === 'open-settings') showMainPanel();
+    if (cmd && cmd.type === 'open-settings') showMainPanel({ raise: true });
     sendSkydiveCommand(cmd || {});
   });
   ipcMain.handle('skydive:voice-mode', (_e, payload) => {
@@ -1959,7 +1997,7 @@ function setupSkydiveIpc() {
     try { p = screen.getCursorScreenPoint(); } catch (_) {}
     const movedRecently = takeoverMonitor.lastPhysicalMoveAt > 0 && (Date.now() - takeoverMonitor.lastPhysicalMoveAt) < guardMs;
     const curMoved = Boolean(p && takeoverMonitor.last && (
-      (p.x - takeoverMonitor.last.x) ** 2 + (p.y - takeoverMonitor.last.y) ** 2 >= 36
+      (p.x - takeoverMonitor.last.x) ** 2 + (p.y - takeoverMonitor.last.y) ** 2 >= 100
     ));
     return { shouldCancel: movedRecently || curMoved, movedRecently, msSinceMove: takeoverMonitor.lastPhysicalMoveAt ? Date.now() - takeoverMonitor.lastPhysicalMoveAt : null };
   });
@@ -2036,7 +2074,7 @@ function setupSkydiveIpc() {
   });
 
   // 悬浮小图标
-  ipcMain.on('skyicon:open-panel', () => showMainPanel());
+  ipcMain.on('skyicon:open-panel', () => showMainPanel({ raise: true }));
   ipcMain.on('skyicon:drag', () => {
     // 小图标固定停靠在屏幕顶部中央，不允许拖动走位
     pinSkyIconOnTop();
@@ -2071,6 +2109,11 @@ function setupSkydiveIpc() {
     try { mainWindow.setContentProtection(false); } catch (_) {}
     if (mainWindow.isMinimized()) mainWindow.restore();
     setDockVisible(true);
+    if (skydiveRunning()) {
+      // 运行中由面板主动恢复：显示但不抢焦点，避免打断自动化目标应用
+      mainWindow.showInactive();
+      return;
+    }
     mainWindow.show();
     mainWindow.focus();
     if (process.platform === 'darwin') {
@@ -2422,7 +2465,7 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    showMainPanel();
+    showMainPanel({ raise: true });
   });
 
   app.whenReady().then(async () => {
@@ -2474,7 +2517,7 @@ if (!gotLock) {
     } catch (_) {}
 
     app.on('activate', () => {
-      showMainPanel();
+      showMainPanel({ raise: true });
     });
 
     // 默认：启动后直接进入 SkyDive 待命模式（悬浮小图标 + 语音聆听），主窗口不自动弹出

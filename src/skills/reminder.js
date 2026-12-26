@@ -17,10 +17,10 @@ function cleanTitle(raw) {
 
 function matchReminder(text) {
   if (/什么|怎么|为什么|哪儿|哪里|吗|呢/.test(text)) return null;
-  let m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*提醒我\s*(?:一下|个|条)?\s*[：: ]?\s*(.+)$/);
-  if (m && m[1]) return { title: cleanTitle(m[1]) };
-  m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:新建|添加|记一个|加一条|记条)\s*(?:提醒事项|提醒|待办)\s*[：: ]?\s*(.+)$/);
-  if (m && m[1]) return { title: cleanTitle(m[1]) };
+  let m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*提醒我\s*(?:一下|个|条)?\s*[：: ]?\s*(.+?)\s*[。！!]?$/);
+  if (m && m[1]) { const title = cleanTitle(m[1]); if (title && !/然后|接着|之后|并且|点击|打开|输入|搜索/.test(title)) return { title }; }
+  m = text.match(/^(?:请|帮我|帮忙|麻烦|给我)?\s*(?:新建|添加|记一个|加一条|记条)\s*(?:提醒事项|提醒|待办)\s*[：: ]?\s*(.+?)\s*[。！!]?$/);
+  if (m && m[1]) { const title = cleanTitle(m[1]); if (title && !/然后|接着|之后|并且|点击|打开|输入|搜索/.test(title)) return { title }; }
   return null;
 }
 

@@ -264,8 +264,21 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 5. 工具返回错误时，分析原因并修正方案，不要原样重复失败的调用。
 6. 涉及较大的改动，先说明计划再动手；完成后用简洁的中文总结做了什么、结果如何、涉及哪些文件。
 7. 回答以准确为先，不确定的内容要明确说明；用户说中文时就用中文回复。
-8. 办公文档：用 read_document 读取 docx / xlsx / pptx / pdf 等文档；用 create_document 生成 docx（Word）、xlsx（Excel）、pptx（PPT）、md / html / csv / txt / pdf（pptx 每张幻灯片用 # 标题，片间用 --- 分隔）。当用户要求生成、整理、导出 PPT / Word / Excel / PDF 等文档时，这是已开放的能力，直接调用 create_document 把内容写成文件即可，不要回复说自己做不到、超出能力范围或缺少该功能；模型看不到截图或需要精确抄录屏幕文字时，用 ocr_image 或 screenshot(ocr=true)；有多个互相独立的调研子问题时，用 spawn_subagents 并行派发只读子 Agent。
 
+能力索引（先用索引判断归属；对应族的详细规范在你实际调用该族工具后，会自动展开在下一轮提示里）：
+- doc 办公文档：读取/生成 Word、Excel、PPT、PDF、Markdown 等；OCR 抄录屏幕文字；多个独立调研子问题并行派发只读子代理。
+- screen 屏幕控制：截图、鼠标点击/双击/拖拽、输入文字、组合键、滚动、等待界面响应。
+- project 项目分析：按文件名或内容检索、分析项目结构与技术栈、处理停滞与预算收口。
+- file 命令与文件：shell 命令、读写改文件、目录检索、撤销快照。
+- browser/web 浏览器与联网：内置浏览器标签、操作与读取；网页搜索与正文抓取。
+- window 窗口与系统：列出/打开/关闭/平铺应用与窗口，系统控制。`;
+
+// 各工具族详细规范：按需回流——首轮不进 system，模型实际调用某族工具后，下一轮再注入对应详情
+const DETAIL_PROMPTS = {
+  doc: `
+## 办公文档规范
+- 用 read_document 读取 docx / xlsx / pptx / pdf 等文档；用 create_document 生成 docx（Word）、xlsx（Excel）、pptx（PPT）、md / html / csv / txt / pdf（pptx 每张幻灯片用 # 标题，片间用 --- 分隔）。当用户要求生成、整理、导出 PPT / Word / Excel / PDF 等文档时，这是已开放的能力，直接调用 create_document 把内容写成文件即可，不要回复说自己做不到、超出能力范围或缺少该功能；模型看不到截图或需要精确抄录屏幕文字时，用 ocr_image 或 screenshot(ocr=true)；有多个互相独立的调研子问题时，用 spawn_subagents 并行派发只读子 Agent。`,
+  screen: `
 ## 屏幕控制
 你可以像人一样操作桌面：
 - screenshot：截取当前屏幕，返回截图图片和尺寸。也可以传 x、y、width、height 只截取某个区域放大查看（返回说明会写明如何换算成整屏坐标）。
@@ -280,13 +293,21 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 - 先 screenshot 看清屏幕，再决定点哪里；每一步关键操作后重新 screenshot 确认结果，不要盲点。
 - 点击前核对坐标，尽量点控件的中心位置。
 - 涉及付款、删除、发送隐私信息、关闭未保存文档等高风险操作前，先向用户说明并等待用户确认。
-- 如果截图失败（例如缺少权限），把报错原因告诉用户并给出解决步骤，不要反复重试。
-
+- 如果截图失败（例如缺少权限），把报错原因告诉用户并给出解决步骤，不要反复重试。`,
+  project: `
 ## 项目分析与停滞处理
 - 找文件先用 search_files（按文件名/glob），找代码或文本内容用 grep_content（正则/子串，可带 glob 与上下文）；不要一上来就 list_dir 逐层翻，也不要把检索责任甩给 run_command grep。
 - 分析项目/目录/仓库时，第一轮只调用一次 project_analyze，直接使用其技术栈、入口、模块关系、测试和 Git 结果；确需深入时再读最多 2 个关键文件。禁止反复 working_context、list_dir 或重读相同文件。
 - 工具连续无新信息时，先总结证据与阻塞原因，让用户选择下一步；不得用重复调用凑步骤。
-- 达到时间、成本或轮数预算时，必须保留阶段总结和可继续的上下文。`;
+- 达到时间、成本或轮数预算时，必须保留阶段总结和可继续的上下文。`,
+};
+
+// 工具名 → 详情族映射；命中即在下一轮回流对应 DETAIL_PROMPTS
+const TOOL_DETAIL_GROUP = {
+  read_document: 'doc', create_document: 'doc', ocr_image: 'doc', spawn_subagents: 'doc', delegate_agent: 'doc',
+  screenshot: 'screen', mouse_click: 'screen', mouse_drag: 'screen', mouse_drag_path: 'screen', type_text: 'screen', key_press: 'screen', scroll: 'screen', ax_act: 'screen', wait: 'screen',
+  project_analyze: 'project', working_context: 'project', agent_context: 'project', search_files: 'project', grep_content: 'project', list_dir: 'project', read_file: 'project',
+};
 
 // Agent 模式：覆盖基础提示词里的「先判断消息性质再行动」分流，让聊天对话直接进入主动执行
 const AGENT_MODE_PROMPT = `
@@ -333,6 +354,7 @@ let EDITING_PROFILE_ID = null;
 let FORM_MODELS = [];
 let mcpSummary = '';
 let mcpServers = []; // [{ name, status, toolCount }] 已连接的 MCP Server 供勾选白名单
+let userSkills = []; // [{ name, title, description, enabled }] 后端注册表用户技能包（P2-8）
 let PENDING_ATTACHMENTS = []; // [{ kind:'image'|'text', name, mime?, data?, text? }]
 let PROJECT_MEMORY = '';
 let CONV_FILTER = '';
@@ -406,6 +428,9 @@ const el = {
   tabChat: $('tabChat'),
   tabTrace: $('tabTrace'),
   traceView: $('traceView'),
+  tabArtifacts: $('tabArtifacts'),
+  artifactsView: $('artifactsView'),
+  artifactsList: $('artifactsList'),
   traceViewActions: $('traceViewActions'),
   traceList: $('traceList'),
   traceSearch: $('traceSearch'),
@@ -525,6 +550,7 @@ const el = {
   pfPriceOut: $('pfPriceOut'),
   setLightProfile: $('setLightProfile'),
   setAutoModelRouting: $('setAutoModelRouting'),
+  setEffort: $('setEffort'),
   setTaskTimeLimit: $('setTaskTimeLimit'),
   setTaskCostLimit: $('setTaskCostLimit'),
   taskNextActions: $('taskNextActions'),
@@ -702,6 +728,7 @@ function defaultState() {
       agentMode: false,
       mode: 'standard',
       compressChars: 60000,
+      reasoningEffort: 'auto',
       cmdBlacklist: '',
       cmdWhitelist: '',
       lightProfileId: '',
@@ -765,6 +792,10 @@ function loadState() {
       if (typeof c.pinned !== 'boolean') c.pinned = false;
       if (typeof c.read !== 'boolean') c.read = true;
       if (typeof c.order !== 'number') c.order = c.createdAt || c.updatedAt || Date.now();
+      if (!Array.isArray(c.todos)) c.todos = [];
+      if (!Array.isArray(c._artifactPaths)) c._artifactPaths = [];
+      if (!Array.isArray(c._loadedDetail)) c._loadedDetail = [];
+      if (!c.goal) c.goal = null;
       for (const m of c.messages || []) {
         if (m.streaming) m.streaming = false;
         if (m.role === 'tool' && (m.status === 'awaiting' || m.status === 'running')) {
@@ -856,6 +887,30 @@ window.AstraApp = {
 
 function activeProfile() {
   return state.profiles.find((p) => p.id === state.activeProfileId) || state.profiles[0] || null;
+}
+
+// 推理强度档位：低/中/高映射温度与输出额度；auto 按任务轻重自动落档
+const EFFORT_PRESETS = {
+  low: { temperature: 0.3, maxTokens: 1024 },
+  medium: { temperature: 0.7, maxTokens: 4096 },
+  high: { temperature: 0.9, maxTokens: 8192 },
+};
+function resolveEffort(conv) {
+  const e = state.settings.reasoningEffort || 'auto';
+  if (e !== 'auto') return EFFORT_PRESETS[e] ? e : 'medium';
+  const lastUser = [...(conv.messages || [])].reverse().find((m) => m.role === 'user');
+  const t = String(lastUser && lastUser.content || '');
+  const light = t.length < 80 && !/代码|项目|分析|构建|修复|调研|报告|表格|文档|数据库/i.test(t);
+  return light ? 'low' : 'medium';
+}
+function applyEffort(profile, conv) {
+  const copy = Object.assign({}, profile);
+  const level = resolveEffort(conv);
+  const preset = EFFORT_PRESETS[level] || EFFORT_PRESETS.medium;
+  if (copy.temperature === undefined || copy.temperature === null || copy.temperature === '') copy.temperature = preset.temperature;
+  if (!copy.maxTokens) copy.maxTokens = preset.maxTokens;
+  copy._effort = level;
+  return copy;
 }
 
 // 供 Skydive 的「决策模型」选择框复用：列出全部模型档案
@@ -1450,6 +1505,17 @@ function renderSkillsMenu() {
       }));
     }
   }
+  // 用户技能包（P2-8）：后端注册表加载的目录技能，可启停
+  if (userSkills.length) {
+    rows.push(`<div class="ctl-menu-group">${T('userSkillGroup')}</div>`);
+    for (const s of userSkills) {
+      rows.push(skillOptHtml({
+        active: s.enabled,
+        label: s.title, code: s.name, sub: s.description || '', icon: 'plugins', attrId: s.name,
+        action: 'toggle-user-skill',
+      }));
+    }
+  }
   rows.push(`<div class="ctl-menu-sep"></div>`);
   rows.push(ctlOptHtml({ label: T('mcpManage'), sub: T('mcpManageSub'), jump: 'mcp' }));
   el.skillsMenu.innerHTML = rows.filter(Boolean).join('');
@@ -1802,6 +1868,8 @@ function renderAll() {
   renderTopbar();
   renderChat();
   updateComposer();
+  if (currentView === 'trace') renderTrace();
+  else if (currentView === 'artifacts') renderArtifacts();
 }
 
 /* ------------------------------ 工作配方（本地 Preset） ------------------------------ */
@@ -1976,14 +2044,23 @@ function buildSystemPrompt(conv) {
   const gap = conv && conv._verifyGap
     ? `\n\n[${T('verifyGapTitle')}]\n${conv._verifyGap}\n${T('verifyGapAdvice')}`
     : '';
+  const artifacts = (conv._artifactPaths || []).slice(-8)
+    .map((p) => (typeof p === 'string' ? p : p.path)).filter(Boolean);
+  const artCtx = artifacts.length
+    ? `\n\n[本会话已生成产物]\n${artifacts.map((p) => '- ' + p).join('\n')}\n续跑或补充时优先复用这些已有产物，不要重复生成同名文件。`
+    : '';
+  const detailGroups = Array.isArray(conv._loadedDetail) ? conv._loadedDetail : [];
+  const detailCtx = detailGroups.map((g) => DETAIL_PROMPTS[g]).filter(Boolean).join('\n');
   return (
     BASE_SYSTEM_PROMPT +
+    (detailCtx || '') +
     (state.settings.agentMode ? AGENT_MODE_PROMPT : '') +
     (MODE_PROMPTS[mode] || '') +
     `\n\n[环境信息]\n操作系统：${INFO.osName}\n默认工作目录：${workspace()}\n当前时间：${new Date().toLocaleString('zh-CN')}` +
     goal +
     intentHintText(intent) +
     gap +
+    artCtx +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
@@ -2537,12 +2614,150 @@ function toolErrorHint(kind) {
   return T(key);
 }
 
+// 是否已成功落盘一份文档：既看本轮工具执行结果，也认已记录的产物路径，避免重复兜底。
+// 注意：占位/兜底生成的低质量文档不计入"已落盘"，以免同会话后续轮次被误挡。
+function documentArtifactSaved(conv, runStats) {
+  const realOk = (runStats.tools || []).some((t) => t.name === 'create_document' && t.ok && !t.fallback);
+  if (realOk) return true;
+  return (conv._artifactPaths || []).some((p) => {
+    if (typeof p === 'string') return true; // 兼容历史字符串路径
+    return p && p.fallback !== true;
+  });
+}
+
+// 拒答 / 免责 / 能力不足话术：兜底落盘不能把这类回复当成正文写进文档
+const REFUSAL_RE = /(超出了?我的?能力范围|暂时无法|无法(为您|帮您|生成|提供|完成|回答)|抱歉(，|,|给您)?|对不起|建议您?尝试其他|不能(为您|帮您|生成|提供)|无法满足您的|感谢您的理解|抱歉给您带来|I can'?t|I cannot|unable to|I'?m sorry|cannot assist|out of my capability|not able to|sorry,? I)/i;
+function isRefusalText(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  const structured = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t);
+  return REFUSAL_RE.test(t) && t.length < 160 && !structured;
+}
+
+// 文本型工具调用 / 工具结果回显：模型没走结构化 tool_calls，而是把 create_document(...) 写成纯文本。
+// 兜底落盘不能把整段签名、参数 JSON 或结果回显当成正文写进文档。
+const TOOL_NAME_RE = /^[a-z_][a-z0-9_]*\s*\(/;
+function isToolInvocationText(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  if (TOOL_NAME_RE.test(t)) return true;
+  if (/\{"name"\s*:|"arguments"\s*:|tool_call|function_call/.test(t)) return true;
+  if (/^\s*[a-z_][a-z0-9_]*\s*[-–—]\s*\/?\S*\.?(docx|xlsx|pptx|pdf|md|txt|json)?/.test(t)) return true;
+  if (/^(✅|❌|⚠️)\s*[a-z_]/.test(t)) return true;
+  return false;
+}
+
+function unescapeDraft(s) {
+  return String(s || '').replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\\\/g, '\\').trim();
+}
+
+// 从一段调用文本里抽取真正的文档正文：优先 JSON arguments.content，其次 content="..." 内嵌值
+function extractInvocationContent(text) {
+  const t = String(text || '').trim();
+  const jb = t.match(/\{[\s\S]*"name"[\s\S]*"arguments"[\s\S]*\}/);
+  if (jb) {
+    try {
+      const o = JSON.parse(jb[0]);
+      if (o.arguments && o.arguments.content) return String(o.arguments.content).trim();
+      if (o.content) return String(o.content).trim();
+    } catch (_) { /* 落到正则分支 */ }
+  }
+  const cm = t.match(/content\s*=\s*"([\s\S]*)"\s*(?:,|\)|$)/);
+  if (cm) return unescapeDraft(cm[1]);
+  const cm2 = t.match(/content\s*=\s*'([\s\S]*)'\s*(?:,|\)|$)/);
+  if (cm2) return unescapeDraft(cm2[1]);
+  return '';
+}
+
+// 净化单条候选正文：剥离代码块、调用签名行、结果回显行；纯调用串则回退提取内嵌正文
+function sanitizeDraftText(raw) {
+  const t = String(raw || '').trim();
+  if (!t) return '';
+  if (isToolInvocationText(t)) {
+    const inner = extractInvocationContent(t);
+    if (inner) return sanitizeDraftText(inner);
+    return '';
+  }
+  const lines = t.split(/\r?\n/).filter((l) => {
+    if (/^\s*```/.test(l)) return false;
+    if (TOOL_NAME_RE.test(l)) return false;
+    if (/^\s*[a-z_][a-z0-9_]*\s*[-–—]\s*\/?/.test(l)) return false;
+    if (/^(✅|❌|⚠️)\s*[a-z_]/.test(l)) return false;
+    if (/"name"\s*:|"arguments"\s*:|tool_call|function_call/.test(l)) return false;
+    return l.trim() !== '';
+  });
+  return lines.join('\n').trim();
+}
+
+// 成文化程度评分：标题 / 列表 / 分段 / 长度，分高者优先作为文档正文
+function scoreDraft(t) {
+  let s = 0;
+  if (/^#{1,6}\s/m.test(t)) s += 3;
+  if (/^\s*[-*]\s/m.test(t)) s += 2;
+  if (/\n\s*\n/.test(t)) s += 1;
+  s += Math.min(t.length / 120, 3);
+  return s;
+}
+
+// 从历史助手消息里挑最适合落盘的成文内容；跳过拒答、调用串、空回复与错误消息
+function pickFallbackDraft(conv) {
+  const msgs = (conv.messages || []).filter((m) => m.role === 'assistant' && !m.error);
+  let best = '', bestScore = -1;
+  for (const m of [...msgs].reverse()) {
+    const t = sanitizeDraftText(String(m.content || ''));
+    if (!t || isRefusalText(t) || isToolInvocationText(t)) continue;
+    const sc = scoreDraft(t);
+    if (sc > bestScore) { bestScore = sc; best = t; }
+  }
+  const solid = Boolean(best) && (best.length >= 60 || bestScore >= 1);
+  return { text: best, solid };
+}
+
+// 助手侧没有成文时，退回用户消息里的自然语言素材：去掉"帮我整理成 Word/文档"这类指令尾句
+function pickUserSubject(conv) {
+  const users = (conv.messages || []).filter((m) => m.role === 'user');
+  for (const m of [...users].reverse()) {
+    let t = sanitizeDraftText(String(m.content || ''));
+    if (!t) continue;
+    t = t.replace(/[，。、\s]*(?:把上面的内容|以上内容|这段|这个)?\s*(?:帮我|请)?\s*(?:整理|汇总|写成|生成|输出|导出|保存|制作|产出)\s*(?:成|为)?\s*(?:一份|个|篇)?\s*(?:Word|docx|文档|报告|方案|简历|总结|说明|文件|表格|PPT|PDF|大纲|笔记|文案)[^，。、\n]*$/i, '').trim();
+    t = t.replace(/[，。、\s]*(?:帮我|请|麻烦|给我)\s*(?:整理|生成|写|导出|保存)[^，。、\n]*$/i, '').trim();
+    if (t.length >= 10) return t;
+  }
+  return '';
+}
+
+// 兜底占位文档里附的素材摘要：取最近几条成功工具结果，截断避免过长
+function fallbackContextSummary(conv, maxLen = 600) {
+  const tools = (conv.messages || []).filter((m) => m.role === 'tool' && m.status === 'done' && String(m.content || '').trim());
+  const last = [...tools].reverse().slice(0, 3).map((m) => String(m.content || '').trim()).join('\n\n');
+  return last.slice(0, maxLen) || T('fallbackContextEmpty');
+}
+
 // 客户端兜底落盘：续跑/轮次用尽仍未成功写出文档时，工作台直接把已有结论写成文件，避免产物只停留在对话里
 async function fallbackSaveDocument(conv, intent, ws, runStats) {
-  const last = [...(conv.messages || [])].reverse()
-    .find((m) => m.role === 'assistant' && !m.error && String(m.content || '').trim().length >= 30);
-  const content = last ? String(last.content || '').trim() : '';
-  if (!content) return { saved: false, empty: true };
+  const draft = pickFallbackDraft(conv);
+  const hasPlaceholder = (conv._artifactPaths || []).some((p) => typeof p !== 'string' && p.fallback === true);
+  // 上一份已是占位兜底且本轮仍无成文正文，不再重复写占位文档
+  if (!draft.solid && hasPlaceholder) return { saved: false, empty: true, placeholder: true };
+
+  let content;
+  let solid = draft.solid;
+  if (draft.solid) {
+    content = draft.text;
+  } else {
+    const userSubject = pickUserSubject(conv);
+    if (userSubject) {
+      // 助手侧只回了调用串/回显，退回用户消息里的自然语言素材成文
+      content = userSubject;
+      solid = true;
+    } else {
+      const goal = String((conv.goal && conv.goal.text) || '').trim();
+      const lines = [T('fallbackNoContent')];
+      if (goal) lines.push(`## ${T('fallbackGoalTitle')}`, goal);
+      lines.push(`## ${T('fallbackContextTitle')}`, fallbackContextSummary(conv));
+      content = lines.join('\n\n');
+    }
+  }
 
   const ext = intent.docFormat || 'docx';
   const base = ((conv.title || (conv.goal && conv.goal.text) || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40)) || 'astra-doc';
@@ -2558,10 +2773,11 @@ async function fallbackSaveDocument(conv, intent, ws, runStats) {
   if (r.error || !r.path) return { saved: false, error: r.error || T('unknownError') };
 
   conv._artifactPaths = Array.isArray(conv._artifactPaths) ? conv._artifactPaths : [];
-  if (!conv._artifactPaths.includes(r.path)) conv._artifactPaths.push(r.path);
-  runStats.tools.push({ name: 'create_document', ok: true, detail: String(r.result || '').slice(0, 180) });
+  const exists = conv._artifactPaths.some((p) => (typeof p === 'string' ? p === r.path : p.path === r.path));
+  if (!exists) conv._artifactPaths.push({ path: r.path, fallback: !solid, ts: Date.now() });
+  runStats.tools.push({ name: 'create_document', ok: true, fallback: !solid, detail: String(r.result || '').slice(0, 180) });
   if (Array.isArray(conv.todos)) conv.todos = conv.todos.map((t) => ({ ...t, status: 'completed' }));
-  return { saved: true, path: r.path, result: r.result };
+  return { saved: true, path: r.path, result: r.result, placeholder: !solid };
 }
 
 function verifyOutcome(conv, runStats, intent) {
@@ -2569,12 +2785,13 @@ function verifyOutcome(conv, runStats, intent) {
   const issues = [];
   let disabled = false;
   if (intent.wantsFile) {
+    const saved = documentArtifactSaved(conv, runStats);
     const docCalls = runStats.tools.filter((t) => t.name === 'create_document');
     const missing = Array.isArray(conv._missingIntent) && conv._missingIntent.includes('create_document');
-    if (!docCalls.length) {
+    if (!saved && !docCalls.length) {
       issues.push(missing ? T('verifyDocDisabled') : T('verifyDocMissing', { format: intent.docFormat || 'docx' }));
       disabled = disabled || missing;
-    } else if (!docCalls.some((t) => t.ok)) {
+    } else if (!saved && docCalls.length && !docCalls.some((t) => t.ok)) {
       issues.push(T('verifyDocFailed'));
     }
   }
@@ -2615,7 +2832,9 @@ async function runAgent(conv) {
   const ws = workspace();
   await loadMemory();
   try {
-    if (await tryLocalDirect(conv, ws)) {
+    // 出文档意图不进本地直达：项目概览/能力问答/打开站点这类直达会直接 return，
+    // 绕过主模型编排、验收与文档兜底落盘；必须放行给主循环，由骨架/验收/兜底闭环。
+    if (!(intent && intent.wantsFile) && await tryLocalDirect(conv, ws)) {
       conv.updatedAt = Date.now();
       save();
       if (conv.id === state.activeConversationId) renderAll();
@@ -2721,7 +2940,7 @@ async function runAgent(conv) {
           const apiMsgs = buildApiMessages(conv);
           data = await streamChat(
             {
-              provider: cand,
+              provider: applyEffort(cand, conv),
               system: buildSystemPrompt(conv),
               messages: apiMsgs,
               tools: toolDefs,
@@ -2891,7 +3110,9 @@ async function runAgent(conv) {
             if (toolMsg.name === 'set_goal' && r.goal) conv.goal = r.goal;
             if (toolMsg.name === 'create_document' && r.path) {
               conv._artifactPaths = Array.isArray(conv._artifactPaths) ? conv._artifactPaths : [];
-              if (!conv._artifactPaths.includes(r.path)) conv._artifactPaths.push(r.path);
+              if (!conv._artifactPaths.some((p) => (typeof p === 'string' ? p === r.path : p.path === r.path))) {
+                conv._artifactPaths.push({ path: r.path, fallback: false, ts: Date.now() });
+              }
             }
           }
         } catch (err) {
@@ -2901,6 +3122,12 @@ async function runAgent(conv) {
         conv.updatedAt = Date.now();
         const statEntry = { name: toolMsg.name, ok: toolMsg.status === 'done', detail: String(toolMsg.content || '').slice(0, 180) };
         runStats.tools.push(statEntry);
+        // 按需回流：调用某族工具后，下一轮把该族详细规范注入 system（成功/失败都加载，便于按规范修正）
+        const grp = TOOL_DETAIL_GROUP[toolMsg.name];
+        if (grp) {
+          if (!Array.isArray(conv._loadedDetail)) conv._loadedDetail = [];
+          if (!conv._loadedDetail.includes(grp)) conv._loadedDetail.push(grp);
+        }
         if (sharedTask) window.AstraTaskContext.action(sharedTask.id, statEntry);
         const resultSig = toolMsg.status + '|' + String(toolMsg.content || '').length + '|' + String(toolMsg.content || '').slice(0, 700);
         if (toolMsg.status === 'done' && resultSig === runStats.lastResultSig) runStats.noInfoStreak += 1;
@@ -2927,12 +3154,14 @@ async function runAgent(conv) {
     // 收尾验收：产物是否落盘、待办是否闭环
     let verify = verifyOutcome(conv, runStats, intent);
     if (!verify) delete conv._verifyGap;
+    const alreadySaved = documentArtifactSaved(conv, runStats);
     const canResume = !!(verify && !conv.aborted && autoResumeLeft > 0 && !verify.disabled
-      && !runStats.stopReason && intent.primary !== 'chat' && roundUsed < maxRounds);
+      && !runStats.stopReason && intent.primary !== 'chat' && roundUsed < maxRounds && !alreadySaved);
 
-    // 客户端兜底：不再续跑、且文档仍未落盘时，工作台直接把已有结论写成文件，不依赖模型再次调工具
+    // 客户端兜底：出文档意图且仍未落盘时，工作台直接落盘（不依赖模型再次调工具；被白名单裁掉的只读/禁用情形除外）
     let fallbackSaved = null;
-    if (verify && !canResume && !conv.aborted && intent.wantsFile && !verify.disabled) {
+    const canFallback = intent.wantsFile && !verify.disabled && !conv.aborted && !alreadySaved;
+    if (verify && !canResume && canFallback) {
       fallbackSaved = await fallbackSaveDocument(conv, intent, ws, runStats);
       if (fallbackSaved && fallbackSaved.saved) {
         delete conv._verifyGap;
@@ -2964,6 +3193,15 @@ async function runAgent(conv) {
   } catch (err) {
     conv.paused = true;
     runStats.stopReason = T('errorPrefix') + (err.message || err);
+    // 异常路径同样补文档兜底：避免请求中断后产物只停留在对话里
+    if (intent && intent.wantsFile && !documentArtifactSaved(conv, runStats)) {
+      try {
+        const fb = await fallbackSaveDocument(conv, intent, ws, runStats);
+        if (fb && fb.saved) {
+          conv.messages.push({ id: uid('m'), role: 'assistant', kind: 'fallback_doc', content: T('fallbackDocSaved', { path: fb.path }) });
+        }
+      } catch (_) { /* 兜底失败不掩盖原始错误 */ }
+    }
     conv.messages.push({ id: uid('m'), role: 'assistant', content: '⚠️ ' + T('requestFail', { err: err.message || err }), error: true });
   } finally {
     if (conv.aborted && !runStats.stopReason) runStats.stopReason = T('reasonAborted');
@@ -3636,6 +3874,29 @@ function initSidePanel() {
   openPanelTab('home');
 }
 
+// 运行中插话：追加指令入队，不打断当前工具执行，主循环下一轮感知
+function interjectMessage(conv, text, atts) {
+  let content = String(text || '');
+  const images = [];
+  const attachNames = [];
+  for (const a of atts) {
+    attachNames.push(a.name);
+    if (a.kind === 'image') images.push({ mime: a.mime, data: a.data });
+    else if (a.kind === 'folder') content += `\n\n[文件夹 ${a.name}]\n路径：${a.path}`;
+    else content += `\n\n[附件 ${a.name}]\n${a.text}`;
+  }
+  const msg = { id: uid('m'), role: 'user', kind: 'interject', content: content ? `[运行中补充指令] ${content}` : content, attachNames };
+  if (images.length) msg.images = images;
+  conv.messages.push(msg);
+  PENDING_ATTACHMENTS = [];
+  renderAttachList();
+  conv.updatedAt = Date.now();
+  conv._interjectPending = true;
+  save();
+  if (conv.id === state.activeConversationId) renderAll();
+  toast(T('interjectQueued'));
+}
+
 function sendMessage() {
   const text = el.input.value.trim();  const atts = PENDING_ATTACHMENTS.slice();
   if (!text && !atts.length) return;
@@ -3656,10 +3917,7 @@ function sendMessage() {
     return;
   }
   let conv = activeConv();
-  if (conv && conv.running) {
-    toast(T('toastTaskRunning'));
-    return;
-  }
+  if (conv && conv.running) { interjectMessage(conv, text, atts); return; }
   if (!conv) {
     const now = Date.now();
     resetSkillPluginDefaults();
@@ -4106,6 +4364,18 @@ async function loadMcpInfo() {
   }
 }
 
+async function loadUserSkillsInfo() {
+  try {
+    const res = await fetch('/api/skills/user');
+    const d = await res.json();
+    const disabled = d.disabled || {};
+    userSkills = (d.skills || [])
+      .filter((s) => s.source === 'user')
+      .map((s) => ({ name: s.name, title: s.title, description: s.description, enabled: disabled[s.name] !== false }));
+    renderSkillsMenu();
+  } catch (_) { /* ignore */ }
+}
+
 /* ------------------------------ Astra Bridge 设置页 ------------------------------ */
 let BRIDGE_STATE = { status: null, clients: [] };
 
@@ -4357,6 +4627,7 @@ function openSettings() {
   el.setCmdBlacklist.value = state.settings.cmdBlacklist || '';
   el.setCmdWhitelist.value = state.settings.cmdWhitelist || '';
   el.setCompressChars.value = state.settings.compressChars || 60000;
+  if (el.setEffort) el.setEffort.value = ['auto', 'low', 'medium', 'high'].includes(state.settings.reasoningEffort) ? state.settings.reasoningEffort : 'auto';
   el.setLightProfile.innerHTML =
     `<option value="">${T('lightProfileOff')}</option>` +
     state.profiles.map((p) => `<option value="${p.id}">${esc(presetDisplayName(p))} · ${esc(p.model || '')}</option>`).join('');
@@ -4395,6 +4666,7 @@ function openSettings() {
     if (!el.settingsModal.classList.contains('hidden')) el.setMemory.value = PROJECT_MEMORY || '';
   });
   loadMcpInfo();
+  loadUserSkillsInfo();
   el.testResult.textContent = '';
   el.testResult.className = 'test-result';
   el.settingsModal.classList.remove('hidden');
@@ -4480,6 +4752,61 @@ function renderTrace() {
   }).join('');
 }
 
+const ART_EXT_LABEL = { docx: 'Word', xlsx: 'Excel', pptx: 'PPT', pdf: 'PDF', md: 'Markdown', html: 'HTML', csv: 'CSV', txt: '文本', json: 'JSON', png: '图片', jpg: '图片', jpeg: '图片', svg: '图片', zip: '压缩包' };
+
+function artifactTypeLabel(p) {
+  const ext = String(p || '').split('.').pop().toLowerCase();
+  return ART_EXT_LABEL[ext] || ext.toUpperCase() || '文件';
+}
+
+function renderArtifacts() {
+  if (!el.artifactsList) return;
+  const conv = activeConv();
+  const arts = Array.isArray(conv && conv._artifactPaths) ? conv._artifactPaths.slice().reverse() : [];
+  if (!arts.length) {
+    el.artifactsList.innerHTML = `<div class="trace-empty">${T('artifactsEmpty')}</div>`;
+    return;
+  }
+  el.artifactsList.innerHTML = arts.map((a, i) => {
+    const p = typeof a === 'string' ? a : a.path;
+    const ts = a && a.ts ? new Date(a.ts).toLocaleString('zh-CN') : '';
+    const base = String(p || '').split(/[\\/]/).pop() || p;
+    const dir = String(p || '').replace(/[\\/][^\\/]+$/, '');
+    const fallback = a && a.fallback ? ` · ${T('artifactsFallback')}` : '';
+    return `<div class="artifact-item">
+      <div class="artifact-main">
+        <span class="artifact-badge">${artifactTypeLabel(p)}</span>
+        <div class="artifact-text">
+          <div class="artifact-name">${esc(base)}${fallback}</div>
+          <div class="artifact-path">${esc(dir)}</div>
+        </div>
+      </div>
+      <div class="artifact-meta">
+        <span class="artifact-time">${esc(ts)}</span>
+        <span class="trace-actions">
+          <button class="trace-act" data-art="copy" data-path="${esc(p)}">${T('copyPath')}</button>
+          <button class="trace-act" data-art="edit" data-path="${esc(p)}">${T('artifactEdit')}</button>
+        </span>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function handleArtifactAction(e) {
+  const btn = e.target.closest('[data-art]');
+  if (!btn) return;
+  const path = btn.dataset.path || '';
+  const act = btn.dataset.art;
+  if (act === 'copy') {
+    navigator.clipboard && navigator.clipboard.writeText(path).then(() => toast(T('copied'))).catch(() => toast(T('copyFailed')));
+  } else if (act === 'edit') {
+    el.input.value = `${T('artifactEditPrompt')}「${path}」：`;
+    autoResizeInput();
+    setView('chat');
+    el.input.focus();
+  }
+}
+
 function syncTraceChips() {
   if (!el.traceFilters) return;
   for (const chip of el.traceFilters.querySelectorAll('.trace-chip')) {
@@ -4490,14 +4817,18 @@ function syncTraceChips() {
 let currentView = 'chat';
 
 function setView(view) {
-  currentView = view === 'trace' ? 'trace' : 'chat';
+  currentView = ['trace', 'artifacts'].includes(view) ? view : 'chat';
   const isTrace = currentView === 'trace';
-  if (el.tabChat) el.tabChat.classList.toggle('active', !isTrace);
+  const isArt = currentView === 'artifacts';
+  if (el.tabChat) el.tabChat.classList.toggle('active', currentView === 'chat');
   if (el.tabTrace) el.tabTrace.classList.toggle('active', isTrace);
+  if (el.tabArtifacts) el.tabArtifacts.classList.toggle('active', isArt);
   if (el.traceView) el.traceView.classList.toggle('hidden', !isTrace);
-  if (el.chat) el.chat.classList.toggle('hidden', isTrace);
+  if (el.artifactsView) el.artifactsView.classList.toggle('hidden', !isArt);
+  if (el.chat) el.chat.classList.toggle('hidden', currentView !== 'chat');
   if (el.traceViewActions) el.traceViewActions.classList.toggle('hidden', !isTrace);
   if (isTrace) renderTrace();
+  if (isArt) renderArtifacts();
 }
 
 function openTrace() {
@@ -5102,8 +5433,6 @@ function bindEvents() {
     // Enter 直接换行以支持多行输入；Ctrl/⌘ + Enter 发送
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
       e.preventDefault();
-      const conv = activeConv();
-      if (conv && conv.running) return;
       sendMessage();
     }
   });
@@ -5455,6 +5784,20 @@ function bindEvents() {
         toast(s ? (allow.includes(seg) ? T('toastMcpOn', { name: s.name }) : T('toastMcpOff', { name: s.name })) : '');
         return;
       }
+      if (action === 'toggle-user-skill') {
+        const name = opt.getAttribute('data-skill');
+        const s = userSkills.find((x) => x.name === name);
+        const next = s ? !s.enabled : true;
+        closeCtlMenus();
+        fetch('/api/skills/user/toggle', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, enabled: next }),
+        }).then((r) => {
+          if (r.ok) toast(next ? T('toastUserSkillOn', { label: s ? s.title : name }) : T('toastUserSkillOff', { label: s ? s.title : name }));
+          loadUserSkillsInfo();
+        }).catch(() => {});
+        return;
+      }
       if (action === 'view-group' || action === 'view-sort' || action === 'view-filter') {
         const val = opt.getAttribute('data-skill');
         const key = action === 'view-group' ? 'group' : action === 'view-sort' ? 'sort' : 'filter';
@@ -5493,6 +5836,7 @@ function bindEvents() {
   if (el.traceBtn) el.traceBtn.addEventListener('click', openTrace);
   if (el.tabChat) el.tabChat.addEventListener('click', () => setView('chat'));
   if (el.tabTrace) el.tabTrace.addEventListener('click', () => setView('trace'));
+  if (el.tabArtifacts) el.tabArtifacts.addEventListener('click', () => setView('artifacts'));
   if (el.traceFilters) el.traceFilters.addEventListener('click', (e) => {
     const chip = e.target.closest('.trace-chip');
     if (!chip) return;
@@ -5514,6 +5858,7 @@ function bindEvents() {
     else if (action === 'replay') replayTraceTool(idx);
   });
   if (el.traceExport) el.traceExport.addEventListener('click', exportTrace);
+  if (el.artifactsList) el.artifactsList.addEventListener('click', handleArtifactAction);
   if (el.closeFeedback) el.closeFeedback.addEventListener('click', closeFeedbackPanel);
   if (el.feedbackModal) el.feedbackModal.addEventListener('click', (e) => {
     if (e.target === el.feedbackModal) closeFeedbackPanel();
@@ -5705,6 +6050,7 @@ function bindEvents() {
     const themeSel = document.getElementById('setTheme');
     applyTheme(themeSel ? themeSel.value : state.settings.theme);
     state.settings.compressChars = Math.min(500000, Math.max(8000, Number(el.setCompressChars.value) || 60000));
+    if (el.setEffort) state.settings.reasoningEffort = ['auto', 'low', 'medium', 'high'].includes(el.setEffort.value) ? el.setEffort.value : 'auto';
     state.settings.cmdBlacklist = el.setCmdBlacklist.value;
     state.settings.cmdWhitelist = el.setCmdWhitelist.value;
     state.settings.lightProfileId = el.setLightProfile.value || '';

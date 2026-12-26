@@ -175,7 +175,7 @@ const fileFolderSkill = {
     } else {
       return { ok: false, fallback: true, summary: '当前系统暂不支持打开目录' };
     }
-    return { ok: true, summary: `已打开目录：${path.basename(dir)}（${dir}）。`, verified: true, data: { dir } };
+    return { ok: true, summary: `已请求打开目录：${path.basename(dir)}（${dir}，未复核）`, verified: false, data: { dir } };
   },
 };
 

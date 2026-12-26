@@ -6,6 +6,13 @@
  */
 
 const screen = require('../screen');
+const { getForegroundApp, isSelfForeground } = require('./util');
+
+async function selfFrontGuard() {
+  const fg = await getForegroundApp();
+  if (isSelfForeground(fg)) return { ok: false, fallback: true, summary: '当前前台是工作台自身，窗口操作需作用于目标应用窗口，已交给通用流程' };
+  return null;
+}
 
 /* ------------------------------ 1. 窗口状态 ------------------------------ */
 
@@ -36,6 +43,8 @@ const windowManageSkill = {
   priority: 72,
   match: matchWindowManage,
   async run(params) {
+    const blocked = await selfFrontGuard();
+    if (blocked) return blocked;
     const action = params.action;
     if (action === 'close') {
       const keys = process.platform === 'darwin' ? 'cmd+w' : 'ctrl+w';
@@ -80,12 +89,14 @@ const windowTileSkill = {
   priority: 71,
   match: matchWindowTile,
   async run(params) {
+    const blocked = await selfFrontGuard();
+    if (blocked) return blocked;
     const r = await screen.windowTile(params.position);
     if (r.error) return { ok: false, fallback: true, summary: r.error };
     const win = r.window || {};
     return {
       ok: true,
-      summary: `当前窗口已放到${TILE_LABEL[params.position]}（${Math.round(win.w || 0)}x${Math.round(win.h || 0)}）。`,
+      summary: `已请求把当前窗口放到${TILE_LABEL[params.position]}（${Math.round(win.w || 0)}x${Math.round(win.h || 0)}，未复核）。`,
       verified: false,
       data: { position: params.position, window: win },
     };
