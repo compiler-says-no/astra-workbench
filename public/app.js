@@ -228,12 +228,45 @@ const COMPLEX_TOOLS = new Set([
   'transfer_data',
 ]);
 
-// 按当前模型能力裁剪：不支持函数调用则不下发工具；纯文本去视觉/桌面；弱模型去复杂编排
+// 重型交互族（浏览器 / 窗口系统）：能力较弱的模型（complex=false）不下发，降低工具清单体积
+const WEAK_INTERACT_TOOLS = new Set([
+  'browser_tabs', 'browser_act', 'browser_read', 'open_url',
+  'list_apps', 'window_active', 'close_app', 'window_state', 'window_tile', 'open_app', 'system_control',
+]);
+
+// 工具族归属：按当前意图 + 历史已用族按需下发，避免一次性把全部能力塞给模型
+const TOOL_FAMILY = {
+  read_file: 'file', write_file: 'file', edit_file: 'file', list_dir: 'file', search_files: 'file', grep_content: 'file',
+  run_command: 'terminal', run_script: 'terminal',
+  read_document: 'doc', create_document: 'doc', ocr_image: 'doc',
+  web_search: 'web', web_fetch: 'web',
+  screenshot: 'screen', mouse_click: 'screen', ax_act: 'screen', mouse_drag: 'screen', mouse_drag_path: 'screen', list_displays: 'screen', type_text: 'screen', key_press: 'screen', scroll: 'screen',
+  browser_tabs: 'browser', browser_act: 'browser', browser_read: 'browser', open_url: 'browser',
+  list_apps: 'window', window_active: 'window', close_app: 'window', window_state: 'window', window_tile: 'window', open_app: 'window', system_control: 'window',
+  spawn_subagents: 'subagent', delegate_agent: 'subagent',
+};
+// 常驻高频族：任何意图下都随基础工具下发，不参与意图收紧
+const ALWAYS_FAMILIES = new Set(['file', 'terminal']);
+// 各意图期望优先用到的族（其余族待模型实际用到后回流，避免首轮清单过长）
+const INTENT_FAMILIES = {
+  doc_create: ['doc'],
+  doc_read: ['doc'],
+  research: ['web'],
+  code_edit: ['file', 'terminal'],
+  desktop: ['screen'],
+};
+
+// 本地接口（本机 LM Studio / Ollama 等）默认按弱模型保守降级：未手动覆盖前不开视觉 / 复杂编排
+function isLocalEndpoint(p) {
+  return /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|::1)(:\d+)?(\/|$)/i.test(String(p && p.baseUrl || ''));
+}
+
+// 按当前模型能力裁剪：不支持函数调用则不下发工具；纯文本去视觉/桌面；弱模型去复杂编排与重型交互
 function toolsForModel(profile, name) {
   if (!profile) return true;
   if (profile.toolUse === false) return false;
   if (profile.vision === false && VISION_TOOLS.has(name)) return false;
-  if (profile.complex === false && COMPLEX_TOOLS.has(name)) return false;
+  if (profile.complex === false && (COMPLEX_TOOLS.has(name) || WEAK_INTERACT_TOOLS.has(name))) return false;
   return true;
 }
 
@@ -270,8 +303,25 @@ function toolBlockReason(profile, name) {
   return null;
 }
 
+// 会话历史已实际调用过的工具族：后续轮次回流，避免中途断掉已在用的能力
+function usedFamilies(conv) {
+  const set = new Set();
+  for (const m of (conv && conv.messages) || []) {
+    if (m.role === 'tool' && m.name && TOOL_FAMILY[m.name]) set.add(TOOL_FAMILY[m.name]);
+  }
+  return set;
+}
+
+// 意图族闸门：非常驻族，当前意图与历史已用都未覆盖时，本轮不下发
+function intentFamilyBlocked(name, intentFams, usedFams) {
+  const fam = TOOL_FAMILY[name];
+  if (!fam || ALWAYS_FAMILIES.has(fam)) return false;
+  if (intentFams.has(fam) || usedFams.has(fam)) return false;
+  return true;
+}
+
 // 诊断用：裁剪原因的可读标签
-const BLOCK_REASON_KEY = { mode: 'blockReasonMode', permission: 'blockReasonPermission', skill: 'blockReasonSkill', model: 'blockReasonModel', mcp: 'blockReasonMcp' };
+const BLOCK_REASON_KEY = { mode: 'blockReasonMode', permission: 'blockReasonPermission', skill: 'blockReasonSkill', model: 'blockReasonModel', mcp: 'blockReasonMcp', intent: 'blockReasonIntent' };
 function blockReasonLabel(reason) {
   return reason ? T(BLOCK_REASON_KEY[reason]) : '';
 }
@@ -859,11 +909,11 @@ function loadState() {
       }
       if (p.vision === undefined) {
         const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
-        p.vision = key ? PRESETS[key].vision !== false : true;
+        p.vision = key ? PRESETS[key].vision !== false : !isLocalEndpoint(p);
       }
       if (p.complex === undefined) {
         const key = Object.keys(PRESETS).find((k) => PRESETS[k].name === p.name);
-        p.complex = key ? PRESETS[key].complex !== false : true;
+        p.complex = key ? PRESETS[key].complex !== false : !isLocalEndpoint(p);
       }
       if (p.toolUse === undefined) p.toolUse = true;
       const legacy = LEGACY_MODELS[p.model];
@@ -2965,11 +3015,14 @@ async function runAgent(conv) {
         ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))]
         : [];
       const intentSet = new Set(intentRequired);
+      const intentFams = new Set((intent ? intent.intents.flatMap((k) => INTENT_FAMILIES[k] || []) : []));
+      const usedFams = usedFamilies(conv);
       function shouldIssue(name) {
-        const reason = toolBlockReason(profile, name);
+        let reason = toolBlockReason(profile, name);
+        if (!reason && intentFamilyBlocked(name, intentFams, usedFams)) reason = 'intent';
         if (!reason) return true;
-        // 意图必需工具：仅当被技能组关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
-        if (intentSet.has(name) && reason === 'skill' && toolsForPermission(name) && toolsForModel(profile, name) && !mcpDisabled(name)) return true;
+        // 意图必需工具：仅当被技能组 / 意图族闸门关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
+        if (intentSet.has(name) && (reason === 'skill' || reason === 'intent') && toolsForPermission(name) && toolsForModel(profile, name) && !mcpDisabled(name)) return true;
         return false;
       }
       const toolDefs = TOOLS.filter((t) => shouldIssue(t.name))
