@@ -3035,7 +3035,7 @@ async function runAgent(conv) {
         /* 压缩失败不阻塞主流程 */
       }
       const profile = activeProfile();
-      // 意图必需工具族：客户端按意图绑定，不让模型猜
+      // 意图必需工具：客户端按意图绑定，不让模型猜（单工具名单，不整族放开）
       const intentRequired = intent
         ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))]
         : [];
@@ -3045,7 +3045,7 @@ async function runAgent(conv) {
         let reason = toolBlockReason(profile, name);
         if (!reason && intentToolBlocked(name, intentSet, usedToolsSet)) reason = 'intent';
         if (!reason) return true;
-        // 意图必需工具：仅当被技能组 / 意图族闸门关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
+        // 意图点名工具：仅当被技能 / 意图闸门关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
         if (intentSet.has(name) && (reason === 'skill' || reason === 'intent') && toolsForPermission(name) && toolsForModel(profile, name) && !mcpDisabled(name)) return true;
         return false;
       }
