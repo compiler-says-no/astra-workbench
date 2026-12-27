@@ -67,6 +67,8 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('!(intent && intent.wantsFile) && await tryLocalDirect'), '出文档意图跳过本地直达，不截断兜底落盘');
   ok(appJs.includes('sanitizeDraftText'), '兜底正文净化函数存在');
   ok(appJs.includes('isToolInvocationText'), '文本型工具调用/回显可识别');
+  ok(appJs.includes('isCapabilityDump'), '复述能力清单可识别，不当有效产出');
+  ok(/data\.stopReason === 'length'/.test(appJs), '输出长度截断可识别并限推续跑');
   ok(appJs.includes('extractInvocationContent'), '可从调用串内嵌提取正文');
   ok(appJs.includes('pickUserSubject'), '助手无成文时退回用户消息素材');
   const agentStart = appJs.indexOf('const runStats = newRunStats()');
@@ -92,6 +94,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'toolErrPermHint', 'toolErrArgsHint', 'toolErrTimeoutHint', 'toolErrUnknownHint',
     'blockReasonMode', 'blockReasonPermission', 'blockReasonSkill', 'blockReasonModel', 'blockReasonMcp',
     'fallbackDocSaved', 'fallbackNoContent', 'fallbackGoalTitle', 'fallbackContextTitle', 'fallbackContextEmpty',
+    'truncatedPush', 'dumpPush',
   ];
   for (const k of requiredKeys) {
     const hits = i18n.split(k + ':').length - 1;

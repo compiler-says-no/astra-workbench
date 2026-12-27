@@ -2774,6 +2774,17 @@ function isPlanText(text) {
   return (askConfirm || planNarration) && !hasDeliverable;
 }
 
+// 复述能力清单：把工具/技能说明（markdown 表格里 `| 中文名 | tool_name | 说明 |`）整段照抄进回复，
+// 没有围绕任务产出实质内容。执行类任务里这类回复不算有效产出。
+function isCapabilityDump(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  const tableRows = t.split('\n').filter((l) => /^\s*\|/.test(l));
+  if (tableRows.length < 3) return false;
+  const toolNameRows = tableRows.filter((l) => /\b[a-z]+_[a-z0-9_]+\b/.test(l));
+  return toolNameRows.length >= 2;
+}
+
 // 助手展示/落盘前的表面净化：去掉 `="` 之类前缀噪声、整段成对包裹的引号与残响符号
 function sanitizeAssistantText(raw) {
   let t = String(raw || '').replace(/\r/g, '').trim();
@@ -2860,7 +2871,7 @@ function pickFallbackDraft(conv) {
   let best = '', bestScore = -1;
   for (const m of [...msgs].reverse()) {
     const t = sanitizeDraftText(String(m.content || ''));
-    if (!t || isRefusalText(t) || isToolInvocationText(t) || isPlanText(t)) continue;
+    if (!t || isRefusalText(t) || isToolInvocationText(t) || isPlanText(t) || isCapabilityDump(t)) continue;
     const sc = scoreDraft(t);
     if (sc > bestScore) { bestScore = sc; best = t; }
   }
@@ -3188,11 +3199,15 @@ async function runAgent(conv) {
       save();
       if (conv.id === state.activeConversationId) renderChat();
       if (!toolCalls.length) {
-        // 执行类任务只回了一段计划/征求确认、没发执行工具：限推一轮直接动手，连续两轮仍如此才收尾交兜底
+        // 执行类任务只回计划/征求确认、复述能力清单，或回复被长度截断：限推一轮继续推进，连续两轮仍如此才收尾交兜底
+        const truncated = data.stopReason === 'length';
+        const dump = intent.primary !== 'chat' && !conv.aborted && isCapabilityDump(assistantMsg.content);
         const planOnly = intent.primary !== 'chat' && !conv.aborted && isPlanText(assistantMsg.content);
-        if (planOnly && planOnlyStreak < 2) {
+        const retryable = planOnly || dump || truncated;
+        if (retryable && planOnlyStreak < 2) {
           planOnlyStreak += 1;
-          conv.messages.push({ id: uid('m'), role: 'user', content: T('planOnlyPush') });
+          const push = truncated ? T('truncatedPush') : (dump ? T('dumpPush') : T('planOnlyPush'));
+          conv.messages.push({ id: uid('m'), role: 'user', content: push });
           save();
           if (conv.id === state.activeConversationId) renderChat();
           continue;
