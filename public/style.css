@@ -719,6 +719,7 @@ textarea { resize: vertical; }
 .choice-options { display: flex; flex-direction: column; gap: 8px; }
 .choice-option { text-align: left; white-space: normal; line-height: 1.5; }
 .choice-option:hover { border-color: var(--accent); background: var(--surface-hover); }
+.choice-other-label { display: block; margin: 12px 0 6px; font-size: 12px; color: var(--text-soft); }
 .choice-input {
   width: 100%; background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 10px;
   color: var(--text-soft); padding: 10px 12px; font-size: 13px; outline: none;

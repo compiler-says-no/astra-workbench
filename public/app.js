@@ -635,6 +635,7 @@ const el = {
   choiceMessage: $('choiceMessage'),
   choiceOptions: $('choiceOptions'),
   choiceInput: $('choiceInput'),
+  choiceOtherLabel: $('choiceOtherLabel'),
   choiceCancel: $('choiceCancel'),
   choiceContinue: $('choiceContinue'),
   choiceCancelX: $('choiceCancelX'),
@@ -2867,7 +2868,7 @@ function isRefusalText(text) {
 // 规划性空话：只描述“我将先用 A 再用 B 最后写文档”，并反问确认，没有实质产出内容。
 // 这类回复不能当作可落盘的正文，也不该在执行类任务里被当成已完成。
 // 征求确认 / 方案选择：模型在正文里问用户要不要动手、选哪个方案、体裁或素材是否合适
-const ASK_CONFIRM_RE = /(请确认|确认一下|最后确认|待您确认|待确认|请您同意|是否同意|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|可以开始吗|可以执行吗|是否可以|是否开始|是否执行|是否落盘|是否保存|是否生成|是否需要我|要不要我|是否需要先|是否先让我|请问您|您希望|您想|是否需要使用|是否需要生成|是否需要我先)/;
+const ASK_CONFIRM_RE = /(请确认|确认一下|最后确认|待您确认|待确认|请您同意|是否同意|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|可以开始吗|可以执行吗|是否可以|是否开始|是否执行|是否落盘|是否保存|是否生成|是否覆盖|是否删除|是否发送|是否提交|是否需要我|要不要我|是否需要先|是否先让我|请问您|您希望|您想|参考哪些|哪些文件|改哪个|面向谁|什么格式|哪种格式|哪种体裁|详细还是|还是|哪个|哪种|哪一种|文件名|标题用什么|是否需要使用|是否需要生成|是否需要我先)/;
 function isAskConfirm(text) {
   return ASK_CONFIRM_RE.test(String(text || ''));
 }
@@ -3435,7 +3436,8 @@ async function runAgent(conv) {
               : await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: decision === true });
           if (r.code === 'CONFIRMATION_REQUIRED') {
             const reason = r.details && r.details.confirmation && r.details.confirmation.reason || T('highRiskReason');
-            if (window.confirm(T('highRiskConfirm', { reason, tool: toolMsg.name }))) {
+            const choice = await openChoiceDialog({ title: T('approvalTitle'), message: `${reason}（${toolMsg.name}）`, options: [], continueLabel: T('approve'), showInput: false });
+            if (choice !== null) {
               r = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: true });
             } else r = { error: T('userDeniedHighRisk') };
           }
@@ -5407,14 +5409,16 @@ function closePromptDialog(result) {
   if (promptResolve) { const fn = promptResolve; promptResolve = null; fn(result); }
 }
 
-// 从模型回复里提取编号方案（1. xxx / 2、xxx）作为可点选项
+// 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / A. / 方案一，含 markdown 表格行
 function parseChoiceOptions(text) {
   const opts = [];
+  const RE = /^\s*\|?\s*(?:[（(]\s*\d+\s*[)）]|\d+\s*[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|[A-Za-z]\s*[.、)]|方案\s*[一二三四五六七八九十])\s*[.、:：]?\s*(.+?)\s*\|?\s*$/;
   for (const line of String(text || '').split('\n')) {
-    const m = line.match(/^\s*\d+\s*[.、)]\s*(.+?)\s*$/);
+    const m = line.match(RE);
     if (m) {
-      const label = m[1].replace(/[？?。:：\s]+$/g, '').trim();
-      if (label) opts.push({ label, value: line.trim() });
+      const label = m[1].replace(/[|？?。:：\s]+$/g, '').trim();
+      // 过长的更可能是计划步骤而非选项，不提成按钮
+      if (label && label.length <= 60) opts.push({ label, value: line.trim() });
     }
     if (opts.length >= 6) break;
   }
@@ -5423,13 +5427,16 @@ function parseChoiceOptions(text) {
 
 let choiceResolve = null;
 // 通用选择/确认弹窗：resolve 选项原文、'__continue__'（按现有信息继续）或 null（取消）
-function openChoiceDialog({ title = '', message = '', options = [] } = {}) {
+function openChoiceDialog({ title = '', message = '', options = [], continueLabel = '', showInput = true } = {}) {
   return new Promise((resolve) => {
     if (!el.choiceModal) { resolve('__continue__'); return; }
     choiceResolve = resolve;
     el.choiceTitle.textContent = title || T('approvalTitle');
     el.choiceMessage.textContent = message || '';
     el.choiceMessage.style.display = message ? '' : 'none';
+    if (el.choiceContinue) el.choiceContinue.textContent = continueLabel || T('choiceContinue');
+    if (el.choiceInput) el.choiceInput.style.display = showInput ? '' : 'none';
+    if (el.choiceOtherLabel) el.choiceOtherLabel.style.display = showInput ? '' : 'none';
     el.choiceOptions.innerHTML = '';
     (options || []).forEach((opt) => {
       const b = document.createElement('button');
@@ -5442,7 +5449,7 @@ function openChoiceDialog({ title = '', message = '', options = [] } = {}) {
     el.choiceOptions.style.display = options && options.length ? '' : 'none';
     if (el.choiceInput) el.choiceInput.value = '';
     el.choiceModal.classList.remove('hidden');
-    setTimeout(() => { if (el.choiceInput) el.choiceInput.focus(); }, 0);
+    setTimeout(() => { if (el.choiceInput && el.choiceInput.style.display !== 'none') el.choiceInput.focus(); }, 0);
   });
 }
 function submitChoiceContinue() {

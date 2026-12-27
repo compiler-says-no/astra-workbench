@@ -39,6 +39,11 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(/if \(askConfirm\) return true/.test(appJs), '确认话术独立判定，不被编号列表/长文抵消');
   ok(appJs.includes('!documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content)'), '纯计划/确认续跑以尚未落盘为前提');
 
+  // 确认/选择场景覆盖：二选一、体裁格式、覆盖/不可逆/命名等征询说法不被漏判
+  ok(/是否覆盖|是否删除|是否提交|还是|哪种格式|文件名|标题用什么/.test(appJs), '确认正则覆盖二选一/体裁/覆盖/不可逆/命名词');
+  ok(/①②③/.test(appJs) && /方案\s*[一]/.test(appJs) && /[（(]\s*\d/.test(appJs), '选项解析支持圈码/方案一/（1）多种编号');
+  ok(appJs.includes("openChoiceDialog({ title: T('approvalTitle'), message: `${reason}（${toolMsg.name}）`"), '后端高风险二次确认走统一选择弹窗');
+
   // 工具裁剪原因诊断 + 意图必需工具保活
   ok(appJs.includes('toolBlockReason(profile, name)'), '裁剪原因判定函数存在');
   ok(appJs.includes("reason === 'skill'"), '意图必需工具仅在技能组关闭时补回');
