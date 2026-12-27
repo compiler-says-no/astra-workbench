@@ -74,6 +74,8 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   // 本地弱模型裁掉重型交互族；纯文本去视觉；常驻高频族不参与意图收紧
   ok(appJs.includes('WEAK_INTERACT_TOOLS.has(name)'), '弱模型裁掉浏览器/窗口重型交互族');
   ok(appJs.includes("ALWAYS_FAMILIES.has(fam)"), '文件/终端高频族常驻不收紧');
+  ok(appJs.includes("doc_create: ['doc_write']") && appJs.includes("doc_read: ['doc_read']"), '文档生成/读取按意图分族下发');
+  ok(/'update_todos'/.test(appJs.match(/const BASE_TOOLS = new Set\(\[([\s\S]*?)\]\)/)[1]), 'update_todos 编排元工具常驻下发');
 
   console.log(`\n本轮 Preset / 文档 / 专用工具 / 屏幕控制测试全部通过（${passed} 项）`);
 })().catch((e) => { console.error('✗', e.message || e); process.exit(1); });

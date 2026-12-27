@@ -238,19 +238,27 @@ const WEAK_INTERACT_TOOLS = new Set([
 const TOOL_FAMILY = {
   read_file: 'file', write_file: 'file', edit_file: 'file', list_dir: 'file', search_files: 'file', grep_content: 'file',
   run_command: 'terminal', run_script: 'terminal',
-  read_document: 'doc', create_document: 'doc', ocr_image: 'doc',
+  read_document: 'doc_read', create_document: 'doc_write', ocr_image: 'doc_read',
   web_search: 'web', web_fetch: 'web',
   screenshot: 'screen', mouse_click: 'screen', ax_act: 'screen', mouse_drag: 'screen', mouse_drag_path: 'screen', list_displays: 'screen', type_text: 'screen', key_press: 'screen', scroll: 'screen',
   browser_tabs: 'browser', browser_act: 'browser', browser_read: 'browser', open_url: 'browser',
   list_apps: 'window', window_active: 'window', close_app: 'window', window_state: 'window', window_tile: 'window', open_app: 'window', system_control: 'window',
   spawn_subagents: 'subagent', delegate_agent: 'subagent',
+  clipboard_read: 'clipboard', clipboard_write: 'clipboard',
+  mail_compose: 'mail', calendar_create: 'mail',
+  record_flow_blocks: 'flow', record_flow_save: 'flow', record_flow_list: 'flow', record_flow_remove: 'flow',
+  narration_start: 'narration', narration_status: 'narration', narration_stop: 'narration',
+  interpretation_start: 'interpretation', interpretation_entry: 'interpretation', interpretation_translate: 'interpretation', interpretation_update: 'interpretation', interpretation_stop: 'interpretation', interpretation_recording: 'interpretation', interpretation_list: 'interpretation', interpretation_history: 'interpretation', interpretation_minutes: 'interpretation',
+  acp_list: 'acp', acp_start: 'acp', acp_prompt: 'acp', acp_progress: 'acp', acp_cancel: 'acp',
+  overlay_highlight: 'overlay', overlay_circle: 'overlay', overlay_rectangle: 'overlay', overlay_arrow: 'overlay', overlay_text: 'overlay', overlay_spotlight: 'overlay', overlay_clear: 'overlay',
+  transfer_data: 'transfer',
 };
 // 常驻高频族：任何意图下都随基础工具下发，不参与意图收紧
 const ALWAYS_FAMILIES = new Set(['file', 'terminal']);
 // 各意图期望优先用到的族（其余族待模型实际用到后回流，避免首轮清单过长）
 const INTENT_FAMILIES = {
-  doc_create: ['doc'],
-  doc_read: ['doc'],
+  doc_create: ['doc_write'],
+  doc_read: ['doc_read'],
   research: ['web'],
   code_edit: ['file', 'terminal'],
   desktop: ['screen'],
@@ -1473,7 +1481,7 @@ const SKILL_GROUP_META = [
 // 常驻基础工具：任何模式 / 权限下都随 Agent 循环下发，不进技能面板开关
 const BASE_TOOLS = new Set([
   'wait', 'set_goal', 'inspect_runtime', 'run_tool_batch', 'undo_file', 'list_backups',
-  'agent_context', 'working_context', 'project_analyze', 'run_skill',
+  'agent_context', 'working_context', 'project_analyze', 'run_skill', 'update_todos',
 ]);
 
 const TOOL_GROUP = new Map();
