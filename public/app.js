@@ -5431,34 +5431,54 @@ function closePromptDialog(result) {
   if (promptResolve) { const fn = promptResolve; promptResolve = null; fn(result); }
 }
 
-// 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / A. / 方案一；兼容 markdown 两列表格与同一行多个方案
+// 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / 方案一；兼容 markdown 两列表格
+// 注意：不识别裸字母编号，避免 Node.js、package.json 等英文词/文件名被误切成选项
 function parseChoiceOptions(text) {
-  const opts = [];
-  const PREFIX = '(?:[（(]\\s*\\d+\\s*[)）]|\\d+\\s*[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|[A-Za-z]\\s*[.、)]|方案\\s*[一二三四五六七八九十])';
-  const RE = new RegExp('^\\s*\\|?\\s*' + PREFIX + '\\s*[.、:：]?\\s*(.+?)\\s*\\|?\\s*$');
-  const SPLIT = new RegExp('(?=' + PREFIX + '\\s*[.、:：]?)');
-  const push = (label, raw) => {
+  // 选项识别靠结构信号，不靠字数阈值：
+  // ① 编号必须在行首（列表项），不在英文词/文件名中间切分；
+  // ② 编号后正文以中文起头，markdown 标记/反引号/括号/英文/符号起头判为错位片段；
+  // ③ 语境门禁：组前紧邻引导问句，或条目以问号结尾，才认定为待选方案；串行计划步骤不提；
+  // ④ 含句号「。」是完整叙述句，排除；不设长度硬上限。
+  const ITEM_RE = /^\s*(?:[（(]\s*\d+\s*[)）]|\d+\s*[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|方案\s*[一二三四五六七八九十])\s*[.、:：)]?\s*(.+?)\s*$/;
+  const BAD_START = /^[*`·•●\-A-Za-z(（|]/;
+  const ANCHOR_RE = /(您希望|您要|您想|请选择|请您选择|您倾向|建议您|哪种|哪个|哪一种|还是|请问|请确认|选哪|选择|是否需要|要不要|您看|建议方案)/;
+
+  const lines = String(text || '').split('\n');
+  const entries = [];
+  let prevNonEmpty = '';
+
+  const collect = (label, lineText, idx) => {
     label = String(label || '').replace(/[|？?。:：\s]+$/g, '').trim();
-    // 过长的更可能是计划步骤而非选项，不提成按钮
-    if (label && label.length <= 60) opts.push({ label, value: String(raw || label).trim() });
+    if (label.length < 2) return;
+    if (BAD_START.test(label)) return;                 // 错位 markdown / 英文 / 括号片段
+    if (label.includes('。')) return;                 // 完整叙述句，不是选项
+    // 向后找最近的非空行（反问可能在选项组末尾）
+    let nextNonEmpty = '';
+    for (let k = idx + 1; k < lines.length; k++) {
+      if (lines[k].trim()) { nextNonEmpty = lines[k].trim(); break; }
+    }
+    entries.push({ label, value: label, prev: prevNonEmpty, next: nextNonEmpty, question: /[?？]\s*$/.test(lineText) });
   };
-  for (const line of String(text || '').split('\n')) {
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     // 两列表格：首格是序号、次格是方案文字
     if (/^\s*\|/.test(line)) {
       const cells = line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((s) => s.trim());
-      if (cells.length >= 2 && (/^\s*\d+\s*$/.test(cells[0]) || new RegExp('^' + PREFIX).test(cells[0]))) {
-        push(cells[1], line);
-        continue;
+      if (cells.length >= 2 && (/^\s*\d+\s*$/.test(cells[0]) || ITEM_RE.test(cells[0] + '.'))) {
+        collect(cells[1], line, i);
       }
+      if (line.trim()) prevNonEmpty = line.trim();
+      continue;
     }
-    // 同行多个方案按编号边界拆分
-    for (const seg of line.split(SPLIT)) {
-      const m = seg.match(RE);
-      if (m) push(m[1], seg);
-    }
-    if (opts.length >= 6) break;
+    const m = line.match(ITEM_RE);
+    if (m) collect(m[1], line, i);
+    if (line.trim()) prevNonEmpty = line.trim();
   }
-  return opts;
+
+  // 成组 + 语境门禁：并列 ≥2 条，且整组处于选择语境（前置/后置引导问句或反问结尾）
+  const inContext = entries.some((e) => e.question || ANCHOR_RE.test(e.prev) || ANCHOR_RE.test(e.next));
+  return inContext && entries.length >= 2 ? entries.slice(0, 6) : [];
 }
 
 let choiceResolve = null;

@@ -96,6 +96,10 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes("r.code === 'missing_args'"), '缺参走结构化补参弹框分支');
   ok(appJs.includes('missingDetail'), '缺参弹框列出参数名与说明');
   ok(toolsJs.includes('missingDetail'), '后端缺参返回携带参数描述');
+  ok(!/\[A-Za-z\]\\s\*\[[.、)]\]/.test(appJs), '选项编号不含裸字母前缀，避免英文词/文件名被误切');
+  ok(appJs.includes('ITEM_RE'), '选项编号只认行首列表项');
+  ok(appJs.includes('ANCHOR_RE'), '选项提取带选择语境门禁');
+  ok(appJs.includes('inContext'), '选项按整组语境判定，不逐条拆散');
   const i18n = read('public/i18n.js');
   const requiredKeys = [
     'autoResumePass', 'verifyGapTitle', 'verifyGapAdvice', 'autoResumeLabel',
