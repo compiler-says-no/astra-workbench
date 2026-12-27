@@ -109,13 +109,13 @@ const DOC_FORMAT_HINTS = [
   { ext: 'md', re: /(Markdown|md|提纲|笔记)/i },
 ];
 
-// 各意图期望优先用到的工具族（仅用于诊断与验收；是否真正下发仍受权限/模型/白名单约束，不会被这里强制放开）
+// 各意图期望优先用到的工具名单（单工具，不整族；命中意图时由客户端补回被技能组收起的工具）
 const INTENT_TOOL_FAMILY = {
   doc_create: ['create_document'],
   doc_read: ['read_document', 'ocr_image'],
-  research: ['web_search', 'web_fetch'],
-  code_edit: ['read_file', 'search_files', 'grep_content', 'edit_file', 'write_file', 'run_command'],
-  desktop: ['screenshot', 'mouse_click', 'type_text', 'open_app'],
+  research: ['web_search', 'web_fetch', 'browser_tabs', 'browser_act', 'browser_read', 'open_url', 'spawn_subagents'],
+  code_edit: ['read_file', 'search_files', 'grep_content', 'edit_file', 'write_file', 'run_command', 'run_script'],
+  desktop: ['screenshot', 'mouse_click', 'ax_act', 'mouse_drag', 'mouse_drag_path', 'list_displays', 'type_text', 'key_press', 'scroll', 'open_app', 'list_apps', 'window_active', 'close_app', 'window_state', 'window_tile', 'system_control'],
 };
 
 function detectIntent(text) {
@@ -1455,16 +1455,16 @@ function renderWorkspaceMenu() {
 // 能力分组：defaultOff=false 核心组默认启用（可在面板关闭）；defaultOff=true 扩展组默认收起（勾选后才下发）。
 // 未列入任何组、且不在 BASE_TOOLS 的工具视为常驻基础工具，始终下发。
 const SKILL_GROUPS = [
-  // —— 核心能力：默认放开 ——
+  // —— 默认放开：只保留文件读写检索，其余能力组默认收起，命中对应意图时由客户端补回 ——
   { id: 'file', group: 'core', code: 'file', label: 'skillLabel_file', sub: 'skillSub_file', icon: 'file', defaultOff: false, tools: ['read_file', 'write_file', 'edit_file', 'list_dir', 'search_files', 'grep_content'] },
-  { id: 'terminal', group: 'core', code: 'term', label: 'skillLabel_terminal', sub: 'skillSub_terminal', icon: 'terminal', defaultOff: false, tools: ['run_command', 'run_script'] },
-  { id: 'desktop', group: 'core', code: 'screen', label: 'skillLabel_desktop', sub: 'skillSub_desktop', icon: 'mouse', defaultOff: false, tools: ['screenshot', 'mouse_click', 'ax_act', 'mouse_drag', 'mouse_drag_path', 'list_displays', 'type_text', 'key_press', 'scroll'] },
-  { id: 'browser', group: 'core', code: 'browser', label: 'skillLabel_browser', sub: 'skillSub_browser', icon: 'globe', defaultOff: false, tools: ['browser_tabs', 'browser_act', 'browser_read', 'open_url'] },
-  { id: 'window', group: 'core', code: 'window', label: 'skillLabel_window', sub: 'skillSub_window', icon: 'monitor', defaultOff: false, tools: ['list_apps', 'window_active', 'close_app', 'window_state', 'window_tile', 'open_app', 'system_control'] },
-  { id: 'web', group: 'core', code: 'web', label: 'skillLabel_web', sub: 'skillSub_web', icon: 'search', defaultOff: false, tools: ['web_search', 'web_fetch'] },
-  { id: 'doc-office', group: 'core', code: 'office', label: 'skillLabel_doc-office', sub: 'skillSub_doc-office', icon: 'doc-office', cluster: 'doc', defaultOff: false, tools: ['read_document', 'create_document', 'ocr_image'] },
-  { id: 'subagent', group: 'core', code: 'agent', label: 'skillLabel_subagent', sub: 'skillSub_subagent', icon: 'spark', defaultOff: false, tools: ['spawn_subagents', 'delegate_agent'] },
-  { id: 'loop', group: 'core', code: 'loop', label: 'skillLabel_loop', sub: 'skillSub_loop', icon: 'replay', defaultOff: false, tools: ['update_todos'] },
+  { id: 'terminal', group: 'core', code: 'term', label: 'skillLabel_terminal', sub: 'skillSub_terminal', icon: 'terminal', defaultOff: true, tools: ['run_command', 'run_script'] },
+  { id: 'desktop', group: 'core', code: 'screen', label: 'skillLabel_desktop', sub: 'skillSub_desktop', icon: 'mouse', defaultOff: true, tools: ['screenshot', 'mouse_click', 'ax_act', 'mouse_drag', 'mouse_drag_path', 'list_displays', 'type_text', 'key_press', 'scroll'] },
+  { id: 'browser', group: 'core', code: 'browser', label: 'skillLabel_browser', sub: 'skillSub_browser', icon: 'globe', defaultOff: true, tools: ['browser_tabs', 'browser_act', 'browser_read', 'open_url'] },
+  { id: 'window', group: 'core', code: 'window', label: 'skillLabel_window', sub: 'skillSub_window', icon: 'monitor', defaultOff: true, tools: ['list_apps', 'window_active', 'close_app', 'window_state', 'window_tile', 'open_app', 'system_control'] },
+  { id: 'web', group: 'core', code: 'web', label: 'skillLabel_web', sub: 'skillSub_web', icon: 'search', defaultOff: true, tools: ['web_search', 'web_fetch'] },
+  { id: 'doc-office', group: 'core', code: 'office', label: 'skillLabel_doc-office', sub: 'skillSub_doc-office', icon: 'doc-office', cluster: 'doc', defaultOff: true, tools: ['read_document', 'create_document', 'ocr_image'] },
+  { id: 'subagent', group: 'core', code: 'agent', label: 'skillLabel_subagent', sub: 'skillSub_subagent', icon: 'spark', defaultOff: true, tools: ['spawn_subagents', 'delegate_agent'] },
+  { id: 'loop', group: 'core', code: 'loop', label: 'skillLabel_loop', sub: 'skillSub_loop', icon: 'replay', defaultOff: true, tools: ['update_todos'] },
   // —— 扩展能力：默认收起，勾选后下发 ——
   { id: 'clipboard', group: 'extra', code: 'clip', label: 'skillLabel_clipboard', sub: 'skillSub_clipboard', icon: 'copy', defaultOff: true, tools: ['clipboard_read', 'clipboard_write'] },
   { id: 'mail', group: 'extra', code: 'mail', label: 'skillLabel_mail', sub: 'skillSub_mail', icon: 'paperclip', defaultOff: true, tools: ['mail_compose', 'calendar_create'] },

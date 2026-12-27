@@ -74,7 +74,12 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   // 本地弱模型裁掉重型交互族；纯文本去视觉；常驻浏览读工具不参与意图收紧
   ok(appJs.includes('WEAK_INTERACT_TOOLS.has(name)'), '弱模型裁掉浏览器/窗口重型交互族');
   ok(appJs.includes('BASE_TOOLS.has(name)'), '常驻基础工具（含浏览读）不参与意图闸门收紧');
-  ok(appJs.includes("doc_create: ['create_document']") && appJs.includes("research: ['web_search', 'web_fetch']"), '按意图给对应动作工具，不整族放开');
+  ok(appJs.includes("doc_create: ['create_document']") && appJs.includes("research: ['web_search', 'web_fetch'"), '按意图给对应动作工具，不整族放开');
+  // 开箱默认只放开文件读写组，其余核心能力组默认收起，命中意图再由客户端补回
+  const fileLine = appJs.match(/\{ id: 'file'[^}]*\}/)[0];
+  ok(fileLine.includes('defaultOff: false'), '文件读写组默认放开');
+  const coreGroups = appJs.match(/\{ id: '(terminal|desktop|browser|window|web|doc-office|subagent|loop)'[^}]*\}/g) || [];
+  ok(coreGroups.length === 8 && coreGroups.every((g) => g.includes('defaultOff: true')), '其余核心能力组默认收起');
   ok(/'update_todos'/.test(appJs.match(/const BASE_TOOLS = new Set\(\[([\s\S]*?)\]\)/)[1]), 'update_todos 编排元工具常驻下发');
 
   console.log(`\n本轮 Preset / 文档 / 专用工具 / 屏幕控制测试全部通过（${passed} 项）`);
