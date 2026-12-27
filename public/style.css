@@ -393,21 +393,11 @@ body {
 .bubble blockquote { margin: 6px 0; padding: 4px 12px; border-left: 3px solid var(--accent); color: var(--muted); }
 .bubble hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 
-/* 工具卡片 */
-.tool-card {
-  border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface); overflow: hidden; font-size: 12.5px;
-  max-width: 100%;
-}
-.tool-card.awaiting { border-color: rgba(251, 191, 36, 0.5); box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.07); }
-.tool-head {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 12px; background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
-}
-.tool-icon { font-size: 14px; }
+/* 工具轨迹（文本化，无边框卡片） */
+.tool-card { max-width: 100%; font-size: 12.5px; margin: 3px 0; }
+.tool-card.awaiting { margin: 5px 0; }
+.tool-line { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .tool-label { font-weight: 600; color: var(--text-strong); }
-.tool-name { font-family: var(--mono); font-weight: 400; color: var(--muted); font-size: 11px; }
 .tool-summary { flex: 1; min-width: 0; color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
 .badge.awaiting { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
@@ -416,25 +406,25 @@ body {
 .badge.error { background: rgba(248, 113, 113, 0.15); color: var(--red); }
 .badge.denied { background: rgba(139, 147, 168, 0.16); color: var(--muted); }
 
-.tool-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.tool-body details { border: 1px solid var(--border); border-radius: 9px; background: var(--surface-3); overflow: hidden; }
+.tool-body { padding: 3px 0 0 14px; display: flex; flex-direction: column; gap: 6px; }
+.tool-body .tool-detail { border: none; background: transparent; overflow: hidden; }
 .tool-body summary {
-  cursor: pointer; padding: 6px 10px; color: var(--muted); font-size: 12px; user-select: none;
+  cursor: pointer; padding: 2px 0; color: var(--muted); font-size: 12px; user-select: none;
   list-style: none; display: flex; align-items: center; gap: 6px;
 }
 .tool-body summary::-webkit-details-marker { display: none; }
 .tool-body summary::before { content: "▸"; color: var(--muted-2); transition: transform 0.12s; }
 .tool-body details[open] summary::before { transform: rotate(90deg); }
 .tool-body pre {
-  margin: 0; padding: 9px 12px; border-top: 1px solid var(--border);
+  margin: 2px 0; padding: 4px 0; border: none; background: transparent;
   font-family: var(--mono); font-size: 12px; line-height: 1.55;
   white-space: pre-wrap; word-break: break-word;
   max-height: 320px; overflow-y: auto; color: var(--text-soft);
 }
 .tool-body pre.err { color: #fca5a5; }
 
-.tool-shot { border: 1px solid var(--border); border-radius: 9px; overflow: hidden; background: #000; }
-.tool-shot img { display: block; width: 100%; max-height: 420px; object-fit: contain; cursor: zoom-in; }
+.tool-shot { border: none; background: transparent; }
+.tool-shot img { display: block; width: 100%; max-height: 420px; object-fit: contain; cursor: zoom-in; border-radius: 9px; }
 
 .bubble.streaming::after {
   content: "▍";
@@ -1370,7 +1360,6 @@ summary:focus-visible, [tabindex]:focus-visible {
 .ob-card-ico .ui-ico { width: 24px; height: 24px; vertical-align: 0; }
 .sd-title .ui-ico { width: 18px; height: 18px; vertical-align: 0; }
 .todo-panel h4 .ui-ico { vertical-align: -3px; }
-.tool-icon { display: inline-flex; align-items: center; }
 .tool-copy { margin-left: 6px; }
 .attach-chip .ui-ico { width: 15px; height: 15px; }
 

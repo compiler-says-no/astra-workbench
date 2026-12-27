@@ -445,6 +445,7 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 5. 工具返回错误时，分析原因并修正方案，不要原样重复失败的调用。
 6. 涉及较大的改动，先说明计划再动手；完成后用简洁的中文总结做了什么、结果如何、涉及哪些文件。
 7. 回答以准确为先，不确定的内容要明确说明；用户说中文时就用中文回复。
+8. 向用户汇报时，把工具查到的信息用自然语言总结成结论，写成正文或要点；不要在回复正文里罗列工具名、参数 JSON 或整段原始输出。工具调用过程由界面单独记录，结论要让人一眼看懂。
 
 能力索引（先用索引判断归属；对应族的详细规范在你实际调用该族工具后，会自动展开在下一轮提示里）：
 - doc 办公文档：读取/生成 Word、Excel、PPT、PDF、Markdown 等；OCR 抄录屏幕文字；多个独立调研子问题并行派发只读子代理。
@@ -1899,9 +1900,8 @@ function toolSummary(t) {
 
 function toolCardHtml(t) {
   const s = t.status || 'done';
-  const icon = ico(TOOL_ICONS[t.name] || 'tool');
   const label = toolLabel(t.name);
-  const showRaw = label !== t.name;
+  const summary = toolSummary(t);
   let tip = T('tipModifyFile');
   if (t.name === 'run_command') tip = T('tipRunCommand');
   else if (SCREEN_TOOLS.includes(t.name)) tip = T('tipScreen');
@@ -1909,10 +1909,10 @@ function toolCardHtml(t) {
   else if (String(t.name).startsWith('browser_')) tip = T('tipBrowser');
   const argKeys = Object.keys(t.args || {}).length;
   let html = `<div class="tool-card ${s}" data-tool-id="${t.id}">`;
-  html += `<div class="tool-head"><span class="tool-icon">${icon}</span><span class="tool-label">${esc(label)}</span>${showRaw ? `<span class="tool-name">${esc(t.name)}</span>` : ''}<span class="tool-summary" title="${esc(toolSummary(t))}">${esc(toolSummary(t))}</span><span class="badge ${s}">${T(STATUS_TEXT[s] || s)}</span></div>`;
+  html += `<div class="tool-line"><span class="tool-label">${esc(label)}</span>${summary ? `<span class="tool-summary">${esc(summary)}</span>` : ''}<span class="badge ${s}">${T(STATUS_TEXT[s] || s)}</span></div>`;
   html += `<div class="tool-body">`;
   if (argKeys) {
-    html += `<details><summary>${T('argsLabel')} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="args" title="${T('copyArgs')}">${T('copy')}</button></summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
+    html += `<details class="tool-detail"><summary>${T('argsLabel')} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="args" title="${T('copyArgs')}">${T('copy')}</button></summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
   }
   if (s === 'awaiting') {
     html += `<div class="approval-bar"><span class="approval-tag">${T('approvalTitle')}</span><span class="tip">${tip}</span><button class="btn ok" data-action="approve" data-id="${t.id}">${T('approve')}</button><button class="btn" data-action="allow-session" data-id="${t.id}" title="${T('allowSessionTip', { name: t.name })}">${T('allowSession', { name: t.name })}</button><button class="btn danger-ghost" data-action="deny" data-id="${t.id}">${T('deny')}</button></div>`;
@@ -1928,7 +1928,7 @@ function toolCardHtml(t) {
   if (t.content) {
     const open = s === 'error' || s === 'denied' ? ' open' : '';
     const title = s === 'done' ? T('toolResult') : T('toolReturn');
-    html += `<details${open}><summary>${title} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="result" title="${T('copy')}${title}">${T('copy')}</button></summary><pre class="${s === 'error' ? 'err' : ''}">${esc(t.content)}</pre></details>`;
+    html += `<details class="tool-detail"${open}><summary>${title} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="result" title="${T('copy')}${title}">${T('copy')}</button></summary><pre class="${s === 'error' ? 'err' : ''}">${esc(t.content)}</pre></details>`;
   }
   html += `</div></div>`;
   return html;
