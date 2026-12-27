@@ -159,7 +159,7 @@ ok(/浏览器网页通道/.test(ob) && /obWinBrowserD/.test(read('public/i18n.js
 ok(/obAutomationOpen/.test(ob) && /openPermission\('automation'\)/.test(ob) && /obAutomationNote/.test(read('public/i18n.js')), 'macOS 权限步补充自动化（控制应用/浏览器）授权说明与直达设置入口');
 ok(/Privacy_Automation/.test(read('electron/main.js')), '主进程支持打开 macOS 自动化隐私面板');
 
-ok(/先判断消息性质再行动/.test(app) && /不要调用任何工具、不要创建任务清单/.test(app), '系统提示词分流：纯对话/提问/描述背景不进入工具执行流程');
+ok(/先判断消息性质/.test(app) && !/不要调用任何工具、不要创建任务清单/.test(app), '系统提示词分流放宽：纯对话直接答，不再硬禁止工具与清单');
 ok(/id="agentModeChk"/.test(read('public/index.html')), '聊天工具条提供 Agent 模式开关');
 ok(/AGENT_MODE_PROMPT/.test(app) && /优先于工作原则第 0 条/.test(app) && /state\.settings\.agentMode \? AGENT_MODE_PROMPT : ''/.test(app), 'Agent 模式开启时注入主动执行提示词并覆盖分流规则');
 ok(/api\/copilot\/whoami/.test(read('server.js')) && /copilotWhoAmI|async function copilotWhoAmI/.test(read('src/providers.js')), 'Copilot 多账户：服务端提供账户身份查询（whoami）');
