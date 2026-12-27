@@ -61,6 +61,94 @@ const TOOL_ICONS = {
   browser_close: 'globe',
 };
 
+// 工具动作短语（卡片标题用人类可读动词；未收录回退原工具名）
+const TOOL_LABELS = {
+  list_dir: { zh: '列出目录', en: 'List directory' },
+  read_file: { zh: '读取文件', en: 'Read file' },
+  write_file: { zh: '写入文件', en: 'Write file' },
+  edit_file: { zh: '编辑文件', en: 'Edit file' },
+  search_files: { zh: '查找文件', en: 'Search files' },
+  grep_content: { zh: '检索内容', en: 'Search content' },
+  read_document: { zh: '读取文档', en: 'Read document' },
+  create_document: { zh: '生成文档', en: 'Create document' },
+  ocr_image: { zh: '识别屏幕文字', en: 'OCR text' },
+  project_analyze: { zh: '分析项目结构', en: 'Analyze project' },
+  working_context: { zh: '读取项目上下文', en: 'Read project context' },
+  agent_context: { zh: '读取任务上下文', en: 'Read task context' },
+  run_command: { zh: '执行终端命令', en: 'Run shell command' },
+  run_script: { zh: '运行编排脚本', en: 'Run script' },
+  run_tool_batch: { zh: '批量执行工具', en: 'Batch tools' },
+  run_skill: { zh: '调用技能', en: 'Run skill' },
+  screenshot: { zh: '截取屏幕', en: 'Capture screen' },
+  mouse_click: { zh: '点击鼠标', en: 'Click mouse' },
+  mouse_drag: { zh: '拖拽鼠标', en: 'Drag mouse' },
+  mouse_drag_path: { zh: '沿路径拖拽', en: 'Drag along path' },
+  ax_act: { zh: '无障碍操作', en: 'Accessibility action' },
+  type_text: { zh: '输入文字', en: 'Type text' },
+  key_press: { zh: '按键', en: 'Press keys' },
+  scroll: { zh: '滚动界面', en: 'Scroll' },
+  list_displays: { zh: '列出显示器', en: 'List displays' },
+  open_app: { zh: '打开应用', en: 'Open app' },
+  close_app: { zh: '关闭应用', en: 'Close app' },
+  list_apps: { zh: '列出应用', en: 'List apps' },
+  window_active: { zh: '激活窗口', en: 'Activate window' },
+  window_state: { zh: '查询窗口状态', en: 'Window state' },
+  window_tile: { zh: '平铺窗口', en: 'Tile windows' },
+  system_control: { zh: '系统控制', en: 'System control' },
+  web_search: { zh: '联网搜索', en: 'Web search' },
+  web_fetch: { zh: '抓取网页', en: 'Fetch webpage' },
+  open_url: { zh: '打开网址', en: 'Open URL' },
+  browser_tabs: { zh: '管理浏览器标签', en: 'Browser tabs' },
+  browser_act: { zh: '操作浏览器', en: 'Browser action' },
+  browser_read: { zh: '读取网页内容', en: 'Read webpage' },
+  update_todos: { zh: '更新任务清单', en: 'Update checklist' },
+  set_goal: { zh: '设置任务目标', en: 'Set goal' },
+  inspect_runtime: { zh: '查看运行环境', en: 'Inspect runtime' },
+  undo_file: { zh: '撤销文件修改', en: 'Undo file change' },
+  list_backups: { zh: '查看文件备份', en: 'List backups' },
+  wait: { zh: '等待', en: 'Wait' },
+  spawn_subagents: { zh: '派发子智能体', en: 'Spawn subagents' },
+  delegate_agent: { zh: '委派子任务', en: 'Delegate task' },
+  clipboard_read: { zh: '读取剪贴板', en: 'Read clipboard' },
+  clipboard_write: { zh: '写入剪贴板', en: 'Write clipboard' },
+  mail_compose: { zh: '撰写邮件', en: 'Compose mail' },
+  calendar_create: { zh: '新建日程', en: 'Create event' },
+  record_flow_blocks: { zh: '查看可录制流程', en: 'View flow blocks' },
+  record_flow_save: { zh: '保存当前流程', en: 'Save flow' },
+  record_flow_list: { zh: '列出已存流程', en: 'List saved flows' },
+  record_flow_remove: { zh: '删除已存流程', en: 'Remove saved flow' },
+  narration_start: { zh: '开始旁白录音', en: 'Start narration' },
+  narration_status: { zh: '查询录音状态', en: 'Narration status' },
+  narration_stop: { zh: '停止旁白录音', en: 'Stop narration' },
+  interpretation_start: { zh: '开始同传', en: 'Start interpretation' },
+  interpretation_entry: { zh: '录入同传条目', en: 'Add entry' },
+  interpretation_history: { zh: '查看同传历史', en: 'History' },
+  interpretation_list: { zh: '列出同传记录', en: 'List records' },
+  interpretation_minutes: { zh: '生成同传纪要', en: 'Generate minutes' },
+  interpretation_recording: { zh: '查看录音', en: 'View recording' },
+  interpretation_translate: { zh: '同传翻译', en: 'Translate' },
+  interpretation_update: { zh: '更新同传记录', en: 'Update record' },
+  overlay_arrow: { zh: '标注箭头', en: 'Arrow annotation' },
+  overlay_circle: { zh: '标注圆圈', en: 'Circle annotation' },
+  overlay_clear: { zh: '清除标注', en: 'Clear annotations' },
+  overlay_highlight: { zh: '高亮标注', en: 'Highlight' },
+  overlay_rectangle: { zh: '标注矩形', en: 'Rectangle annotation' },
+  overlay_spotlight: { zh: '聚光灯标注', en: 'Spotlight' },
+  overlay_text: { zh: '标注文字', en: 'Text annotation' },
+  transfer_data: { zh: '跨设备传输', en: 'Transfer data' },
+  acp_list: { zh: '列出外部代理', en: 'List agents' },
+  acp_start: { zh: '启动外部代理', en: 'Start agent' },
+  acp_prompt: { zh: '向代理提问', en: 'Ask agent' },
+  acp_progress: { zh: '查询代理进度', en: 'Agent progress' },
+  acp_cancel: { zh: '取消外部代理', en: 'Cancel agent' },
+};
+
+function toolLabel(name) {
+  const m = TOOL_LABELS[name];
+  if (!m) return name;
+  return (window.AstraI18n && window.AstraI18n.getLocale() === 'zh-CN') ? m.zh : m.en;
+}
+
 const SCREEN_TOOLS = ['screenshot', 'mouse_click', 'mouse_drag', 'type_text', 'key_press', 'scroll'];
 
 // 主对话运行模式：standard 全量；ptc 全量但走程序化批量编排；minimal 仅命令/文件；creative 全量 + 运行时检视
@@ -1795,27 +1883,39 @@ function toolSummary(t) {
       return a.keys || '';
     case 'scroll':
       return `${a.direction || 'down'} ×${a.amount || 3}`;
+    case 'project_analyze':
+      return a.format ? String(a.format) : '';
+    case 'working_context':
+    case 'agent_context':
+    case 'set_goal':
+    case 'inspect_runtime':
+      return '';
     case 'wait':
       return `${a.ms || 1000} ms`;
     default:
-      return JSON.stringify(a).slice(0, 100);
+      return Object.keys(a).length ? JSON.stringify(a).slice(0, 100) : '';
   }
 }
 
 function toolCardHtml(t) {
   const s = t.status || 'done';
   const icon = ico(TOOL_ICONS[t.name] || 'tool');
+  const label = toolLabel(t.name);
+  const showRaw = label !== t.name;
   let tip = T('tipModifyFile');
   if (t.name === 'run_command') tip = T('tipRunCommand');
   else if (SCREEN_TOOLS.includes(t.name)) tip = T('tipScreen');
   else if (String(t.name).startsWith('mcp__')) tip = T('tipMcp');
   else if (String(t.name).startsWith('browser_')) tip = T('tipBrowser');
+  const argKeys = Object.keys(t.args || {}).length;
   let html = `<div class="tool-card ${s}" data-tool-id="${t.id}">`;
-  html += `<div class="tool-head"><span class="tool-icon">${icon}</span><span class="tool-name">${esc(t.name)}</span><span class="tool-summary" title="${esc(toolSummary(t))}">${esc(toolSummary(t))}</span><span class="badge ${s}">${T(STATUS_TEXT[s] || s)}</span></div>`;
+  html += `<div class="tool-head"><span class="tool-icon">${icon}</span><span class="tool-label">${esc(label)}</span>${showRaw ? `<span class="tool-name">${esc(t.name)}</span>` : ''}<span class="tool-summary" title="${esc(toolSummary(t))}">${esc(toolSummary(t))}</span><span class="badge ${s}">${T(STATUS_TEXT[s] || s)}</span></div>`;
   html += `<div class="tool-body">`;
-  html += `<details><summary>${T('argsLabel')} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="args" title="${T('copyArgs')}">${T('copy')}</button></summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
+  if (argKeys) {
+    html += `<details><summary>${T('argsLabel')} <button type="button" class="tool-copy" data-copy-tool="${t.id}" data-copy-kind="args" title="${T('copyArgs')}">${T('copy')}</button></summary><pre>${esc(JSON.stringify(t.args || {}, null, 2))}</pre></details>`;
+  }
   if (s === 'awaiting') {
-    html += `<div class="approval-bar"><span class="tip">${tip}</span><button class="btn ok" data-action="approve" data-id="${t.id}">${T('approve')}</button><button class="btn" data-action="allow-session" data-id="${t.id}" title="${T('allowSessionTip', { name: t.name })}">${T('allowSession', { name: t.name })}</button><button class="btn danger-ghost" data-action="deny" data-id="${t.id}">${T('deny')}</button></div>`;
+    html += `<div class="approval-bar"><span class="approval-tag">${T('approvalTitle')}</span><span class="tip">${tip}</span><button class="btn ok" data-action="approve" data-id="${t.id}">${T('approve')}</button><button class="btn" data-action="allow-session" data-id="${t.id}" title="${T('allowSessionTip', { name: t.name })}">${T('allowSession', { name: t.name })}</button><button class="btn danger-ghost" data-action="deny" data-id="${t.id}">${T('deny')}</button></div>`;
   }
   if (s === 'running') {
     html += `<div class="typing"><span class="dots"><i></i><i></i><i></i></span>${T('runningTool')}</div>`;

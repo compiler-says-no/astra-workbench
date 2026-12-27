@@ -406,7 +406,8 @@ body {
   border-bottom: 1px solid var(--border);
 }
 .tool-icon { font-size: 14px; }
-.tool-name { font-family: var(--mono); font-weight: 600; color: var(--text-soft); }
+.tool-label { font-weight: 600; color: var(--text-strong); }
+.tool-name { font-family: var(--mono); font-weight: 400; color: var(--muted); font-size: 11px; }
 .tool-summary { flex: 1; min-width: 0; color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
 .badge.awaiting { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
@@ -445,6 +446,7 @@ body {
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
 
 .approval-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.approval-tag { flex-shrink: 0; padding: 2px 9px; border-radius: 999px; background: rgba(251, 191, 36, 0.15); color: var(--amber); font-size: 11px; font-weight: 600; }
 .approval-bar .tip { color: #f6d383; font-size: 12px; flex: 1; min-width: 140px; }
 .btn {
   padding: 6px 13px; border-radius: 9px; border: 1px solid var(--border-2);
