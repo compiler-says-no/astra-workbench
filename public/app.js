@@ -3441,6 +3441,28 @@ async function runAgent(conv) {
               r = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: true });
             } else r = { error: T('userDeniedHighRisk') };
           }
+          // 工具缺必填参数：弹框列出缺参与说明，用户补充后由模型重新带齐参数调用，不盲目空跑重试
+          if (r.code === 'missing_args') {
+            const detail = Array.isArray(r.missingDetail) && r.missingDetail.length
+              ? r.missingDetail
+              : (Array.isArray(r.missing) ? r.missing : []).map((name) => ({ name }));
+            const lines = detail.map((d) => `· ${d.name}${d.description ? '：' + d.description : ''}`);
+            const msg = T('missingArgsPrompt', { tool: toolMsg.name, list: lines.join('\n') });
+            const choice = await openChoiceDialog({ title: T('approvalTitle'), message: msg, options: [] });
+            if (choice === null) {
+              toolMsg.status = 'error';
+              toolMsg.content = T('userStopped');
+              save();
+              if (conv.id === state.activeConversationId) renderChat();
+              break;
+            }
+            const supplement = choice === '__continue__' ? T('missingArgsContinue') : String(choice);
+            toolMsg.status = 'error';
+            toolMsg.content = `${T('missingArgsNeed')}\n${lines.join('\n')}\n\n${T('missingArgsContinue')}\n${T('userSupplement')}：${supplement}`;
+            save();
+            if (conv.id === state.activeConversationId) renderChat();
+            continue;
+          }
           // 确定性重试（P1-1）：只读/查询工具遇临时忙、限流、超时，间隔后自动重试一次；权限、参数、写操作与屏幕控制不盲目重试
           if (r.error && r.code !== 'CONFIRMATION_REQUIRED' && toolMsg.name !== 'spawn_subagents' && RETRYABLE_TOOLS.has(toolMsg.name)) {
             const kind = classifyToolError(r.error);
@@ -5409,16 +5431,30 @@ function closePromptDialog(result) {
   if (promptResolve) { const fn = promptResolve; promptResolve = null; fn(result); }
 }
 
-// 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / A. / 方案一，含 markdown 表格行
+// 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / A. / 方案一；兼容 markdown 两列表格与同一行多个方案
 function parseChoiceOptions(text) {
   const opts = [];
-  const RE = /^\s*\|?\s*(?:[（(]\s*\d+\s*[)）]|\d+\s*[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|[A-Za-z]\s*[.、)]|方案\s*[一二三四五六七八九十])\s*[.、:：]?\s*(.+?)\s*\|?\s*$/;
+  const PREFIX = '(?:[（(]\\s*\\d+\\s*[)）]|\\d+\\s*[.、)]|[①②③④⑤⑥⑦⑧⑨⑩]|[A-Za-z]\\s*[.、)]|方案\\s*[一二三四五六七八九十])';
+  const RE = new RegExp('^\\s*\\|?\\s*' + PREFIX + '\\s*[.、:：]?\\s*(.+?)\\s*\\|?\\s*$');
+  const SPLIT = new RegExp('(?=' + PREFIX + '\\s*[.、:：]?)');
+  const push = (label, raw) => {
+    label = String(label || '').replace(/[|？?。:：\s]+$/g, '').trim();
+    // 过长的更可能是计划步骤而非选项，不提成按钮
+    if (label && label.length <= 60) opts.push({ label, value: String(raw || label).trim() });
+  };
   for (const line of String(text || '').split('\n')) {
-    const m = line.match(RE);
-    if (m) {
-      const label = m[1].replace(/[|？?。:：\s]+$/g, '').trim();
-      // 过长的更可能是计划步骤而非选项，不提成按钮
-      if (label && label.length <= 60) opts.push({ label, value: line.trim() });
+    // 两列表格：首格是序号、次格是方案文字
+    if (/^\s*\|/.test(line)) {
+      const cells = line.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((s) => s.trim());
+      if (cells.length >= 2 && (/^\s*\d+\s*$/.test(cells[0]) || new RegExp('^' + PREFIX).test(cells[0]))) {
+        push(cells[1], line);
+        continue;
+      }
+    }
+    // 同行多个方案按编号边界拆分
+    for (const seg of line.split(SPLIT)) {
+      const m = seg.match(RE);
+      if (m) push(m[1], seg);
     }
     if (opts.length >= 6) break;
   }

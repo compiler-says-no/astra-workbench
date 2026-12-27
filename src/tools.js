@@ -1067,7 +1067,11 @@ function validateToolArgs(name, args) {
     if (v == null) missing.push(key);
   }
   if (missing.length) {
-    return { ok: false, args: base, missing, code: 'missing_args', error: `缺少必填参数：${missing.join('、')}（请补齐后再调用，不要用空参数硬跑）` };
+    const missingDetail = missing.map((key) => {
+      const prop = props[key] || {};
+      return { name: key, type: prop.type || 'string', description: prop.description || '' };
+    });
+    return { ok: false, args: base, missing, missingDetail, code: 'missing_args', error: `缺少必填参数：${missing.join('、')}（请补齐后再调用，不要用空参数硬跑）` };
   }
 
   const typeErrors = [];
@@ -1618,7 +1622,7 @@ async function listRunningApps() {
 async function executeTool(name, args, workspace) {
   name = contract.normalizeToolName(name);
   const check = validateToolArgs(name, args);
-  if (!check.ok) return { error: check.error, code: check.code, missing: check.missing };
+  if (!check.ok) return { error: check.error, code: check.code, missing: check.missing, missingDetail: check.missingDetail };
   const a = check.args;
   try {
     switch (name) {

@@ -93,6 +93,9 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   const toolsJs = read('src/tools.js');
   ok(toolsJs.includes('role'), '子代理任务支持可选角色字段');
   ok(appJs.includes('task.role'), '子代理角色视角拼入其系统提示');
+  ok(appJs.includes("r.code === 'missing_args'"), '缺参走结构化补参弹框分支');
+  ok(appJs.includes('missingDetail'), '缺参弹框列出参数名与说明');
+  ok(toolsJs.includes('missingDetail'), '后端缺参返回携带参数描述');
   const i18n = read('public/i18n.js');
   const requiredKeys = [
     'autoResumePass', 'verifyGapTitle', 'verifyGapAdvice', 'autoResumeLabel',
@@ -104,6 +107,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'blockReasonMode', 'blockReasonPermission', 'blockReasonSkill', 'blockReasonModel', 'blockReasonMcp',
     'fallbackDocSaved', 'fallbackNoContent', 'fallbackGoalTitle', 'fallbackContextTitle', 'fallbackContextEmpty',
     'truncatedPush', 'dumpPush',
+    'missingArgsPrompt', 'missingArgsNeed', 'missingArgsContinue', 'userSupplement',
   ];
   for (const k of requiredKeys) {
     const hits = i18n.split(k + ':').length - 1;
