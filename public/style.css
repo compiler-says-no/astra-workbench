@@ -719,6 +719,11 @@ textarea { resize: vertical; }
 .choice-options { display: flex; flex-direction: column; gap: 8px; }
 .choice-option { text-align: left; white-space: normal; line-height: 1.5; }
 .choice-option:hover { border-color: var(--accent); background: var(--surface-hover); }
+.choice-input {
+  width: 100%; background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 10px;
+  color: var(--text-soft); padding: 10px 12px; font-size: 13px; outline: none;
+}
+.choice-input:focus { border-color: var(--accent); }
 .update-ver { font-size: 18px; font-weight: 700; color: var(--text); }
 .update-notes { font-size: 13px; color: var(--muted); line-height: 1.6; white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
 .msg.user .bubble .user-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }

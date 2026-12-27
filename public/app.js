@@ -634,6 +634,7 @@ const el = {
   choiceTitle: $('choiceTitle'),
   choiceMessage: $('choiceMessage'),
   choiceOptions: $('choiceOptions'),
+  choiceInput: $('choiceInput'),
   choiceCancel: $('choiceCancel'),
   choiceContinue: $('choiceContinue'),
   choiceCancelX: $('choiceCancelX'),
@@ -3306,8 +3307,9 @@ async function runAgent(conv) {
       save();
       if (conv.id === state.activeConversationId) renderChat();
       if (!toolCalls.length) {
-        // 执行类任务只回计划/征求确认、复述能力清单，或回复被长度截断：限推一轮继续推进，连续两轮仍如此才收尾交兜底
+        // 执行类任务只回计划/征求确认、复述能力清单、被长度截断，或模型本轮吐空（0 token）：限推一轮继续推进，连续两轮仍如此才收尾交兜底
         const truncated = data.stopReason === 'length';
+        const wasEmpty = !(data.text || acc) && !toolCalls.length;
         const dump = intent.primary !== 'chat' && !conv.aborted && isCapabilityDump(assistantMsg.content);
         const ask = intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isAskConfirm(assistantMsg.content);
         const planOnly = !ask && intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content);
@@ -3331,7 +3333,7 @@ async function runAgent(conv) {
           continue;
         }
 
-        const retryable = planOnly || dump || truncated;
+        const retryable = planOnly || dump || truncated || wasEmpty;
         if (retryable && planOnlyStreak < 2) {
           planOnlyStreak += 1;
           const push = truncated ? T('truncatedPush') : (dump ? T('dumpPush') : T('planOnlyPush'));
@@ -5438,8 +5440,14 @@ function openChoiceDialog({ title = '', message = '', options = [] } = {}) {
       el.choiceOptions.appendChild(b);
     });
     el.choiceOptions.style.display = options && options.length ? '' : 'none';
+    if (el.choiceInput) el.choiceInput.value = '';
     el.choiceModal.classList.remove('hidden');
+    setTimeout(() => { if (el.choiceInput) el.choiceInput.focus(); }, 0);
   });
+}
+function submitChoiceContinue() {
+  const custom = el.choiceInput ? el.choiceInput.value.trim() : '';
+  closeChoiceDialog(custom || '__continue__');
 }
 function closeChoiceDialog(result) {
   if (el.choiceModal) el.choiceModal.classList.add('hidden');
@@ -6275,7 +6283,11 @@ function bindEvents() {
     else if (e.key === 'Escape') { e.preventDefault(); closePromptDialog(null); }
   });
 
-  if (el.choiceContinue) el.choiceContinue.addEventListener('click', () => closeChoiceDialog('__continue__'));
+  if (el.choiceContinue) el.choiceContinue.addEventListener('click', submitChoiceContinue);
+  if (el.choiceInput) el.choiceInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submitChoiceContinue(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeChoiceDialog(null); }
+  });
   if (el.choiceCancel) el.choiceCancel.addEventListener('click', () => closeChoiceDialog(null));
   if (el.choiceCancelX) el.choiceCancelX.addEventListener('click', () => closeChoiceDialog(null));
   if (el.choiceModal) el.choiceModal.addEventListener('click', (e) => { if (e.target === el.choiceModal) closeChoiceDialog(null); });
