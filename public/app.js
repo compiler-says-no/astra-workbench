@@ -370,7 +370,7 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 const DETAIL_PROMPTS = {
   doc: `
 ## 办公文档规范
-- 用 read_document 读取 docx / xlsx / pptx / pdf 等文档；用 create_document 生成 docx（Word）、xlsx（Excel）、pptx（PPT）、md / html / csv / txt / pdf（pptx 每张幻灯片用 # 标题，片间用 --- 分隔）。当用户要求生成、整理、导出 PPT / Word / Excel / PDF 等文档时，这是已开放的能力，直接调用 create_document 把内容写成文件即可，不要回复说自己做不到、超出能力范围或缺少该功能；模型看不到截图或需要精确抄录屏幕文字时，用 ocr_image 或 screenshot(ocr=true)；有多个互相独立的调研子问题时，用 spawn_subagents 并行派发只读子 Agent。`,
+- 用 read_document 读取 docx / xlsx / pptx / pdf 等文档；用 create_document 生成 docx（Word）、xlsx（Excel）、pptx（PPT）、md / html / csv / txt / pdf（pptx 每张幻灯片用 # 标题，片间用 --- 分隔）。当用户要求生成、整理、导出 PPT / Word / Excel / PDF 等文档时，这是已开放的能力：主题、素材和产出目标已经明确的，直接调用 create_document 把内容写成文件落盘，不要先反问"是否需要我生成/输出这份文档"，也不要只在对话里贴正文；只有体裁、参考素材或范围确实缺失时，才先简短确认一句。不要回复说自己做不到、超出能力范围或缺少该功能；模型看不到截图或需要精确抄录屏幕文字时，用 ocr_image 或 screenshot(ocr=true)；有多个互相独立的调研子问题时，用 spawn_subagents 并行派发只读子 Agent。`,
   screen: `
 ## 屏幕控制
 你可以像人一样操作桌面：
@@ -2760,10 +2760,12 @@ function isRefusalText(text) {
 function isPlanText(text) {
   const t = String(text || '').trim();
   if (!t) return false;
-  const askConfirm = /(请确认|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|待您确认|可以开始吗|是否可以)/.test(t);
-  const planNarration = /(我将首先|我会首先|接下来我将|首先我将|然后我将|最后我将|我计划|我的计划|计划如下|第一步|第二步|接下来我会|我准备先)/.test(t);
+  const askConfirm = /(请确认|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|待您确认|可以开始吗|是否可以|是否需要我|要不要我|是否需要先|是否先让我)/.test(t);
+  const planNarration = /(我将首先|我会首先|接下来我将|首先我将|然后我将|最后我将|我计划|我的计划|计划如下|第一步|第二步|接下来我会|我准备先|我准备使用)/.test(t);
   const hasDeliverable = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t) && t.length >= 120;
-  return (askConfirm || planNarration) && !hasDeliverable;
+  // 征求确认是否动手/是否落盘：即便前面带了已做步骤的编号列表，也不算实质交付，不能被长文抵消
+  if (askConfirm) return true;
+  return planNarration && !hasDeliverable;
 }
 
 // 复述能力清单：把工具/技能说明（markdown 表格里 `| 中文名 | tool_name | 说明 |`）整段照抄进回复，
@@ -3193,7 +3195,7 @@ async function runAgent(conv) {
         // 执行类任务只回计划/征求确认、复述能力清单，或回复被长度截断：限推一轮继续推进，连续两轮仍如此才收尾交兜底
         const truncated = data.stopReason === 'length';
         const dump = intent.primary !== 'chat' && !conv.aborted && isCapabilityDump(assistantMsg.content);
-        const planOnly = intent.primary !== 'chat' && !conv.aborted && isPlanText(assistantMsg.content);
+        const planOnly = intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content);
         const retryable = planOnly || dump || truncated;
         if (retryable && planOnlyStreak < 2) {
           planOnlyStreak += 1;

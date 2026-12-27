@@ -35,6 +35,10 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('verifyOutcome(conv, runStats, intent)'), '验收入口未被移除');
   ok(appJs.includes("intent.primary !== 'chat'"), '纯聊意图不进入骨架/续跑');
 
+  // 征求确认话术（含已做步骤列表的长文）仍判未闭环；已落盘后不再误续跑
+  ok(/if \(askConfirm\) return true/.test(appJs), '确认话术独立判定，不被编号列表/长文抵消');
+  ok(appJs.includes('!documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content)'), '纯计划/确认续跑以尚未落盘为前提');
+
   // 工具裁剪原因诊断 + 意图必需工具保活
   ok(appJs.includes('toolBlockReason(profile, name)'), '裁剪原因判定函数存在');
   ok(appJs.includes("reason === 'skill'"), '意图必需工具仅在技能组关闭时补回');
