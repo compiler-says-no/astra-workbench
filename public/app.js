@@ -630,6 +630,13 @@ const el = {
   promptCancel: $('promptCancel'),
   promptNo: $('promptNo'),
   promptYes: $('promptYes'),
+  choiceModal: $('choiceModal'),
+  choiceTitle: $('choiceTitle'),
+  choiceMessage: $('choiceMessage'),
+  choiceOptions: $('choiceOptions'),
+  choiceCancel: $('choiceCancel'),
+  choiceContinue: $('choiceContinue'),
+  choiceCancelX: $('choiceCancelX'),
   workspaceLabel: $('workspaceLabel'),
   skillsBtn: $('skillsBtn'),
   skillsWrap: $('skillsWrap'),
@@ -2195,6 +2202,7 @@ function deleteConversation(id) {
       APPROVAL.resolve(false);
       APPROVAL = null;
     }
+    closeChoiceDialog(null);
   }
   const idx = state.conversations.findIndex((c) => c.id === id);
   const wasActive = state.activeConversationId === id;
@@ -2857,10 +2865,16 @@ function isRefusalText(text) {
 
 // 规划性空话：只描述“我将先用 A 再用 B 最后写文档”，并反问确认，没有实质产出内容。
 // 这类回复不能当作可落盘的正文，也不该在执行类任务里被当成已完成。
+// 征求确认 / 方案选择：模型在正文里问用户要不要动手、选哪个方案、体裁或素材是否合适
+const ASK_CONFIRM_RE = /(请确认|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|待您确认|可以开始吗|是否可以|是否需要我|要不要我|是否需要先|是否先让我|请问您|您希望|您想|是否需要使用|是否需要生成|是否需要我先)/;
+function isAskConfirm(text) {
+  return ASK_CONFIRM_RE.test(String(text || ''));
+}
+
 function isPlanText(text) {
   const t = String(text || '').trim();
   if (!t) return false;
-  const askConfirm = /(请确认|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|待您确认|可以开始吗|是否可以|是否需要我|要不要我|是否需要先|是否先让我)/.test(t);
+  const askConfirm = isAskConfirm(t);
   const planNarration = /(我将首先|我会首先|接下来我将|首先我将|然后我将|最后我将|我计划|我的计划|计划如下|第一步|第二步|接下来我会|我准备先|我准备使用)/.test(t);
   const hasDeliverable = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t) && t.length >= 120;
   // 征求确认是否动手/是否落盘：即便前面带了已做步骤的编号列表，也不算实质交付，不能被长文抵消
@@ -3295,7 +3309,28 @@ async function runAgent(conv) {
         // 执行类任务只回计划/征求确认、复述能力清单，或回复被长度截断：限推一轮继续推进，连续两轮仍如此才收尾交兜底
         const truncated = data.stopReason === 'length';
         const dump = intent.primary !== 'chat' && !conv.aborted && isCapabilityDump(assistantMsg.content);
-        const planOnly = intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content);
+        const ask = intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isAskConfirm(assistantMsg.content);
+        const planOnly = !ask && intent.primary !== 'chat' && !conv.aborted && !documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content);
+
+        // 征询确认 / 方案选择：弹框让用户点选，不替用户拍板、也不自动把内容发出去
+        if (ask) {
+          const opts = parseChoiceOptions(assistantMsg.content);
+          const question = String(assistantMsg.content || '').replace(/`[a-z_]+`/g, '').trim().slice(0, 260);
+          const choice = await openChoiceDialog({ title: T('approvalTitle'), message: question, options: opts });
+          if (choice === null) {
+            conv.aborted = true;
+            conv.paused = true;
+            loopStopped = true;
+            break;
+          }
+          planOnlyStreak += 1;
+          const push = choice === '__continue__' ? T('planOnlyPush') : String(choice);
+          conv.messages.push({ id: uid('m'), role: 'user', content: push });
+          save();
+          if (conv.id === state.activeConversationId) renderChat();
+          continue;
+        }
+
         const retryable = planOnly || dump || truncated;
         if (retryable && planOnlyStreak < 2) {
           planOnlyStreak += 1;
@@ -4320,6 +4355,7 @@ function stopCurrent() {
   if (APPROVAL && APPROVAL.convId === conv.id) {
     resolveApproval(false);
   }
+  closeChoiceDialog(null);
   toast(T('toastStopped'));
 }
 
@@ -5369,6 +5405,47 @@ function closePromptDialog(result) {
   if (promptResolve) { const fn = promptResolve; promptResolve = null; fn(result); }
 }
 
+// 从模型回复里提取编号方案（1. xxx / 2、xxx）作为可点选项
+function parseChoiceOptions(text) {
+  const opts = [];
+  for (const line of String(text || '').split('\n')) {
+    const m = line.match(/^\s*\d+\s*[.、)]\s*(.+?)\s*$/);
+    if (m) {
+      const label = m[1].replace(/[？?。:：\s]+$/g, '').trim();
+      if (label) opts.push({ label, value: line.trim() });
+    }
+    if (opts.length >= 6) break;
+  }
+  return opts;
+}
+
+let choiceResolve = null;
+// 通用选择/确认弹窗：resolve 选项原文、'__continue__'（按现有信息继续）或 null（取消）
+function openChoiceDialog({ title = '', message = '', options = [] } = {}) {
+  return new Promise((resolve) => {
+    if (!el.choiceModal) { resolve('__continue__'); return; }
+    choiceResolve = resolve;
+    el.choiceTitle.textContent = title || T('approvalTitle');
+    el.choiceMessage.textContent = message || '';
+    el.choiceMessage.style.display = message ? '' : 'none';
+    el.choiceOptions.innerHTML = '';
+    (options || []).forEach((opt) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn choice-option';
+      b.textContent = opt.label || opt;
+      b.addEventListener('click', () => closeChoiceDialog(opt.value || opt.label || opt));
+      el.choiceOptions.appendChild(b);
+    });
+    el.choiceOptions.style.display = options && options.length ? '' : 'none';
+    el.choiceModal.classList.remove('hidden');
+  });
+}
+function closeChoiceDialog(result) {
+  if (el.choiceModal) el.choiceModal.classList.add('hidden');
+  if (choiceResolve) { const fn = choiceResolve; choiceResolve = null; fn(result); }
+}
+
 let pendingUpdate = null;
 
 function showUpdateDialog(payload) {
@@ -6197,6 +6274,11 @@ function bindEvents() {
     if (e.key === 'Enter') { e.preventDefault(); closePromptDialog(el.promptInput.value); }
     else if (e.key === 'Escape') { e.preventDefault(); closePromptDialog(null); }
   });
+
+  if (el.choiceContinue) el.choiceContinue.addEventListener('click', () => closeChoiceDialog('__continue__'));
+  if (el.choiceCancel) el.choiceCancel.addEventListener('click', () => closeChoiceDialog(null));
+  if (el.choiceCancelX) el.choiceCancelX.addEventListener('click', () => closeChoiceDialog(null));
+  if (el.choiceModal) el.choiceModal.addEventListener('click', (e) => { if (e.target === el.choiceModal) closeChoiceDialog(null); });
 
   if (el.closeUpdate) el.closeUpdate.addEventListener('click', closeUpdateDialog);
   if (el.updateLater) el.updateLater.addEventListener('click', closeUpdateDialog);

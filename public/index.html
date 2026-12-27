@@ -686,6 +686,23 @@
     </div>
   </div>
 
+  <div id="choiceModal" class="modal-mask hidden">
+    <div class="modal modal-choice">
+      <div class="modal-head">
+        <h2 id="choiceTitle"></h2>
+        <button id="choiceCancelX" class="icon-btn" type="button" data-i18n-aria="close" aria-label="关闭"><svg class="ui-ico"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div id="choiceMessage" class="choice-message"></div>
+        <div id="choiceOptions" class="choice-options"></div>
+        <div class="form-actions">
+          <button id="choiceCancel" class="btn" type="button" data-i18n="cancel">取消</button>
+          <button id="choiceContinue" class="btn primary" type="button" data-i18n="choiceContinue">按现有信息继续</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="updateModal" class="modal-mask hidden">
     <div class="modal modal-update">
       <div class="modal-head">

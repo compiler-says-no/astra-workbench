@@ -713,6 +713,12 @@ textarea { resize: vertical; }
 .modal-prompt { width: 420px; }
 .modal-prompt .modal-body { gap: 16px; }
 .modal-prompt #promptInput { background: var(--surface-2); }
+.modal-choice { width: 460px; }
+.modal-choice .modal-body { gap: 16px; }
+.choice-message { color: var(--text-soft); font-size: 13px; line-height: 1.6; white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
+.choice-options { display: flex; flex-direction: column; gap: 8px; }
+.choice-option { text-align: left; white-space: normal; line-height: 1.5; }
+.choice-option:hover { border-color: var(--accent); background: var(--surface-hover); }
 .update-ver { font-size: 18px; font-weight: 700; color: var(--text); }
 .update-notes { font-size: 13px; color: var(--muted); line-height: 1.6; white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
 .msg.user .bubble .user-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
