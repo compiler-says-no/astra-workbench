@@ -720,6 +720,21 @@ textarea { resize: vertical; }
 .choice-option { text-align: left; white-space: normal; line-height: 1.5; }
 .choice-option:hover { border-color: var(--accent); background: var(--surface-hover); }
 .choice-other-label { display: block; margin: 12px 0 6px; font-size: 12px; color: var(--text-soft); }
+/* 缺参结构化表单：逐字段独立填写 */
+.choice-fields { display: flex; flex-direction: column; gap: 14px; }
+.choice-field { display: flex; flex-direction: column; gap: 6px; }
+.choice-field-head { display: flex; align-items: center; gap: 8px; }
+.choice-field-name { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; font-weight: 600; color: var(--text); }
+.choice-field-type { font-size: 11px; color: var(--muted); border: 1px solid var(--border-2); border-radius: 6px; padding: 1px 7px; }
+.choice-field-desc { font-size: 12px; color: var(--text-soft); line-height: 1.5; }
+.choice-field input,
+.choice-field textarea {
+  width: 100%; background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 10px;
+  color: var(--text); padding: 10px 12px; font-size: 13px; outline: none; resize: vertical;
+}
+.choice-field textarea { min-height: 84px; line-height: 1.6; }
+.choice-field input:focus,
+.choice-field textarea:focus { border-color: var(--accent); }
 .choice-input {
   width: 100%; background: var(--surface-2); border: 1px solid var(--border-2); border-radius: 10px;
   color: var(--text-soft); padding: 10px 12px; font-size: 13px; outline: none;

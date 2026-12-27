@@ -634,6 +634,7 @@ const el = {
   choiceTitle: $('choiceTitle'),
   choiceMessage: $('choiceMessage'),
   choiceOptions: $('choiceOptions'),
+  choiceFields: $('choiceFields'),
   choiceInput: $('choiceInput'),
   choiceOtherLabel: $('choiceOtherLabel'),
   choiceCancel: $('choiceCancel'),
@@ -3446,19 +3447,25 @@ async function runAgent(conv) {
             const detail = Array.isArray(r.missingDetail) && r.missingDetail.length
               ? r.missingDetail
               : (Array.isArray(r.missing) ? r.missing : []).map((name) => ({ name }));
-            const lines = detail.map((d) => `· ${d.name}${d.description ? '：' + d.description : ''}`);
-            const msg = T('missingArgsPrompt', { tool: toolMsg.name, list: lines.join('\n') });
-            const choice = await openChoiceDialog({ title: T('approvalTitle'), message: msg, options: [] });
-            if (choice === null) {
+            const msg = T('missingArgsPrompt', { tool: toolMsg.name, list: detail.map((d) => `· ${d.name}${d.description ? '：' + d.description : ''}`).join('\n') });
+            const values = await openMissingArgsDialog({ title: T('approvalTitle'), message: msg, fields: detail });
+            if (values === null) {
               toolMsg.status = 'error';
               toolMsg.content = T('userStopped');
               save();
               if (conv.id === state.activeConversationId) renderChat();
               break;
             }
-            const supplement = choice === '__continue__' ? T('missingArgsContinue') : String(choice);
+            // 合并用户填写的非空参数，留存到本次调用记录
+            const filled = {};
+            detail.forEach((d) => { const v = (values && values[d.name] != null ? String(values[d.name]) : '').trim(); if (v) filled[d.name] = v; });
+            Object.assign(toolMsg.args || {}, filled);
+            // 结构化喂回模型：已补参数明确列出，未填的按上下文合理补齐，不留空
+            const filledLines = Object.entries(filled).map(([k, v]) => `· ${k}：${v}`);
+            const supplement = T('missingArgsFeed', { tool: toolMsg.name, list: filledLines.join('\n') || T('missingArgsNone') });
+            conv.messages.push({ id: uid('m'), role: 'user', content: supplement });
             toolMsg.status = 'error';
-            toolMsg.content = `${T('missingArgsNeed')}\n${lines.join('\n')}\n\n${T('missingArgsContinue')}\n${T('userSupplement')}：${supplement}`;
+            toolMsg.content = `${T('missingArgsNeed')}\n${detail.map((d) => `· ${d.name}：${d.description || ''}`).join('\n')}\n\n${T('userSupplement')}：\n${filledLines.join('\n') || T('missingArgsNone')}`;
             save();
             if (conv.id === state.activeConversationId) renderChat();
             continue;
@@ -5482,10 +5489,14 @@ function parseChoiceOptions(text) {
 }
 
 let choiceResolve = null;
+let choiceMode = 'choice'; // 'choice' 通用选择/确认；'missing' 缺参结构化表单
+let missingArgsResolve = null;
+let missingFieldInputs = [];
 // 通用选择/确认弹窗：resolve 选项原文、'__continue__'（按现有信息继续）或 null（取消）
 function openChoiceDialog({ title = '', message = '', options = [], continueLabel = '', showInput = true } = {}) {
   return new Promise((resolve) => {
     if (!el.choiceModal) { resolve('__continue__'); return; }
+    choiceMode = 'choice';
     choiceResolve = resolve;
     el.choiceTitle.textContent = title || T('approvalTitle');
     el.choiceMessage.textContent = message || '';
@@ -5493,6 +5504,7 @@ function openChoiceDialog({ title = '', message = '', options = [], continueLabe
     if (el.choiceContinue) el.choiceContinue.textContent = continueLabel || T('choiceContinue');
     if (el.choiceInput) el.choiceInput.style.display = showInput ? '' : 'none';
     if (el.choiceOtherLabel) el.choiceOtherLabel.style.display = showInput ? '' : 'none';
+    if (el.choiceFields) { el.choiceFields.innerHTML = ''; el.choiceFields.classList.add('hidden'); }
     el.choiceOptions.innerHTML = '';
     (options || []).forEach((opt) => {
       const b = document.createElement('button');
@@ -5508,13 +5520,84 @@ function openChoiceDialog({ title = '', message = '', options = [], continueLabe
     setTimeout(() => { if (el.choiceInput && el.choiceInput.style.display !== 'none') el.choiceInput.focus(); }, 0);
   });
 }
+
+// 缺参结构化表单：逐字段独立填写（短框/长文本域），resolve {字段: 值}；取消 resolve null
+function openMissingArgsDialog({ title = '', message = '', fields = [] }) {
+  return new Promise((resolve) => {
+    if (!el.choiceModal) { resolve({ values: {} }); return; }
+    choiceMode = 'missing';
+    missingArgsResolve = resolve;
+    missingFieldInputs = [];
+    el.choiceTitle.textContent = title || T('approvalTitle');
+    el.choiceMessage.textContent = message || '';
+    el.choiceMessage.style.display = message ? '' : 'none';
+    if (el.choiceContinue) el.choiceContinue.textContent = T('missingArgsSubmit');
+    if (el.choiceInput) el.choiceInput.style.display = 'none';
+    if (el.choiceOtherLabel) el.choiceOtherLabel.style.display = 'none';
+    el.choiceOptions.innerHTML = '';
+    el.choiceOptions.style.display = 'none';
+    el.choiceFields.innerHTML = '';
+
+    fields.forEach((f) => {
+      const row = document.createElement('div');
+      row.className = 'choice-field';
+      const head = document.createElement('div');
+      head.className = 'choice-field-head';
+      const name = document.createElement('span');
+      name.className = 'choice-field-name';
+      name.textContent = f.name;
+      const type = document.createElement('span');
+      type.className = 'choice-field-type';
+      type.textContent = f.type || 'string';
+      head.appendChild(name);
+      head.appendChild(type);
+      row.appendChild(head);
+      if (f.description) {
+        const desc = document.createElement('div');
+        desc.className = 'choice-field-desc';
+        desc.textContent = f.description;
+        row.appendChild(desc);
+      }
+      const long = /content|text|body|description|query|prompt|message|detail/i.test(f.name) || f.type === 'long';
+      const ctrl = document.createElement(long ? 'textarea' : 'input');
+      ctrl.dataset.name = f.name;
+      ctrl.autocomplete = 'off';
+      ctrl.spellcheck = false;
+      if (long) ctrl.rows = 4;
+      row.appendChild(ctrl);
+      el.choiceFields.appendChild(row);
+      missingFieldInputs.push(ctrl);
+    });
+    el.choiceFields.classList.remove('hidden');
+    missingFieldInputs.forEach((ctrl) => {
+      ctrl.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); closeMissingArgsDialog(null); }
+        else if (e.key === 'Enter' && ctrl.tagName === 'INPUT') { e.preventDefault(); submitChoiceContinue(); }
+      });
+    });
+    el.choiceModal.classList.remove('hidden');
+    setTimeout(() => { const first = missingFieldInputs[0]; if (first) first.focus(); }, 0);
+  });
+}
+
 function submitChoiceContinue() {
+  if (choiceMode === 'missing') {
+    const values = {};
+    missingFieldInputs.forEach((c) => { values[c.dataset.name] = c.value.trim(); });
+    closeMissingArgsDialog(values);
+    return;
+  }
   const custom = el.choiceInput ? el.choiceInput.value.trim() : '';
   closeChoiceDialog(custom || '__continue__');
 }
 function closeChoiceDialog(result) {
   if (el.choiceModal) el.choiceModal.classList.add('hidden');
+  if (choiceMode === 'missing') { closeMissingArgsDialog(null); return; }
   if (choiceResolve) { const fn = choiceResolve; choiceResolve = null; fn(result); }
+}
+function closeMissingArgsDialog(values) {
+  if (el.choiceModal) el.choiceModal.classList.add('hidden');
+  if (missingArgsResolve) { const fn = missingArgsResolve; missingArgsResolve = null; fn(values); }
 }
 
 let pendingUpdate = null;

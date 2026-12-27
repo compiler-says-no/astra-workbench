@@ -112,7 +112,11 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'fallbackDocSaved', 'fallbackNoContent', 'fallbackGoalTitle', 'fallbackContextTitle', 'fallbackContextEmpty',
     'truncatedPush', 'dumpPush',
     'missingArgsPrompt', 'missingArgsNeed', 'missingArgsContinue', 'userSupplement',
+    'missingArgsSubmit', 'missingArgsNone', 'missingArgsFeed',
   ];
+  ok(appJs.includes('openMissingArgsDialog'), '缺参走结构化表单逐字段填写');
+  ok(appJs.includes('missingArgsFeed'), '缺参补充结构化喂回模型');
+  ok(/conv\.messages\.push\(\{\s*id: uid\('m'\),\s*role: 'user'/.test(appJs), '用户补充作为消息回灌下一轮');
   for (const k of requiredKeys) {
     const hits = i18n.split(k + ':').length - 1;
     ok(hits >= 2, `i18n 键 ${k} 中英成对（${hits}）`);
