@@ -235,6 +235,7 @@ const WEAK_INTERACT_TOOLS = new Set([
 ]);
 
 // 工具族归属：按当前意图 + 历史已用族按需下发，避免一次性把全部能力塞给模型
+// 工具族归属仅用于诊断分组；首轮下发按单工具绑定，不按整族放开（见下方 intentToolBlocked）
 const TOOL_FAMILY = {
   read_file: 'file', write_file: 'file', edit_file: 'file', list_dir: 'file', search_files: 'file', grep_content: 'file',
   run_command: 'terminal', run_script: 'terminal',
@@ -252,16 +253,6 @@ const TOOL_FAMILY = {
   acp_list: 'acp', acp_start: 'acp', acp_prompt: 'acp', acp_progress: 'acp', acp_cancel: 'acp',
   overlay_highlight: 'overlay', overlay_circle: 'overlay', overlay_rectangle: 'overlay', overlay_arrow: 'overlay', overlay_text: 'overlay', overlay_spotlight: 'overlay', overlay_clear: 'overlay',
   transfer_data: 'transfer',
-};
-// 常驻高频族：任何意图下都随基础工具下发，不参与意图收紧
-const ALWAYS_FAMILIES = new Set(['file', 'terminal']);
-// 各意图期望优先用到的族（其余族待模型实际用到后回流，避免首轮清单过长）
-const INTENT_FAMILIES = {
-  doc_create: ['doc_write'],
-  doc_read: ['doc_read'],
-  research: ['web'],
-  code_edit: ['file', 'terminal'],
-  desktop: ['screen'],
 };
 
 // 本地接口（本机 LM Studio / Ollama 等）默认按弱模型保守降级：未手动覆盖前不开视觉 / 复杂编排
@@ -320,20 +311,19 @@ function toolBlockReason(profile, name) {
   return null;
 }
 
-// 会话历史已实际调用过的工具族：后续轮次回流，避免中途断掉已在用的能力
-function usedFamilies(conv) {
+// 会话历史已实际调用过的具体工具：后续轮次回流，只回流真正用过的那几个，不整族放开
+function usedTools(conv) {
   const set = new Set();
   for (const m of (conv && conv.messages) || []) {
-    if (m.role === 'tool' && m.name && TOOL_FAMILY[m.name]) set.add(TOOL_FAMILY[m.name]);
+    if (m.role === 'tool' && m.name) set.add(m.name);
   }
   return set;
 }
 
-// 意图族闸门：非常驻族，当前意图与历史已用都未覆盖时，本轮不下发
-function intentFamilyBlocked(name, intentFams, usedFams) {
-  const fam = TOOL_FAMILY[name];
-  if (!fam || ALWAYS_FAMILIES.has(fam)) return false;
-  if (intentFams.has(fam) || usedFams.has(fam)) return false;
+// 意图单工具闸门：除常驻基础工具外，只放行当前意图点名的工具或历史已用过的工具；不按整族放开
+function intentToolBlocked(name, intentSet, usedToolsSet) {
+  if (BASE_TOOLS.has(name)) return false;
+  if (intentSet.has(name) || usedToolsSet.has(name)) return false;
   return true;
 }
 
@@ -1494,6 +1484,8 @@ const SKILL_GROUP_META = [
 const BASE_TOOLS = new Set([
   'wait', 'set_goal', 'inspect_runtime', 'run_tool_batch', 'undo_file', 'list_backups',
   'agent_context', 'working_context', 'project_analyze', 'run_skill', 'update_todos',
+  // 常驻浏览 / 读：开场先看目录、读文件；写改与终端由意图或历史已用工具按需回流
+  'list_dir', 'read_file', 'search_files', 'grep_content',
 ]);
 
 const TOOL_GROUP = new Map();
@@ -3048,11 +3040,10 @@ async function runAgent(conv) {
         ? [...new Set(intent.intents.flatMap((k) => INTENT_TOOL_FAMILY[k] || []))]
         : [];
       const intentSet = new Set(intentRequired);
-      const intentFams = new Set((intent ? intent.intents.flatMap((k) => INTENT_FAMILIES[k] || []) : []));
-      const usedFams = usedFamilies(conv);
+      const usedToolsSet = usedTools(conv);
       function shouldIssue(name) {
         let reason = toolBlockReason(profile, name);
-        if (!reason && intentFamilyBlocked(name, intentFams, usedFams)) reason = 'intent';
+        if (!reason && intentToolBlocked(name, intentSet, usedToolsSet)) reason = 'intent';
         if (!reason) return true;
         // 意图必需工具：仅当被技能组 / 意图族闸门关闭时补回；只读权限 / 极简模式 / 模型能力不足 / MCP 闸门仍尊重，不绕过
         if (intentSet.has(name) && (reason === 'skill' || reason === 'intent') && toolsForPermission(name) && toolsForModel(profile, name) && !mcpDisabled(name)) return true;

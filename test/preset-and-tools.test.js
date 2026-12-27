@@ -64,17 +64,17 @@ function read(p) { return fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
   ok(styleCss.includes('.recipe-bar'), '配方工具条样式存在');
   ok(appJs.includes('RECIPE_KEY') && appJs.includes('RECIPE_SETTING_FIELDS'), '配方存储键与可打包字段常量存在');
 
-  // ---- 工具下发按需收敛：族归类 / 意图族闸门 / 本地弱模型降级 ----
-  for (const fn of ['TOOL_FAMILY', 'INTENT_FAMILIES', 'usedFamilies', 'intentFamilyBlocked', 'WEAK_INTERACT_TOOLS', 'isLocalEndpoint']) {
-    ok(appJs.includes(fn), `app.js 含工具收敛结构：${fn}`);
+  // ---- 工具按需下发：客户端按阶段动态选（常驻浏览读 + 意图动作包 + 历史回流），不整族放开 ----
+  for (const fn of ['TOOL_FAMILY', 'usedTools', 'intentToolBlocked', 'WEAK_INTERACT_TOOLS', 'isLocalEndpoint', 'BASE_TOOLS']) {
+    ok(appJs.includes(fn), `app.js 含工具按需下发结构：${fn}`);
   }
   ok(appJs.includes('!isLocalEndpoint(p)'), '本地接口未显式设置时默认按弱模型降级');
   const i18nJs = read('public/i18n.js');
   ok(i18nJs.includes('blockReasonIntent'), '裁剪原因「非当前任务所需」已接入 i18n');
-  // 本地弱模型裁掉重型交互族；纯文本去视觉；常驻高频族不参与意图收紧
+  // 本地弱模型裁掉重型交互族；纯文本去视觉；常驻浏览读工具不参与意图收紧
   ok(appJs.includes('WEAK_INTERACT_TOOLS.has(name)'), '弱模型裁掉浏览器/窗口重型交互族');
-  ok(appJs.includes("ALWAYS_FAMILIES.has(fam)"), '文件/终端高频族常驻不收紧');
-  ok(appJs.includes("doc_create: ['doc_write']") && appJs.includes("doc_read: ['doc_read']"), '文档生成/读取按意图分族下发');
+  ok(appJs.includes('BASE_TOOLS.has(name)'), '常驻基础工具（含浏览读）不参与意图闸门收紧');
+  ok(appJs.includes("doc_create: ['create_document']") && appJs.includes("research: ['web_search', 'web_fetch']"), '按意图给对应动作工具，不整族放开');
   ok(/'update_todos'/.test(appJs.match(/const BASE_TOOLS = new Set\(\[([\s\S]*?)\]\)/)[1]), 'update_todos 编排元工具常驻下发');
 
   console.log(`\n本轮 Preset / 文档 / 专用工具 / 屏幕控制测试全部通过（${passed} 项）`);
