@@ -328,6 +328,18 @@ global.fetch = async (url, options) => {
   assert.strictEqual(await providers.copilot.whoAmI(''), null, '空令牌直接返回 null');
   console.log('  ✓ 多账户：GitHub 账户身份查询（whoAmI + 缓存 + 空令牌）');
 
+  // 配额 / 鉴权 / 限流类错误：不再继续兜底切换到其他账号
+  const Q = providers._internal.isQuotaError;
+  assert.ok(Q({ status: 402, message: '余额不足' }));
+  assert.ok(Q({ status: 403, message: 'Forbidden' }));
+  assert.ok(Q({ status: 429, message: 'rate limit' }));
+  assert.ok(Q({ status: 401, message: 'unauthorized' }));
+  assert.ok(Q({ message: '余额不足或无可用资源包,请充值' }));
+  assert.ok(Q({ message: 'insufficient balance' }));
+  assert.strictEqual(Q({ status: 500, message: 'internal error' }), false);
+  assert.strictEqual(Q({ message: '请求超时，请检查网络' }), false);
+  console.log('  ✓ 配额/鉴权/限流错误识别为不可切换');
+
   console.log('Copilot 官方授权测试全部通过');
 })().catch((err) => {
   console.error('FAILED:', err);

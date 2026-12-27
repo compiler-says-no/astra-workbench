@@ -269,6 +269,15 @@ function isLocalEndpoint(p) {
   return /^(https?:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0|::1)(:\d+)?(\/|$)/i.test(String(p && p.baseUrl || ''));
 }
 
+// 配额 / 鉴权 / 限流类错误：换其他账号也多为同类问题，不再继续自动兜底切换
+function isQuotaErr(err) {
+  if (!err) return false;
+  const s = Number(err.status);
+  if (s === 401 || s === 402 || s === 403 || s === 429) return true;
+  const msg = String(err.message || '').toLowerCase();
+  return /余额|资源包|充值|额度|欠费|套餐|quota|balance|insufficient|credit|billing|rate limit|限流|用量超限|exceeded your current quota|forbidden|unauthorized/.test(msg);
+}
+
 // 按当前模型能力裁剪：不支持函数调用则不下发工具；纯文本去视觉/桌面；弱模型去复杂编排与重型交互
 function toolsForModel(profile, name) {
   if (!profile) return true;
@@ -644,6 +653,7 @@ const el = {
   pfPriceOut: $('pfPriceOut'),
   setLightProfile: $('setLightProfile'),
   setAutoModelRouting: $('setAutoModelRouting'),
+  setFallbackToCloud: $('setFallbackToCloud'),
   setEffort: $('setEffort'),
   setTaskTimeLimit: $('setTaskTimeLimit'),
   setTaskCostLimit: $('setTaskCostLimit'),
@@ -826,6 +836,8 @@ function defaultState() {
       cmdBlacklist: '',
       cmdWhitelist: '',
       lightProfileId: '',
+      // 主模型失败时是否自动切换到其他已配 Key 的云端账号；默认关，本地失败就停下提示，不擅自跳扣费账号
+      fallbackToCloud: false,
       recentWorkspaces: [],
       disabledSkills: [],
       selectedSkills: [],
@@ -2285,7 +2297,9 @@ async function streamChat(payload, onText, signal) {
           } else if (ev.type === 'done') {
             final = ev;
           } else if (ev.type === 'error') {
-            throw new Error(ev.error || T('errModelReturn'));
+            const e = new Error(ev.error || T('errModelReturn'));
+            e.status = ev.status || null;
+            throw e;
           }
         }
       }
@@ -3071,17 +3085,21 @@ async function runAgent(conv) {
       conv.messages.push(assistantMsg);
       if (conv.id === state.activeConversationId) renderChat();
 
-      // 主模型失败时，自动按顺序尝试其他已配置 Key（或本地接口）的模型
+      // 主模型失败时是否尝试其他候选；默认不自动切云端，避免本地失败被跳到扣费账号
+      const allowFallback = state.settings.fallbackToCloud === true;
       const candidates = [profile];
-      for (const p of state.profiles) {
-        if (candidates.length >= 3) break;
-        if (!p || !profile || p.id === profile.id) continue;
-        if (p.apiKey || /^https?:\/\/(localhost|127\.0\.0\.1)/.test(p.baseUrl || '')) candidates.push(p);
+      if (allowFallback) {
+        for (const p of state.profiles) {
+          if (candidates.length >= 3) break;
+          if (!p || !profile || p.id === profile.id) continue;
+          if (p.apiKey || isLocalEndpoint(p)) candidates.push(p);
+        }
       }
 
       let data = null;
       let acc = '';
       let lastErr = null;
+      let failedCand = null;
       let aborted = false;
       for (let ci = 0; ci < candidates.length; ci++) {
         const cand = candidates[ci];
@@ -3128,6 +3146,9 @@ async function runAgent(conv) {
             break;
           }
           lastErr = err;
+          failedCand = cand;
+          // 配额 / 鉴权 / 限流类错误：换其他账号也多为同类问题，直接停下不再兜底切换
+          if (isQuotaErr(err)) break;
         }
       }
 
@@ -3144,7 +3165,10 @@ async function runAgent(conv) {
         assistantMsg.streaming = false;
         assistantMsg.error = true;
         const err = lastErr || new Error(T('unknownError'));
-        assistantMsg.content = (acc ? acc + '\n\n' : '') + '⚠️ ' + T('requestFail', { err: err.message || err });
+        const channelName = failedCand ? `${failedCand.name || ''}${failedCand.model ? ' · ' + failedCand.model : ''}` : '';
+        assistantMsg.providerName = channelName || null;
+        const channelLine = channelName ? T('failChannel', { name: channelName }) : '';
+        assistantMsg.content = (acc ? acc + '\n\n' : '') + '⚠️ ' + T('requestFail', { err: err.message || err }) + (channelLine ? '\n' + channelLine : '');
         conv.paused = true;
         conv.updatedAt = Date.now();
         save();
@@ -4807,6 +4831,7 @@ function openSettings() {
   if (el.setTaskTimeLimit) el.setTaskTimeLimit.value = state.settings.taskTimeLimitSec || 600;
   if (el.setTaskCostLimit) el.setTaskCostLimit.value = state.settings.taskCostLimit == null ? 0 : state.settings.taskCostLimit;
   if (el.setAutoModelRouting) el.setAutoModelRouting.checked = state.settings.autoModelRouting !== false;
+  if (el.setFallbackToCloud) el.setFallbackToCloud.checked = state.settings.fallbackToCloud === true;
   const curTheme = THEMES.includes(state.settings.theme) ? state.settings.theme : 'dark';
   const themeSel = document.getElementById('setTheme');
   if (themeSel) {
@@ -6237,6 +6262,7 @@ function bindEvents() {
     state.settings.taskTimeLimitSec = Math.min(7200, Math.max(30, Number(el.setTaskTimeLimit && el.setTaskTimeLimit.value) || 600));
     state.settings.taskCostLimit = Math.max(0, Number(el.setTaskCostLimit && el.setTaskCostLimit.value) || 0);
     state.settings.autoModelRouting = el.setAutoModelRouting ? el.setAutoModelRouting.checked : true;
+    state.settings.fallbackToCloud = el.setFallbackToCloud ? el.setFallbackToCloud.checked : false;
     const themeSel = document.getElementById('setTheme');
     applyTheme(themeSel ? themeSel.value : state.settings.theme);
     state.settings.compressChars = Math.min(500000, Math.max(8000, Number(el.setCompressChars.value) || 60000));

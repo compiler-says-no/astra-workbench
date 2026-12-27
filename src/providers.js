@@ -54,6 +54,18 @@ function extractErrorMessage(raw, status) {
   }
 }
 
+/**
+ * 配额 / 鉴权 / 限流类错误：这类问题换其他账号也多半是同类问题或属账号自身状态，
+ * 不应继续自动兜底切换到下一个模型。
+ */
+function isQuotaError(err) {
+  if (!err) return false;
+  const s = Number(err.status);
+  if (s === 401 || s === 402 || s === 403 || s === 429) return true;
+  const msg = String(err.message || '').toLowerCase();
+  return /余额|资源包|充值|额度|欠费|套餐|quota|balance|insufficient|credit|billing|rate limit|限流|用量超限|exceeded your current quota|forbidden|unauthorized/.test(msg);
+}
+
 async function requestJson(url, options, timeoutMs) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs || 180000);
@@ -75,7 +87,7 @@ async function requestJson(url, options, timeoutMs) {
   } catch (_) {
     data = null;
   }
-  if (!res.ok) throw new Error(extractErrorMessage(raw, res.status));
+  if (!res.ok) { const e = new Error(extractErrorMessage(raw, res.status)); e.status = res.status; throw e; }
   if (!data) throw new Error('模型返回了无法解析的内容');
   return data;
 }
@@ -107,7 +119,9 @@ async function streamRequest(url, options, timeoutMs, onLine, signal) {
     }
     if (!res.ok) {
       const raw = await res.text();
-      throw new Error(extractErrorMessage(raw, res.status));
+      const e = new Error(extractErrorMessage(raw, res.status));
+      e.status = res.status;
+      throw e;
     }
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('text/event-stream')) {
@@ -1222,6 +1236,7 @@ module.exports = {
     usesCopilotResponsesApi,
     isResponsesEndpointError,
     isVisionDisabledError,
+    isQuotaError,
     copilotVisionDisabled,
     markCopilotVisionDisabled,
     toCopilotResponsesInput,

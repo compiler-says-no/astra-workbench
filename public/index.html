@@ -399,6 +399,9 @@
               <label class="check" style="align-self: end">
                 <input id="setAutoModelRouting" type="checkbox" /><span data-i18n="autoRouting">按能力自动选择合适模型；当前模型不支持任务能力时自动切换</span>
               </label>
+              <label class="check full" style="margin-top: 8px">
+                <input id="setFallbackToCloud" type="checkbox" /><span data-i18n="fallbackCloud">主模型失败时自动切换到其他已配 Key 的云端账号；关闭则本地失败就停下提示，不擅自跳转扣费账号</span>
+              </label>
             </div>
             <div class="role-route-box">
               <div class="sec-title"><span data-i18n="roleTitle">角色路由</span> <span class="sec-sub" data-i18n="roleSub">把一次操作拆成五个角色；默认路径走本地规则，不额外烧 token</span></div>

@@ -967,7 +967,7 @@ const server = http.createServer(async (req, res) => {
         });
       } catch (err) {
         noteModelError(err);
-        send({ type: 'error', error: err.message || String(err) });
+        send({ type: 'error', error: err.message || String(err), status: err.status || null });
       }
       if (!closed) {
         try {
