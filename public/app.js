@@ -3145,7 +3145,38 @@ async function runAgent(conv) {
       roundUsed = round;
       if (conv.aborted) break;
       const budgetReason = pauseForBudget(conv, runStats);
-      if (budgetReason) { runStats.stopReason = budgetReason; loopStopped = true; break; }
+      if (budgetReason) {
+        const choice = await openChoiceDialog({
+          title: T('budgetPauseTitle'),
+          message: T('budgetPauseMsg', { reason: budgetReason }),
+          options: [
+            { label: T('budgetContinue'), value: 'continue' },
+            { label: T('budgetSummary'), value: 'summary' },
+            { label: T('budgetStop'), value: 'stop' },
+          ],
+          showInput: false,
+          hidePrimary: true,
+        });
+        if (choice === 'continue') {
+          // 继续：重置本轮计时避免下一轮立即再触顶；成本累计不重置，成本到顶仍会再拦
+          runStats.startedAt = Date.now();
+        } else if (choice === 'summary') {
+          conv.paused = true;
+          runStats.stopReason = budgetReason;
+          loopStopped = true;
+          break;
+        } else if (choice === 'stop') {
+          conv.aborted = true;
+          runStats.stopReason = budgetReason;
+          loopStopped = true;
+          break;
+        } else { // 取消（null）：同样中止会话
+          conv.aborted = true;
+          runStats.stopReason = budgetReason;
+          loopStopped = true;
+          break;
+        }
+      }
       conv.phase = round === 0 ? T('thinking') : T('roundThinking', { round: round + 1 });
       if (conv.id === state.activeConversationId) renderChat();
       try {
@@ -5493,7 +5524,7 @@ let choiceMode = 'choice'; // 'choice' 通用选择/确认；'missing' 缺参结
 let missingArgsResolve = null;
 let missingFieldInputs = [];
 // 通用选择/确认弹窗：resolve 选项原文、'__continue__'（按现有信息继续）或 null（取消）
-function openChoiceDialog({ title = '', message = '', options = [], continueLabel = '', showInput = true } = {}) {
+function openChoiceDialog({ title = '', message = '', options = [], continueLabel = '', showInput = true, hidePrimary = false } = {}) {
   return new Promise((resolve) => {
     if (!el.choiceModal) { resolve('__continue__'); return; }
     choiceMode = 'choice';
@@ -5501,7 +5532,10 @@ function openChoiceDialog({ title = '', message = '', options = [], continueLabe
     el.choiceTitle.textContent = title || T('approvalTitle');
     el.choiceMessage.textContent = message || '';
     el.choiceMessage.style.display = message ? '' : 'none';
-    if (el.choiceContinue) el.choiceContinue.textContent = continueLabel || T('choiceContinue');
+    if (el.choiceContinue) {
+      el.choiceContinue.textContent = continueLabel || T('choiceContinue');
+      el.choiceContinue.style.display = hidePrimary ? 'none' : '';
+    }
     if (el.choiceInput) el.choiceInput.style.display = showInput ? '' : 'none';
     if (el.choiceOtherLabel) el.choiceOtherLabel.style.display = showInput ? '' : 'none';
     if (el.choiceFields) { el.choiceFields.innerHTML = ''; el.choiceFields.classList.add('hidden'); }

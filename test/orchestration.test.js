@@ -113,7 +113,9 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'truncatedPush', 'dumpPush',
     'missingArgsPrompt', 'missingArgsNeed', 'missingArgsContinue', 'userSupplement',
     'missingArgsSubmit', 'missingArgsNone', 'missingArgsFeed',
+    'budgetPauseTitle', 'budgetPauseMsg', 'budgetContinue', 'budgetSummary', 'budgetStop',
   ];
+  ok(/choice === 'continue'[\s\S]*choice === 'summary'[\s\S]*choice === 'stop'/.test(appJs), '预算暂停三选一：继续/总结/停止分支齐全');
   ok(appJs.includes('openMissingArgsDialog'), '缺参走结构化表单逐字段填写');
   ok(appJs.includes('missingArgsFeed'), '缺参补充结构化喂回模型');
   ok(/conv\.messages\.push\(\{\s*id: uid\('m'\),\s*role: 'user'/.test(appJs), '用户补充作为消息回灌下一轮');
