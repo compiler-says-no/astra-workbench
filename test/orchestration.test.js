@@ -100,6 +100,10 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes('ITEM_RE'), '选项编号只认行首列表项');
   ok(appJs.includes('ANCHOR_RE'), '选项提取带选择语境门禁');
   ok(appJs.includes('inContext'), '选项按整组语境判定，不逐条拆散');
+  ok(appJs.includes('function extractQuestion'), '确认弹框正文聚焦到反问句');
+  ok(toolsJs.includes("name: 'ask_user'"), '后端注册 ask_user 征询工具');
+  ok(appJs.includes('runAskUser(toolMsg.args)'), '前端拦截 ask_user 直接弹框收集选择');
+  ok(appJs.includes("'ask_user'"), 'ask_user 进常驻基础工具不被裁掉');
   const i18n = read('public/i18n.js');
   const requiredKeys = [
     'autoResumePass', 'verifyGapTitle', 'verifyGapAdvice', 'autoResumeLabel',
@@ -113,6 +117,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
     'truncatedPush', 'dumpPush',
     'missingArgsPrompt', 'missingArgsNeed', 'missingArgsContinue', 'userSupplement',
     'missingArgsSubmit', 'missingArgsNone', 'missingArgsFeed',
+    'askUserContinue',
     'budgetPauseTitle', 'budgetPauseMsg', 'budgetContinue', 'budgetSummary', 'budgetStop',
   ];
   ok(/choice === 'continue'[\s\S]*choice === 'summary'[\s\S]*choice === 'stop'/.test(appJs), '预算暂停三选一：继续/总结/停止分支齐全');

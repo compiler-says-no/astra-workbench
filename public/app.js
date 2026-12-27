@@ -103,6 +103,7 @@ const TOOL_LABELS = {
   browser_read: { zh: '读取网页内容', en: 'Read webpage' },
   update_todos: { zh: '更新任务清单', en: 'Update checklist' },
   set_goal: { zh: '设置任务目标', en: 'Set goal' },
+  ask_user: { zh: '征询用户选择', en: 'Ask user' },
   inspect_runtime: { zh: '查看运行环境', en: 'Inspect runtime' },
   undo_file: { zh: '撤销文件修改', en: 'Undo file change' },
   list_backups: { zh: '查看文件备份', en: 'List backups' },
@@ -439,6 +440,7 @@ const BASE_SYSTEM_PROMPT = `你是「Astra 工作台」，一个运行在用户�
 0. 先判断消息性质：纯聊天、提问、征求意见或讨论想法时，直接用文字回答；需要查资料、改文件、执行命令、操作电脑或生成文档时，主动调用工具完成。是否列任务清单按任务复杂度决定，多步骤再拆；吃不准是否该动手时，先用一句话确认。
 1. 接到明确的执行任务先理解目标，需要动手的操作直接调用工具去完成，不要只停留在给建议。
 1.5 开工前先核对完成标准：要产出文档/报告/方案/表格或改动代码时，若用户没说清主题、依据素材、范围或产物体裁/格式，先用一两个简短问题补齐（例如需要哪种文件、参考哪些素材、改哪个范围），确认后再动手；标准已经明确就直接执行，不要为问而问、把反问当成拖延。
+1.6 需要用户在多个方案间选择，或确认关键决策（文件命名、体裁、章节、范围、是否覆盖等）时，调用 ask_user 工具：问题写进 question，并列方案写进 options；不要在正文里用编号罗列反问。用户点选或补充后，选择结果会返回给你，再据此继续。
 2. 多步骤的复杂任务，先用 update_todos 列出任务清单（并把当前步骤标成 in_progress），每完成一步就更新清单，方便用户看到进度。
 3. 修改文件或执行有副作用的命令前，先用 list_dir / read_file 了解现状；如果改坏了可以用 undo_file 还原最近一次修改，list_backups 可查看可还原的快照。
 4. 路径可以写绝对路径，也可以写相对工作目录的路径；注意当前操作系统的路径写法。
@@ -1582,7 +1584,7 @@ const SKILL_GROUP_META = [
 // 常驻基础工具：任何模式 / 权限下都随 Agent 循环下发，不进技能面板开关
 const BASE_TOOLS = new Set([
   'wait', 'set_goal', 'inspect_runtime', 'run_tool_batch', 'undo_file', 'list_backups',
-  'agent_context', 'working_context', 'project_analyze', 'run_skill', 'update_todos',
+  'agent_context', 'working_context', 'project_analyze', 'run_skill', 'update_todos', 'ask_user',
   // 常驻浏览 / 读：开场先看目录、读文件；写改与终端由意图或历史已用工具按需回流
   'list_dir', 'read_file', 'search_files', 'grep_content',
 ]);
@@ -3058,7 +3060,7 @@ async function fallbackSaveDocument(conv, intent, ws, runStats) {
 }
 
 // 规划/状态回写类元工具：只更新清单或目标，不产生外部结果，不计入“执行成功证据”
-const PLANNING_TOOLS = new Set(['update_todos', 'set_goal']);
+const PLANNING_TOOLS = new Set(['update_todos', 'set_goal', 'ask_user']);
 
 // 证据复核（P0-2）：本轮没有任何成功工具调用时，不采信模型回写的「已完成」待办，
 // 降级回待办，避免步骤假装做完；纯问答（chat）意图不强制工具证据。
@@ -3350,7 +3352,7 @@ async function runAgent(conv) {
         // 征询确认 / 方案选择：弹框让用户点选，不替用户拍板、也不自动把内容发出去
         if (ask) {
           const opts = parseChoiceOptions(assistantMsg.content);
-          const question = String(assistantMsg.content || '').replace(/`[a-z_]+`/g, '').trim().slice(0, 260);
+          const question = extractQuestion(assistantMsg.content);
           const choice = await openChoiceDialog({ title: T('approvalTitle'), message: question, options: opts });
           if (choice === null) {
             conv.aborted = true;
@@ -3462,10 +3464,14 @@ async function runAgent(conv) {
         if (conv.id === state.activeConversationId) renderChat();
 
         try {
-          let r =
-            toolMsg.name === 'spawn_subagents'
-              ? await runSubagents(toolMsg.args, activeProfile())
-              : await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: decision === true });
+          let r;
+          if (toolMsg.name === 'ask_user') {
+            r = await runAskUser(toolMsg.args);
+          } else if (toolMsg.name === 'spawn_subagents') {
+            r = await runSubagents(toolMsg.args, activeProfile());
+          } else {
+            r = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: decision === true });
+          }
           if (r.code === 'CONFIRMATION_REQUIRED') {
             const reason = r.details && r.details.confirmation && r.details.confirmation.reason || T('highRiskReason');
             const choice = await openChoiceDialog({ title: T('approvalTitle'), message: `${reason}（${toolMsg.name}）`, options: [], continueLabel: T('approve'), showInput: false });
@@ -3533,6 +3539,11 @@ async function runAgent(conv) {
               conv._artifactPaths = Array.isArray(conv._artifactPaths) ? conv._artifactPaths : [];
               if (!conv._artifactPaths.some((p) => (typeof p === 'string' ? p === r.path : p.path === r.path))) {
                 conv._artifactPaths.push({ path: r.path, fallback: false, ts: Date.now() });
+              }
+              // 产物已交付：骨架兜底待办随产物一并收口；模型自建清单保留其回写状态，不替它勾
+              if (conv._todosSkeleton && Array.isArray(conv.todos)) {
+                conv.todos = conv.todos.map((t) => ({ ...t, status: 'completed' }));
+                delete conv._todosSkeleton;
               }
             }
           }
@@ -5471,6 +5482,18 @@ function closePromptDialog(result) {
 
 // 从模型回复里提取方案选项：支持 1. / 1、 / 1) / （1） / ① / 方案一；兼容 markdown 两列表格
 // 注意：不识别裸字母编号，避免 Node.js、package.json 等英文词/文件名被误切成选项
+// 确认/选择弹框的正文聚焦：去掉 markdown 反引号与铺垫叙述，优先取模型真正反问的那句话（含问号的末句），
+// 避免把整段计划叙述复述进弹框；无问号时退回最后一句。
+function extractQuestion(text) {
+  const t = String(text || '').replace(/`/g, '').trim();
+  if (!t) return '';
+  const sentences = t.split(/[\n。！!]/).map((s) => s.trim()).filter(Boolean);
+  if (!sentences.length) return t.slice(0, 260);
+  const q = [...sentences].reverse().find((s) => /[?？]/.test(s));
+  const picked = q || sentences[sentences.length - 1];
+  return picked.replace(/\s+/g, ' ').trim().slice(0, 260);
+}
+
 function parseChoiceOptions(text) {
   // 选项识别靠结构信号，不靠字数阈值：
   // ① 编号必须在行首（列表项），不在英文词/文件名中间切分；
@@ -5523,6 +5546,17 @@ let choiceResolve = null;
 let choiceMode = 'choice'; // 'choice' 通用选择/确认；'missing' 缺参结构化表单
 let missingArgsResolve = null;
 let missingFieldInputs = [];
+// 征询类工具：前端拦截后直接弹框收集用户选择，不向后端发起执行
+async function runAskUser(args) {
+  const question = String((args && args.question) || '').trim();
+  const options = Array.isArray(args && args.options)
+    ? args.options.map((o) => String(o)).filter(Boolean)
+    : [];
+  const choice = await openChoiceDialog({ title: T('approvalTitle'), message: question, options, showInput: true });
+  if (choice === null) return { error: T('userStopped') };
+  return { result: choice === '__continue__' ? T('askUserContinue') : String(choice) };
+}
+
 // 通用选择/确认弹窗：resolve 选项原文、'__continue__'（按现有信息继续）或 null（取消）
 function openChoiceDialog({ title = '', message = '', options = [], continueLabel = '', showInput = true, hidePrimary = false } = {}) {
   return new Promise((resolve) => {

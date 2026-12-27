@@ -408,6 +408,19 @@ const TOOLS = [
     },
   },
   {
+    name: 'ask_user',
+    description: '需要用户在几个方案/选项之间做选择，或确认关键决策时调用。要问的问题写进 question，可选方案写进 options（字符串数组，每项一句话）；用户点选或自行补充后，选择结果会返回给你。不要在正文里用编号罗列反问，统一通过本工具征询。',
+    risky: false,
+    parameters: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: '需要用户确认或选择的问题，一句话说清背景与要拍板的点' },
+        options: { type: 'array', items: { type: 'string' }, description: '可选方案，每项一句话；没有并列方案、只做确认时可省略' },
+      },
+      required: ['question'],
+    },
+  },
+  {
     name: 'inspect_runtime',
     description: '查看当前运行时：已注册工具清单、已加载技能、操作系统与工作目录。只读取信息，不执行任何操作。创造模式用于了解当前可组合哪些能力。',
     risky: false,
@@ -1790,6 +1803,11 @@ async function executeTool(name, args, workspace) {
           result: `已记录任务目标：${goal.text}${goal.criteria ? `\n验收标准：${goal.criteria}` : ''}`,
           goal,
         };
+      }
+      case 'ask_user': {
+        // 征询类工具：前端拦截后直接弹框收集用户选择；此处为兜底，返回待选择结构
+        const options = Array.isArray(a.options) ? a.options.map((o) => String(o)).filter(Boolean) : [];
+        return { result: { awaiting: true, question: String(a.question || ''), options } };
       }
       case 'inspect_runtime': {
         const skillsList = skills.listSkills().map((s) => ({ name: s.name, title: s.title, description: s.description }));
