@@ -156,11 +156,47 @@ const SKELETON_TODO_KEYS = {
   desktop: ['todoSkelDesktop1', 'todoSkelDesktop2', 'todoSkelDesktop3'],
 };
 
-function buildSkeletonTodos(intent) {
+function buildSkeletonTodos(intent, text) {
   if (!intent || intent.primary === 'chat') return null;
+  if (intent.primary === 'doc_create') {
+    const tpl = matchDocTemplate(text);
+    if (tpl) return tpl.todos.map((k, i) => ({ content: T(k), status: i === 0 ? 'in_progress' : 'pending' }));
+  }
   const keys = SKELETON_TODO_KEYS[intent.primary];
   if (!keys) return null;
   return keys.map((k, i) => ({ content: T(k), status: i === 0 ? 'in_progress' : 'pending' }));
+}
+
+// 专业文档模板（P2）：按高频文档子类固化步骤骨架与验收检查清单，减少模型现场组织；未命中回退通用三阶段
+const DOC_TEMPLATES = [
+  {
+    key: 'table',
+    re: /(表格|报表|清单|汇总表|名录|台账|排班表|对照表|Excel|xlsx)/i,
+    todos: ['tplTable1', 'tplTable2', 'tplTable3', 'tplTable4'],
+    check: ['tplTableCheck1', 'tplTableCheck2'],
+  },
+  {
+    key: 'email',
+    re: /(邮件|通知|公告|发言稿|函|通知函|邀请函|致歉信)/i,
+    todos: ['tplEmail1', 'tplEmail2', 'tplEmail3', 'tplEmail4'],
+    check: ['tplEmailCheck1', 'tplEmailCheck2'],
+  },
+  {
+    key: 'report',
+    re: /(报告|分析|总结|调研|方案|简历|合同|说明书|讲稿|介绍书|产品文档)/i,
+    todos: ['tplReport1', 'tplReport2', 'tplReport3', 'tplReport4'],
+    check: ['tplReportCheck1', 'tplReportCheck2'],
+  },
+];
+
+function matchDocTemplate(text) {
+  const t = String(text || '');
+  return DOC_TEMPLATES.find((d) => d.re.test(t)) || null;
+}
+
+function templateChecklistText(tpl) {
+  if (!tpl) return '';
+  return tpl.check.map((k) => '- ' + T(k)).join('\n');
 }
 
 const PERM_LABELS = { view: 'permView', ask: 'permAsk', full: 'permFull' };
@@ -2051,6 +2087,14 @@ function buildSystemPrompt(conv) {
     : '';
   const detailGroups = Array.isArray(conv._loadedDetail) ? conv._loadedDetail : [];
   const detailCtx = detailGroups.map((g) => DETAIL_PROMPTS[g]).filter(Boolean).join('\n');
+  // 续跑进度（P1-2）：把未闭环待办与完成度注入上下文，恢复会话时模型无需从历史记录推断进度
+  const todoAll = Array.isArray(conv.todos) ? conv.todos : [];
+  const todoOpen = todoAll.filter((t) => t.status !== 'completed');
+  const todoCtx = todoAll.length
+    ? `\n\n[${T('todoCtxTitle')}]\n${T('todoCtxDone', { done: todoAll.length - todoOpen.length, total: todoAll.length })}\n${todoOpen
+        .map((t) => `- [${t.status === 'in_progress' ? T('todoCtxDoing') : T('todoCtxPending')}] ${t.content}`)
+        .join('\n')}`
+    : '';
   return (
     BASE_SYSTEM_PROMPT +
     (detailCtx || '') +
@@ -2061,6 +2105,7 @@ function buildSystemPrompt(conv) {
     intentHintText(intent) +
     gap +
     artCtx +
+    todoCtx +
     (mem ? `\n\n[项目记忆 AGENTS.md]\n${mem.slice(0, 12000)}` : '') +
     (window.AstraTaskContext && window.AstraTaskContext.hint() ? `\n\n[跨模式任务上下文]\n${window.AstraTaskContext.hint()}` : '') +
     (extra ? `\n\n[用户补充指令]\n${extra}` : '')
@@ -2442,7 +2487,7 @@ async function runSubagents(args, profile) {
     const title = String(task.title || T('subTaskTitle', { n: idx + 1 }));
     const role = task.role ? String(task.role).trim() : '';
     const baseSystem =
-      '你是一个只读子 Agent，负责独立调研用户交给你的子问题。你只能使用只读工具（读取文件、列目录、抓取网页、搜索、读取文档），不能修改本机或执行命令。请先收集足够信息，再用简洁的中文给出结论（400 字以内），保留关键文件路径或来源。';
+      '你是一个只读子 Agent，负责独立调研用户交给你的子问题。你只能使用只读工具（读取文件、列目录、抓取网页、搜索、读取文档），不能修改本机或执行命令。请先收集足够信息，再用中文给出结论，保留关键文件路径或来源。';
     const system = role ? `你扮演「${role}」角色，按该角色的职责视角完成子任务。${baseSystem}` : baseSystem;
     const messages = [{ role: 'user', content: String(task.prompt) }];
     try {
@@ -2522,7 +2567,7 @@ async function buildLocalProjectOverview(targetPath, ws) {
     try {
       const data = await postJson('/api/llm', {
         provider: prof,
-        system: '你是资深代码架构师。只根据扫描证据生成简洁中文项目分析：项目做什么、技术栈、真实入口、核心模块及依赖/调用关系、测试与 CI、Git 当前变更。不得编造未读到的实现；证据不足写“未展开”。控制在 1200 字内，不调用工具。',
+        system: '你是资深代码架构师。基于扫描证据归纳项目分析：项目做什么、技术栈、真实入口、核心模块及依赖/调用关系、测试与 CI、Git 当前变更。证据不足处标注“未展开”，不要编造未读到的实现；如需补充信息可再检索。',
         messages: [{ role: 'user', content: evidence.slice(0, 30000) }], tools: [],
       });
       if (data.text && String(data.text).trim()) return String(data.text).trim() + '\n\n> ' + T('projectScanNote');
@@ -2605,12 +2650,24 @@ function classifyToolError(msg) {
   const m = String(msg || '').toLowerCase();
   if (/权限|只读|拒绝|denied|forbidden|eacces|permission|not allowed|unauthorized|403/.test(m)) return 'permission';
   if (/缺少|不能为空|参数|不存在|未找到|enoent|enotdir|not found|missing|invalid argument|old_text|400/.test(m)) return 'args';
+  if (/忙|busy|占用|locked|eagain|429|rate|限流|too many|retry later/.test(m)) return 'busy';
   if (/超时|timeout|abort|timed out|econn|etimedout|504/.test(m)) return 'timeout';
   return 'unknown';
 }
 
+// 可确定性自动重试的错误类型：临时忙 / 限流 / 超时，不是权限或参数问题
+function isTransientError(kind) {
+  return kind === 'timeout' || kind === 'busy';
+}
+
+// 只读 / 查询类工具允许瞬时失败自动重试一次；写操作、屏幕控制、命令执行不盲目重试
+const RETRYABLE_TOOLS = new Set([
+  'web_fetch', 'web_search', 'read_file', 'list_dir', 'search_files', 'grep_content',
+  'project_analyze', 'agent_context', 'working_context', 'read_document',
+]);
+
 function toolErrorHint(kind) {
-  const key = { permission: 'toolErrPermHint', args: 'toolErrArgsHint', timeout: 'toolErrTimeoutHint' }[kind] || 'toolErrUnknownHint';
+  const key = { permission: 'toolErrPermHint', args: 'toolErrArgsHint', timeout: 'toolErrTimeoutHint', busy: 'toolErrBusyHint' }[kind] || 'toolErrUnknownHint';
   return T(key);
 }
 
@@ -2632,6 +2689,32 @@ function isRefusalText(text) {
   if (!t) return true;
   const structured = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t);
   return REFUSAL_RE.test(t) && t.length < 160 && !structured;
+}
+
+// 规划性空话：只描述“我将先用 A 再用 B 最后写文档”，并反问确认，没有实质产出内容。
+// 这类回复不能当作可落盘的正文，也不该在执行类任务里被当成已完成。
+function isPlanText(text) {
+  const t = String(text || '').trim();
+  if (!t) return false;
+  const askConfirm = /(请确认|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|待您确认|可以开始吗|是否可以)/.test(t);
+  const planNarration = /(我将首先|我会首先|接下来我将|首先我将|然后我将|最后我将|我计划|我的计划|计划如下|第一步|第二步|接下来我会|我准备先)/.test(t);
+  const hasDeliverable = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t) && t.length >= 120;
+  return (askConfirm || planNarration) && !hasDeliverable;
+}
+
+// 助手展示/落盘前的表面净化：去掉 `="` 之类前缀噪声、整段成对包裹的引号与残响符号
+function sanitizeAssistantText(raw) {
+  let t = String(raw || '').replace(/\r/g, '').trim();
+  if (!t) return '';
+  // 行首噪声：=" 、= 、裸露引号
+  t = t.replace(/^=\s*["']/, '').replace(/^["']/, '');
+  // 整段被同一对引号包裹则剥离
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    t = t.slice(1, -1).trim();
+  }
+  // 行尾残响引号
+  t = t.replace(/["']\s*$/, '').trim();
+  return t;
 }
 
 // 文本型工具调用 / 工具结果回显：模型没走结构化 tool_calls，而是把 create_document(...) 写成纯文本。
@@ -2705,7 +2788,7 @@ function pickFallbackDraft(conv) {
   let best = '', bestScore = -1;
   for (const m of [...msgs].reverse()) {
     const t = sanitizeDraftText(String(m.content || ''));
-    if (!t || isRefusalText(t) || isToolInvocationText(t)) continue;
+    if (!t || isRefusalText(t) || isToolInvocationText(t) || isPlanText(t)) continue;
     const sc = scoreDraft(t);
     if (sc > bestScore) { bestScore = sc; best = t; }
   }
@@ -2780,10 +2863,28 @@ async function fallbackSaveDocument(conv, intent, ws, runStats) {
   return { saved: true, path: r.path, result: r.result, placeholder: !solid };
 }
 
+// 规划/状态回写类元工具：只更新清单或目标，不产生外部结果，不计入“执行成功证据”
+const PLANNING_TOOLS = new Set(['update_todos', 'set_goal']);
+
+// 证据复核（P0-2）：本轮没有任何成功工具调用时，不采信模型回写的「已完成」待办，
+// 降级回待办，避免步骤假装做完；纯问答（chat）意图不强制工具证据。
+function reconcileTodosWithEvidence(conv, stats) {
+  if (!Array.isArray(conv.todos) || !conv.todos.length) return false;
+  const okTools = (stats.tools || []).filter((t) => t.ok && !PLANNING_TOOLS.has(t.name)).length;
+  if (okTools > 0) return false;
+  let downgraded = false;
+  for (const t of conv.todos) {
+    if (t.status === 'completed') { t.status = 'pending'; downgraded = true; }
+  }
+  return downgraded;
+}
+
 function verifyOutcome(conv, runStats, intent) {
   if (!intent || conv.aborted) return null;
   const issues = [];
   let disabled = false;
+  const evidenceGap = intent.primary !== 'chat' && reconcileTodosWithEvidence(conv, runStats);
+  if (evidenceGap) issues.push(T('verifyTodosNoEvidence'));
   if (intent.wantsFile) {
     const saved = documentArtifactSaved(conv, runStats);
     const docCalls = runStats.tools.filter((t) => t.name === 'create_document');
@@ -2813,18 +2914,23 @@ async function runAgent(conv) {
   const lastUser = [...(conv.messages || [])].reverse().find((m) => m.role === 'user');
   const intent = detectIntent(lastUser && lastUser.content || '');
   conv._intent = intent;
+  const tpl = intent.primary === 'doc_create' ? matchDocTemplate(lastUser && lastUser.content || '') : null;
   // 目标骨架兜底：执行类意图在模型未主动 set_goal 时，工作台先落一个结构化目标，避免长任务偏离
   if (intent.primary !== 'chat' && (!conv.goal || !conv.goal.text)) {
-    conv.goal = { text: String(lastUser && lastUser.content || conv.title || '').slice(0, 500), criteria: intent.wantsFile ? T('goalDocCriteria') : '' };
+    const baseCriteria = intent.wantsFile ? T('goalDocCriteria') : '';
+    const criteria = tpl ? `${baseCriteria}\n${templateChecklistText(tpl)}` : baseCriteria;
+    conv.goal = { text: String(lastUser && lastUser.content || conv.title || '').slice(0, 500), criteria };
   }
   // 步骤清单骨架兜底：意图明确但模型还没给清单时，工作台先按阶段拆出待办；模型后续 update_todos 可整体细化覆盖
   if (intent.primary !== 'chat' && (!Array.isArray(conv.todos) || conv.todos.length === 0)) {
-    const skel = buildSkeletonTodos(intent);
+    const skel = buildSkeletonTodos(intent, lastUser && lastUser.content || '');
     if (skel) { conv.todos = skel; conv._todosSkeleton = true; }
   }
   const sharedTask = window.AstraTaskContext ? window.AstraTaskContext.begin({ goal: lastUser && lastUser.content || conv.title, mode: 'main' }) : null;
   let lastToolSig = '';
   let sameToolStreak = 0;
+  // 连续“只回计划、不发执行工具”的轮次计数：执行类任务限推一次，防死循环
+  let planOnlyStreak = 0;
   let loopStopped = false;
   // 自动续跑：验收未闭环且缺口可补齐时，骨架在有限趟次内带上下文补跑，剩余轮数与预算跨趟累计
   let autoResumeLeft = Math.max(0, Number(state.settings.autoResume ?? 1) || 0);
@@ -2986,7 +3092,7 @@ async function runAgent(conv) {
       }
 
       assistantMsg.streaming = false;
-      assistantMsg.content = data.text || acc || '';
+      assistantMsg.content = sanitizeAssistantText(data.text || acc || '');
       const toolCalls = Array.isArray(data.toolCalls) ? data.toolCalls : [];
       if (toolCalls.length) {
         assistantMsg.toolCalls = toolCalls;
@@ -2996,7 +3102,18 @@ async function runAgent(conv) {
       conv.updatedAt = Date.now();
       save();
       if (conv.id === state.activeConversationId) renderChat();
-      if (!toolCalls.length) break;
+      if (!toolCalls.length) {
+        // 执行类任务只回了一段计划/征求确认、没发执行工具：限推一轮直接动手，连续两轮仍如此才收尾交兜底
+        const planOnly = intent.primary !== 'chat' && !conv.aborted && isPlanText(assistantMsg.content);
+        if (planOnly && planOnlyStreak < 2) {
+          planOnlyStreak += 1;
+          conv.messages.push({ id: uid('m'), role: 'user', content: T('planOnlyPush') });
+          save();
+          if (conv.id === state.activeConversationId) renderChat();
+          continue;
+        }
+        break;
+      }
 
       for (const tc of toolCalls) {
         if (conv.aborted) break;
@@ -3020,7 +3137,8 @@ async function runAgent(conv) {
         const now = Date.now();
         const recent = (runStats.times.get(tc.name) || []).filter((t) => now - t < 30000);
         recent.push(now); runStats.times.set(tc.name, recent);
-        const rateLimit = { working_context: 2, list_dir: 8, screenshot: 8, mouse_position: 8, read_clipboard: 4 }[tc.name] || 30;
+        // 频率/空转上限：只读浏览检索类工具本轮收紧，避免同一工具反复刷目录却不进入分析与产出
+        const rateLimit = { working_context: 2, list_dir: 3, search_files: 4, grep_content: 4, read_file: 6, screenshot: 8, mouse_position: 8, read_clipboard: 4 }[tc.name] || 30;
         if (recent.length > rateLimit) {
           conv.messages.push({ id: uid('t'), role: 'tool', toolCallId: tc.id, name: tc.name, args, content: T('freqHit', { name: tc.name, n: recent.length }), status: 'error' });
           runStats.stopReason = T('reasonFreq', { name: tc.name, n: recent.length });
@@ -3090,6 +3208,17 @@ async function runAgent(conv) {
             if (window.confirm(T('highRiskConfirm', { reason, tool: toolMsg.name }))) {
               r = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: true });
             } else r = { error: T('userDeniedHighRisk') };
+          }
+          // 确定性重试（P1-1）：只读/查询工具遇临时忙、限流、超时，间隔后自动重试一次；权限、参数、写操作与屏幕控制不盲目重试
+          if (r.error && r.code !== 'CONFIRMATION_REQUIRED' && toolMsg.name !== 'spawn_subagents' && RETRYABLE_TOOLS.has(toolMsg.name)) {
+            const kind = classifyToolError(r.error);
+            if (isTransientError(kind)) {
+              await sleep(1500);
+              const r2 = await postJson('/api/tool', { name: toolMsg.name, args: toolMsg.args, workspace: ws, confirmed: decision === true });
+              r2.retried = true;
+              if (!r2.error) r2.firstError = r.error;
+              r = r2;
+            }
           }
           if (r.error) {
             toolMsg.status = 'error';

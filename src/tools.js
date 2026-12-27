@@ -1015,6 +1015,75 @@ function listTools() {
   return [...TOOLS, ...extra].map(contract.decorateSchema);
 }
 
+/* ------------------------------ 统一参数校验（P0-1） ------------------------------ */
+
+function findToolDef(name) {
+  return TOOLS.find((t) => t.name === name) || null;
+}
+
+// 按 schema 类型做宽松转换；无法转换时标记 invalid，交由上层返回参数错误
+function coerceArg(prop, val) {
+  if (val == null) return { val, missing: true };
+  const type = prop && prop.type;
+  switch (type) {
+    case 'integer':
+    case 'number': {
+      if (typeof val === 'number') return { val };
+      if (typeof val === 'string' && val.trim() !== '') {
+        const n = Number(val);
+        if (!Number.isNaN(n)) return { val: n };
+      }
+      return { val, invalid: true };
+    }
+    case 'boolean': {
+      if (typeof val === 'boolean') return { val };
+      if (val === 'true') return { val: true };
+      if (val === 'false') return { val: false };
+      return { val, invalid: true };
+    }
+    case 'string': {
+      if (typeof val === 'string') return { val };
+      return { val: String(val) };
+    }
+    default:
+      return { val };
+  }
+}
+
+// 校验必填项与类型；通过后返回规范化后的参数对象。
+// 返回 { ok, args, error, code, missing }
+function validateToolArgs(name, args) {
+  const def = findToolDef(name);
+  const base = args && typeof args === 'object' ? args : {};
+  if (!def || !def.parameters) return { ok: true, args: base };
+  const props = def.parameters.properties || {};
+  const required = def.parameters.required || [];
+  const out = { ...base };
+
+  const missing = [];
+  for (const key of required) {
+    const v = out[key];
+    // 空串留给各工具自有校验（如 web_search 的“query 不能为空”），这里只拦真正缺失的 null/undefined
+    if (v == null) missing.push(key);
+  }
+  if (missing.length) {
+    return { ok: false, args: base, missing, code: 'missing_args', error: `缺少必填参数：${missing.join('、')}（请补齐后再调用，不要用空参数硬跑）` };
+  }
+
+  const typeErrors = [];
+  for (const [key, prop] of Object.entries(props)) {
+    if (out[key] == null) continue;
+    const r = coerceArg(prop, out[key]);
+    if (r.invalid) { typeErrors.push(`${key} 应为 ${prop.type}`); continue; }
+    out[key] = r.val;
+  }
+  if (typeErrors.length) {
+    return { ok: false, args: base, code: 'invalid_args', error: `参数类型不符：${typeErrors.join('、')}` };
+  }
+  return { ok: true, args: out };
+}
+
+
 /* ------------------------------ 各工具实现 ------------------------------ */
 
 const MAX_BUF_BYTES = 1024 * 1024; // 1MB 收集上限
@@ -1548,7 +1617,9 @@ async function listRunningApps() {
 
 async function executeTool(name, args, workspace) {
   name = contract.normalizeToolName(name);
-  const a = args && typeof args === 'object' ? args : {};
+  const check = validateToolArgs(name, args);
+  if (!check.ok) return { error: check.error, code: check.code, missing: check.missing };
+  const a = check.args;
   try {
     switch (name) {
       case 'project_analyze': {

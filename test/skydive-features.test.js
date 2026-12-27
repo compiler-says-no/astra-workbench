@@ -237,5 +237,13 @@ ok(/function loadUserSkillsInfo\(/.test(app) && /\/api\/skills\/user/.test(app),
 ok(/toggle-user-skill/.test(app) && /userSkills/.test(app), '前端技能菜单展示用户技能并支持启停');
 ok(/userSkillGroup/.test(i18n), '用户技能分组文案双语');
 
+// P0：工具参数统一校验 + 完成判定看工具证据
+ok(/function validateToolArgs\(/.test(tools) && /missing_args/.test(tools), '后端按 schema 校验必填参数与类型，缺参不硬跑');
+ok(/function reconcileTodosWithEvidence\(/.test(app) && /verifyTodosNoEvidence/.test(i18n), '无成功工具证据时不采信模型回写的完成态');
+ok(/function isTransientError\(/.test(app) && /RETRYABLE_TOOLS/.test(app), '临时忙/限流/超时的只读工具自动重试一次，写操作不盲目重试');
+ok(/todoCtxTitle/.test(i18n) && /todoCtxDone/.test(app) && /todoOpen/.test(app), '续跑自动携带目标、未闭环待办、已有产物与上次卡点');
+ok(/DOC_TEMPLATES/.test(app) && /matchDocTemplate/.test(app) && /tplReportCheck1/.test(i18n), '报告/表格/邮件专业模板固化步骤骨架与验收检查清单');
+ok(/PLANNING_TOOLS/.test(app) && /isPlanText/.test(app) && /sanitizeAssistantText/.test(app) && /planOnlyPush/.test(i18n), '规划元工具不计证据、计划空话不落盘、脏文本净化、纯计划限推一轮');
+
 console.log(`\n${passed} 项功能集成检查${failed ? '，' + failed + ' 项失败' : '全部通过'}`);
 process.exit(failed ? 1 : 0);
