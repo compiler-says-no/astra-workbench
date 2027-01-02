@@ -16,6 +16,18 @@
 
 const crypto = require('crypto');
 
+/**
+ * 超时统一配置（毫秒）：
+ * - requestJson  非流式 JSON 请求（登录、拉模型、测试连接等也复用）
+ * - stream       流式对话（SSE 长连接，长回答可能持续数分钟）
+ * - copilotJson  Copilot 短效令牌 / 内部接口（快接口，15s 足够）
+ */
+const TIMEOUTS = {
+  requestJson: 180000,
+  stream: 300000,
+  copilotJson: 15000,
+};
+
 let seq = 0;
 function genId(prefix) {
   seq += 1;
@@ -68,7 +80,7 @@ function isQuotaError(err) {
 
 async function requestJson(url, options, timeoutMs) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs || 180000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs || TIMEOUTS.requestJson);
   let res;
   try {
     res = await fetch(url, { ...options, signal: controller.signal });
@@ -102,7 +114,7 @@ async function streamRequest(url, options, timeoutMs, onLine, signal) {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, timeoutMs || 300000);
+  }, timeoutMs || TIMEOUTS.stream);
   const onAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) controller.abort();
@@ -210,7 +222,7 @@ function copilotBaseFromTokenPayload(data, token) {
 
 async function fetchCopilotJson(url, options, timeoutMs, ctx) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs || 15000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs || TIMEOUTS.copilotJson);
   let resp;
   let raw = '';
   try {
@@ -580,7 +592,7 @@ async function streamCopilotResponses(provider, system, messages, tools, onDelta
     res = await streamRequest(
       `${auth.base}/responses`,
       { method: 'POST', headers: copilotRequestHeaders(auth, { vision: allowImages(provider) }), body: JSON.stringify(body) },
-      300000,
+      TIMEOUTS.stream,
       (line) => {
         if (!line.startsWith('data:')) return;
         const payload = line.slice(5).trim();
@@ -812,7 +824,7 @@ async function streamOpenAI(provider, system, messages, tools, onDelta, signal) 
     res = await streamRequest(
       req.url,
       { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
-      300000,
+      TIMEOUTS.stream,
       (line) => {
         if (!line.startsWith('data:')) return;
         const payload = line.slice(5).trim();
@@ -995,7 +1007,7 @@ async function streamAnthropic(provider, system, messages, tools, onDelta, signa
   const res = await streamRequest(
     req.url,
     { method: 'POST', headers: req.headers, body: JSON.stringify(req.body) },
-    300000,
+    TIMEOUTS.stream,
     (line) => {
       if (!line.startsWith('data:')) return;
       const payload = line.slice(5).trim();
@@ -1170,7 +1182,7 @@ async function streamGemini(provider, system, messages, tools, onDelta, signal) 
   const res = await streamRequest(
     `${base}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
     { method: 'POST', headers: common.headers, body: JSON.stringify(common.body) },
-    300000,
+    TIMEOUTS.stream,
     (line) => {
       if (!line.startsWith('data:')) return;
       const payload = line.slice(5).trim();
@@ -1228,6 +1240,7 @@ module.exports = {
   },
   // 导出内部转换函数便于测试
   _internal: {
+    TIMEOUTS,
     toOpenAIMessages,
     toAnthropicMessages,
     toGeminiContents,
