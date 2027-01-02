@@ -951,9 +951,26 @@ let state = defaultState();
 
 function loadState() {
   try {
-    const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return;
-    const s = JSON.parse(raw);
+    // 新拆分键优先；旧单键存档自动迁移（配置/对话分 key），迁移成功后删除旧键
+    let cfgRaw = localStorage.getItem(ASTRA_STORAGE.LS_KEY_CFG);
+    let convsRaw = localStorage.getItem(ASTRA_STORAGE.LS_KEY_CONVS);
+    let s = null;
+    if (cfgRaw || convsRaw) {
+      s = {};
+      if (cfgRaw) { try { Object.assign(s, JSON.parse(cfgRaw)); } catch (_) {} }
+      if (convsRaw) { try { Object.assign(s, JSON.parse(convsRaw)); } catch (_) {} }
+    } else {
+      const raw = localStorage.getItem(LS_KEY);
+      if (!raw) return;
+      s = JSON.parse(raw);
+      if (s) {
+        try {
+          localStorage.setItem(ASTRA_STORAGE.LS_KEY_CFG, JSON.stringify({ profiles: s.profiles, settings: s.settings, activeProfileId: s.activeProfileId }));
+          localStorage.setItem(ASTRA_STORAGE.LS_KEY_CONVS, JSON.stringify({ conversations: s.conversations, activeConversationId: s.activeConversationId }));
+          localStorage.removeItem(LS_KEY);
+        } catch (_) { /* 迁移失败不影响本次读取 */ }
+      }
+    }
     if (!s || typeof s !== 'object') return;
     const base = defaultState();
     state = {
@@ -1061,12 +1078,21 @@ function loadState() {
 }
 
 function save() {
-  try {
-    localStorage.setItem(LS_KEY, JSON.stringify(state));
-  } catch (_) {
-    /* 存储空间满时忽略 */
-  }
+  ASTRA_STORAGE.saveCfg(state);
+  const r = ASTRA_STORAGE.saveConvs(state);
+  ASTRA_STORAGE.notify(r);
+  if (r.prunedConvos > 0 && typeof renderConvList === 'function') renderConvList();
 }
+
+// 存储层（配置/对话拆分 + 配额清理），实现见 public/storage.js
+const ASTRA_STORAGE = (window.AstraStorage || require('./public/storage')).createStorage(
+  typeof localStorage !== 'undefined' ? localStorage : {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  },
+  { toast: (m) => toast(m) }
+);
 
 function activeConv() {
   return state.conversations.find((c) => c.id === state.activeConversationId) || null;
@@ -1934,7 +1960,7 @@ function toolCardHtml(t) {
   }
   if (Array.isArray(t.images) && t.images.length) {
     for (const img of t.images) {
-      html += `<div class="tool-shot"><img src="data:${esc(img.mime)};base64,${img.data}" alt="${T('toolShotAlt')}" title="${T('toolShotTitle')}" onclick="window.open(this.src, '_blank')" /></div>`;
+      html += `<div class="tool-shot"><img src="${esc(imgSrc(img))}" alt="${T('toolShotAlt')}" title="${T('toolShotTitle')}" onclick="window.open(this.src, '_blank')" /></div>`;
     }
   }
   if (t.content) {
@@ -2025,7 +2051,7 @@ function renderChat() {
       if (m.role === 'user') {
         let inner = '';
         if (Array.isArray(m.images) && m.images.length) {
-          inner += '<div class="user-imgs">' + m.images.map((img) => `<img src="data:${esc(img.mime)};base64,${img.data}" alt="${T('attachImage')}" />`).join('') + '</div>';
+          inner += '<div class="user-imgs">' + m.images.map((img) => `<img src="${esc(imgSrc(img))}" alt="${T('attachImage')}" />`).join('') + '</div>';
         }
         if (m.id === EDITING_MSG_ID) {
           html += `<div class="msg user"><div class="body msg-body"><textarea class="msg-edit-input" data-edit-msg="${m.id}">${esc(m.content)}</textarea><div class="msg-edit-actions"><button type="button" class="msg-action" data-msg-action="cancel-edit" data-msg="${m.id}">${ico('close')}<span>${T('cancel')}</span></button><button type="button" class="msg-action primary" data-msg-action="resend" data-msg="${m.id}">${ico('send')}<span>${T('resend')}</span></button></div></div></div>`;
@@ -2325,6 +2351,81 @@ function resolveApproval(value) {
   const fn = APPROVAL.resolve;
   APPROVAL = null;
   fn(value);
+}
+
+/* ------------------------------ 大附件引用化 ------------------------------ */
+// 图片 base64 写到服务端 data/attachments/，消息里只留 { mime, ref } 引用，
+// localStorage 不再被截图撑爆；发送给模型前再按引用取回数据。
+
+const IMG_REF_CACHE = new Map(); // ref -> base64 数据（本次会话内存缓存）
+
+function imgSrc(img) {
+  if (!img) return '';
+  if (img.ref) return '/api/attachments/' + encodeURIComponent(img.ref);
+  return 'data:' + (img.mime || 'image/png') + ';base64,' + (img.data || '');
+}
+
+// 落盘单张图片：成功返回 { mime, ref }，失败保留原 base64（行为兼容旧版）
+async function persistImageRef(img) {
+  if (!img || !img.data || img.ref) return img;
+  try {
+    const r = await postJson('/api/attachments', { mime: img.mime || 'image/png', data: img.data });
+    if (r && r.ok && r.id) {
+      IMG_REF_CACHE.set(r.id, img.data);
+      return { mime: img.mime || 'image/png', ref: r.id };
+    }
+  } catch (_) {
+    /* 落盘失败保留 base64 */
+  }
+  return img;
+}
+
+async function persistImages(list) {
+  if (!Array.isArray(list) || !list.length) return list;
+  const out = [];
+  for (const img of list) out.push(await persistImageRef(img));
+  return out;
+}
+
+function bytesToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(bin);
+}
+
+// 把 { ref } 引用取回为 { data }（发送给模型前水合）
+async function hydrateImage(img) {
+  if (!img || !img.ref || img.data) return img;
+  let data = IMG_REF_CACHE.get(img.ref);
+  if (!data) {
+    try {
+      const res = await fetch('/api/attachments/' + encodeURIComponent(img.ref));
+      if (res.ok) {
+        data = bytesToBase64(await res.arrayBuffer());
+        IMG_REF_CACHE.set(img.ref, data);
+      }
+    } catch (_) {
+      /* 取回失败保持引用原样 */
+    }
+  }
+  return data ? { mime: img.mime || 'image/png', data } : img;
+}
+
+async function hydrateImages(list) {
+  if (!Array.isArray(list) || !list.length) return list;
+  return Promise.all(list.map(hydrateImage));
+}
+
+// 发送 API 前水合：把消息里的图片引用替换为真实数据
+async function hydrateApiMessages(msgs) {
+  for (const m of msgs) {
+    if (Array.isArray(m.images) && m.images.some((x) => x && x.ref && !x.data)) {
+      m.images = await hydrateImages(m.images);
+    }
+  }
+  return msgs;
 }
 
 async function postJson(url, body, signal) {
@@ -3276,7 +3377,7 @@ async function runAgent(conv) {
           }
         };
         try {
-          const apiMsgs = buildApiMessages(conv);
+          const apiMsgs = await hydrateApiMessages(buildApiMessages(conv));
           data = await streamChat(
             {
               provider: applyEffort(cand, conv),
@@ -3525,7 +3626,7 @@ async function runAgent(conv) {
             toolMsg.status = 'done';
             toolMsg.content = r.result == null ? '' : String(r.result);
             if (sigCount >= 2) toolMsg.content += `\n\n⚠️ 系统提示：你已经用完全相同的参数调用过 ${tc.name} ${sigCount} 次，结果没有变化，请直接使用已有结果或换一种工具，不要再次重复。`;
-            if (Array.isArray(r.images) && r.images.length) toolMsg.images = r.images;
+            if (Array.isArray(r.images) && r.images.length) toolMsg.images = await persistImages(r.images);
             if (toolMsg.name === 'update_todos' && Array.isArray(r.todos)) {
               // Harness 校验：状态枚举合法、条数上限 20；模型回填后即脱离骨架兜底
               conv.todos = r.todos.slice(0, 20).map((x) => ({
@@ -4307,7 +4408,7 @@ function initSidePanel() {
 }
 
 // 运行中插话：追加指令入队，不打断当前工具执行，主循环下一轮感知
-function interjectMessage(conv, text, atts) {
+async function interjectMessage(conv, text, atts) {
   let content = String(text || '');
   const images = [];
   const attachNames = [];
@@ -4318,7 +4419,7 @@ function interjectMessage(conv, text, atts) {
     else content += `\n\n[附件 ${a.name}]\n${a.text}`;
   }
   const msg = { id: uid('m'), role: 'user', kind: 'interject', content: content ? `[运行中补充指令] ${content}` : content, attachNames };
-  if (images.length) msg.images = images;
+  if (images.length) msg.images = await persistImages(images);
   conv.messages.push(msg);
   PENDING_ATTACHMENTS = [];
   renderAttachList();
@@ -4329,7 +4430,7 @@ function interjectMessage(conv, text, atts) {
   toast(T('interjectQueued'));
 }
 
-function sendMessage() {
+async function sendMessage() {
   const text = el.input.value.trim();  const atts = PENDING_ATTACHMENTS.slice();
   if (!text && !atts.length) return;
   stopSpeak();
@@ -4376,7 +4477,7 @@ function sendMessage() {
     else content += `\n\n[附件 ${a.name}]\n${a.text}`;
   }
   const userMsg = { id: uid('m'), role: 'user', content, attachNames };
-  if (images.length) userMsg.images = images;
+  if (images.length) userMsg.images = await persistImages(images);
   conv.messages.push(userMsg);
   PENDING_ATTACHMENTS = [];
   renderAttachList();
@@ -5316,7 +5417,7 @@ async function replayTraceTool(msgIndex) {
       args: m.args || {},
       content: r.result == null ? '' : String(r.result),
       status: 'done',
-      images: Array.isArray(r.images) ? r.images : [],
+      images: await persistImages(Array.isArray(r.images) ? r.images : []),
     });
     if (m.name === 'set_goal' && r.goal) conv.goal = r.goal;
     save(); renderChat();

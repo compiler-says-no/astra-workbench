@@ -24,6 +24,7 @@ const toolPolicy = require('./src/tool-policy');
 const diagnosticsService = require('./src/diagnostics');
 const helperDaemon = require('./src/helper-daemon');
 const termSession = require('./src/term-session');
+const crypto = require('crypto');
 global.__astraRuntimeMetrics = global.__astraRuntimeMetrics || { active: 0, queued: 0, timeouts: 0, total: 0 };
 function noteModelError(err) { if (/timeout|timed out|超时/i.test(String(err && err.message || err))) global.__astraRuntimeMetrics.timeouts += 1; }
 
@@ -35,6 +36,9 @@ const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DAT
 try { const _pc = require('./src/proxy-fetch').applyProxyConfig(DATA_DIR); if (_pc.installed) console.log('[proxy] 代理配置生效：' + _pc.proxy + '（' + (_pc.source || 'auto') + '）'); } catch (_) {}
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
 const USAGE_LOG = path.join(DATA_DIR, 'usage.jsonl');
+// 大附件落盘：消息里的图片只存引用，base64 数据写到 data/attachments/，避免撑爆浏览器 localStorage
+const ATTACH_DIR = path.join(DATA_DIR, 'attachments');
+const ATTACH_MIMES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
 const VERSION = require('./package.json').version;
 const RUNS_DIR = path.join(DATA_DIR, 'skydive-runs');
 const LOOPBACK = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1';
@@ -891,6 +895,43 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, ...out });
       } catch (err) {
         return sendJson(res, 200, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+
+    // 大附件落盘：写入 data/attachments/，返回引用 id（消息里不再存 base64）
+    if (req.method === 'POST' && pathname === '/api/attachments') {
+      try {
+        const body = await readJsonBody(req);
+        const mime = String(body.mime || 'image/png').toLowerCase();
+        const data = String(body.data || '');
+        if (!ATTACH_MIMES[mime]) return sendJson(res, 400, { ok: false, error: '仅支持 png/jpeg/webp/gif 图片附件' });
+        if (!/^[A-Za-z0-9+/=\r\n]+$/.test(data) || data.length > 32 * 1024 * 1024) {
+          return sendJson(res, 400, { ok: false, error: '附件数据无效或超出大小限制' });
+        }
+        fs.mkdirSync(ATTACH_DIR, { recursive: true });
+        const id = crypto.randomUUID();
+        fs.writeFileSync(path.join(ATTACH_DIR, id + '.' + ATTACH_MIMES[mime]), Buffer.from(data.replace(/\s+/g, ''), 'base64'));
+        return sendJson(res, 200, { ok: true, id, mime });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || String(err) });
+      }
+    }
+
+    // 读取落盘附件（图片直接作 <img src>，也可取回 base64 喂给模型）
+    const mAttach = pathname.match(/^\/api\/attachments\/([0-9a-fA-F-]{36})$/);
+    if (req.method === 'GET' && mAttach) {
+      try {
+        const id = mAttach[1];
+        const files = fs.existsSync(ATTACH_DIR) ? fs.readdirSync(ATTACH_DIR) : [];
+        const hit = files.find((f) => f.startsWith(id + '.'));
+        if (!hit) return sendJson(res, 404, { ok: false, error: '附件不存在' });
+        const ext = hit.slice(id.length + 1);
+        const mime = Object.keys(ATTACH_MIMES).find((k) => ATTACH_MIMES[k] === ext) || 'application/octet-stream';
+        const buf = fs.readFileSync(path.join(ATTACH_DIR, hit));
+        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': buf.length, 'Cache-Control': 'private, max-age=31536000' });
+        return res.end(buf);
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: (err && err.message) || String(err) });
       }
     }
 
