@@ -34,5 +34,6 @@
   "bin": {
     "astra": "bin/astra.js",
     "astra-bridge": "bridge/bin/astra-bridge.js"
-  }
+  },
+  "test": "undefined && node test/crash-log.test.js"
 }

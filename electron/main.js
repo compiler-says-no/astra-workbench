@@ -13,6 +13,11 @@
  */
 
 const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, ipcMain, globalShortcut, screen, systemPreferences, clipboard } = require('electron');
+
+// 进程级异常兜底：主进程 uncaughtException / unhandledRejection 记入 userData/crash.log，不直接崩溃退出
+try {
+  require('../src/crash-log').install(app.getPath('userData'), 'electron-main');
+} catch (_) { /* userData 目录不可用时忽略，server 侧仍有兜底 */ }
 const path = require('path');
 const http = require('http');
 const fs = require('fs');

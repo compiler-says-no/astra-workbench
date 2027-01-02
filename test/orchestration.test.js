@@ -36,7 +36,7 @@ function read(p) { return fs.readFileSync(require('path').join(__dirname, '..', 
   ok(appJs.includes("intent.primary !== 'chat'"), '纯聊意图不进入骨架/续跑');
 
   // 征求确认话术（含已做步骤列表的长文）仍判未闭环；已落盘后不再误续跑
-  ok(/if \(askConfirm\) return true/.test(appJs), '确认话术独立判定，不被编号列表/长文抵消');
+  ok(/if \(askConfirm\) return true/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'agent-core.js'), 'utf8')), '确认话术独立判定，不被编号列表/长文抵消（实现迁至 agent-core.js）');
   ok(appJs.includes('!documentArtifactSaved(conv, runStats) && isPlanText(assistantMsg.content)'), '纯计划/确认续跑以尚未落盘为前提');
 
   // 确认/选择场景覆盖：二选一、体裁格式、覆盖/不可逆/命名等征询说法不被漏判

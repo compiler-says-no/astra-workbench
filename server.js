@@ -32,6 +32,8 @@ const PORT = Number(process.env.PORT || 3210);
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.ASTRA_DATA_DIR ? path.resolve(process.env.ASTRA_DATA_DIR) : path.join(__dirname, 'data');
+// 进程级异常兜底：uncaughtException / unhandledRejection 记入 data/crash.log，不中断服务
+require('./src/crash-log').install(DATA_DIR, 'server');
 // 应用持久化代理配置（data/proxy.json：mode/url/user/password），热覆盖启动时的自动检测
 try { const _pc = require('./src/proxy-fetch').applyProxyConfig(DATA_DIR); if (_pc.installed) console.log('[proxy] 代理配置生效：' + _pc.proxy + '（' + (_pc.source || 'auto') + '）'); } catch (_) {}
 const AUDIT_LOG = path.join(DATA_DIR, 'audit.log');
