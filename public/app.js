@@ -9,57 +9,11 @@ const LS_KEY = 'astra_workbench_v1';
 const RECIPE_KEY = 'astra.recipes.v1';
 const RECIPE_SETTING_FIELDS = ['permission', 'agentMode', 'mode', 'maxRounds', 'autoResume', 'compressChars', 'systemExtra', 'autoModelRouting', 'taskTimeLimitSec', 'taskCostLimit', 'cmdBlacklist', 'cmdWhitelist', 'disabledSkills', 'selectedSkills', 'enabledMcp'];
 
-const PRESETS = {
-  copilot: { name: 'GitHub Copilot', type: 'copilot', baseUrl: '', model: 'gpt-6.3-astra', vision: true },
-  deepseek: { name: 'DeepSeek', type: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', vision: true },
-  qwen: { name: '通义千问', nameKey: 'presetName_qwen', type: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen4-max', vision: true },
-  kimi: { name: 'Kimi', type: 'openai', baseUrl: 'https://api.moonshot.cn/v1', model: 'kimi-k3.1-pro', vision: true },
-  glm: { name: '智谱 GLM', nameKey: 'presetName_glm', type: 'openai', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.4', vision: true },
-  claude: { name: 'Anthropic Claude', type: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5', vision: true },
-  gemini: { name: 'Google Gemini', type: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-4-carbon', vision: true },
-  openai: { name: 'OpenAI 兼容', nameKey: 'presetName_openai', type: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra', vision: true },
-  custom: { name: '自定义接口', nameKey: 'presetName_custom', type: 'openai', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5', vision: false, complex: false },
-};
-
-// 旧版本预设模型 → 新模型（老用户存档自动升级；只在模型名仍等于旧预设时才改）
-const LEGACY_MODELS = {
-  'deepseek-chat': { model: 'deepseek-flash', vision: true },
-  'qwen-plus': { model: 'qwen4-max', vision: true },
-  'moonshot-v1-32k': { model: 'kimi-k3.1-pro', vision: true },
-  'claude-sonnet-4-5': { model: 'claude-sonnet-5-5', vision: true },
-  'gemini-2.5-pro': { model: 'gemini-4-carbon', vision: true },
-  'gpt-4.1': { model: 'gpt-6.3-astra', vision: true },
-};
-
-const TOOL_ICONS = {
-  run_command: 'terminal',
-  read_file: 'file',
-  write_file: 'edit',
-  edit_file: 'edit',
-  list_dir: 'folder',
-  web_fetch: 'globe',
-  web_search: 'search',
-  screenshot: 'image',
-  mouse_click: 'mouse',
-  mouse_drag: 'mouse',
-  type_text: 'keyboard',
-  key_press: 'keyboard',
-  scroll: 'mouse',
-  wait: 'clock',
-  update_todos: 'list',
-  undo_file: 'replay',
-  list_backups: 'folder',
-  open_url: 'globe',
-  ocr_image: 'search',
-  read_document: 'file',
-  create_document: 'file',
-  spawn_subagents: 'spark',
-  browser_open: 'globe',
-  browser_click: 'mouse',
-  browser_type: 'keyboard',
-  browser_screenshot: 'image',
-  browser_close: 'globe',
-};
+// 模型预设 / 旧模型升级表 / 工具图标映射抽到 public/presets.js（纯数据）
+const ASTRA_PRESETS = window.AstraPresets || require('./public/presets');
+const PRESETS = ASTRA_PRESETS.PRESETS;
+const LEGACY_MODELS = ASTRA_PRESETS.LEGACY_MODELS;
+const TOOL_ICONS = ASTRA_PRESETS.TOOL_ICONS;
 
 // 工具动作短语（卡片标题用人类可读动词；未收录回退原工具名）
 const TOOL_LABELS = {
@@ -1249,112 +1203,14 @@ function setWorkspaceDir(dir) {
 }
 
 /* ------------------------------ Markdown 渲染 ------------------------------ */
-
-function inlineMd(s) {
-  return s
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-}
-
-let CODE_CACHE = {};
-let CODE_SEQ = 0;
-
-function mdToHtml(src) {
-  const blocks = [];
-  let text = String(src || '').replace(/\r\n/g, '\n');
-  text = text.replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (m, lang, code) => {
-    const clean = code.replace(/\n$/, '');
-    const label = (lang || 'text').toLowerCase();
-    const idx = blocks.length;
-    const key = ++CODE_SEQ;
-    blocks.push(
-      `<div class="code-block"><span class="code-lang">${esc(label)}</span><button type="button" class="code-copy" data-copy-code="${key}" title="${T('copyCode')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button><pre class="code"><code>${esc(clean)}</code></pre></div>`
-    );
-    CODE_CACHE[key] = clean;
-    return `\n@@CB${idx}@@\n`;
-  });
-  text = esc(text);
-  const lines = text.split('\n');
-  let html = '';
-  let para = [];
-  let listType = null;
-
-  const flushPara = () => {
-    if (para.length) {
-      html += `<p>${inlineMd(para.join('\n')).replace(/\n/g, '<br>')}</p>`;
-      para = [];
-    }
-  };
-  const closeList = () => {
-    if (listType) {
-      html += `</${listType}>`;
-      listType = null;
-    }
-  };
-
-  for (const line of lines) {
-    const cb = line.match(/^@@CB(\d+)@@$/);
-    if (cb) {
-      flushPara();
-      closeList();
-      html += blocks[Number(cb[1])] || '';
-      continue;
-    }
-    if (!line.trim()) {
-      flushPara();
-      closeList();
-      continue;
-    }
-    const hm = line.match(/^(#{1,4})\s+(.*)$/);
-    if (hm) {
-      flushPara();
-      closeList();
-      const lv = Math.min(hm[1].length + 1, 5);
-      html += `<h${lv}>${inlineMd(hm[2])}</h${lv}>`;
-      continue;
-    }
-    const ul = line.match(/^\s*[-*•]\s+(.*)$/);
-    const ol = line.match(/^\s*\d+[.)、]\s+(.*)$/);
-    if (ul) {
-      flushPara();
-      if (listType !== 'ul') {
-        closeList();
-        html += '<ul>';
-        listType = 'ul';
-      }
-      html += `<li>${inlineMd(ul[1])}</li>`;
-      continue;
-    }
-    if (ol) {
-      flushPara();
-      if (listType !== 'ol') {
-        closeList();
-        html += '<ol>';
-        listType = 'ol';
-      }
-      html += `<li>${inlineMd(ol[1])}</li>`;
-      continue;
-    }
-    if (/^(-{3,}|\*{3,})$/.test(line.trim())) {
-      flushPara();
-      closeList();
-      html += '<hr>';
-      continue;
-    }
-    if (line.startsWith('&gt; ')) {
-      flushPara();
-      closeList();
-      html += `<blockquote>${inlineMd(line.slice(5))}</blockquote>`;
-      continue;
-    }
-    closeList();
-    para.push(line);
-  }
-  flushPara();
-  closeList();
-  return html.replace(/@@CB(\d+)@@/g, (m, i) => blocks[Number(i)] || '');
-}
+// 渲染逻辑抽到 public/markdown.js（DOM 外可单测）；代码块复制缓存由模块管理
+const MD = (window.AstraMarkdown || require('./public/markdown')).createMarkdown({
+  esc: (s) => esc(s),
+  ico: (name, cls) => ico(name, cls),
+  T: (k) => T(k),
+});
+const inlineMd = (s) => MD.inlineMd(s);
+const mdToHtml = (src) => MD.mdToHtml(src);
 
 /* ------------------------------ 渲染 ------------------------------ */
 
@@ -2206,8 +2062,7 @@ function renderChat() {
   const incremental = !convSwitched && !panelChanged && conv.messages.length > 0 && syncChatIncremental(conv);
 
   if (!incremental) {
-    CODE_CACHE = {};
-    CODE_SEQ = 0;
+    MD.resetCache();
     let html = '<div class="chat-inner">';
     if (conv.goal && conv.goal.text) html += goalPanelHtml(conv.goal);
     if (Array.isArray(conv.todos) && conv.todos.length) html += todoPanelHtml(conv.todos);
@@ -6159,7 +6014,7 @@ function bindEvents() {
     const codeBtn = e.target.closest('[data-copy-code]');
     if (codeBtn) {
       e.preventDefault();
-      const code = CODE_CACHE[Number(codeBtn.getAttribute('data-copy-code'))] || '';
+      const code = MD.getCodeCache()[Number(codeBtn.getAttribute('data-copy-code'))] || '';
       if (await copyText(code)) flashCopied(codeBtn);
       else toast(T('toastCopyFailedManual'));
       return;

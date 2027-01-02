@@ -35,5 +35,5 @@
     "astra": "bin/astra.js",
     "astra-bridge": "bridge/bin/astra-bridge.js"
   },
-  "test": "undefined && node test/crash-log.test.js && node test/secrets.test.js"
+  "test": "undefined && node test/crash-log.test.js && node test/secrets.test.js && node test/markdown-presets.test.js"
 }
