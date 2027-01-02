@@ -17,7 +17,8 @@
     "bridge:test": "node bridge/test/smoke.js && node bridge/test/features.js",
     "smoke:win": "pwsh -NoProfile -File scripts/windows-smoke.ps1",
     "test:15": "node test/optimization-15.test.js",
-    "test:skills": "node test/skills.test.js"
+    "test:skills": "node test/skills.test.js",
+    "i18n:coverage": "node scripts/i18n-coverage.js"
   },
   "engines": {
     "node": ">=18"

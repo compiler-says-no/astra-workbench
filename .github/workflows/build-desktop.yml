@@ -39,6 +39,8 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run bridge:test
+      # i18n 覆盖率报告：警告级（不阻断），作为硬编码中文基线趋势
+      - run: node scripts/i18n-coverage.js
 
   mac:
     name: macOS (${{ matrix.arch }}) DMG
