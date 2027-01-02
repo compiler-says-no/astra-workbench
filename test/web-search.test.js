@@ -25,11 +25,23 @@ const BING_PAGE = `
 
 const requestedUrls = [];
 
-global.fetch = async (url) => {
+global.fetch = async (url, opts) => {
   const u = String(url);
   requestedUrls.push(u);
   const reply = (body, status, type) =>
-    new Response(body, { status: status || 200, headers: { 'content-type': type || 'text/html' } });
+    new Response(typeof body === 'string' ? body : JSON.stringify(body), {
+      status: status || 200,
+      headers: { 'content-type': type || 'text/html' },
+    });
+  if (u.startsWith('https://google.serper.dev/')) {
+    // serper 失效场景：查询带 serperfail 时返回 401，否则返回正常结构
+    const body = opts && opts.body ? JSON.parse(opts.body) : {};
+    if (body.q && body.q.includes('serperfail')) return reply({ message: 'Unauthorized' }, 401, 'application/json');
+    return reply({ organic: [{ title: 'Serper Result One', link: 'https://example.com/serper-1', snippet: 'serper snippet' }] }, 200, 'application/json');
+  }
+  if (u.startsWith('https://api.tavily.com/')) {
+    return reply({ results: [{ title: 'Tavily Result One', url: 'https://example.com/tavily-1', content: 'tavily content snippet' }] }, 200, 'application/json');
+  }
   if (u.startsWith('https://html.duckduckgo.com/')) {
     // 同 IP 连续请求：一律 202 反爬挑战
     return reply(DDG_HTML_202, 202);
@@ -88,6 +100,36 @@ function runSearch(query, count) {
   const r4 = await runSearch('');
   assert.ok((r4.result || '').includes('query 不能为空'));
   console.log('  ✓ 空 query 参数校验');
+
+  // 5) 配置 Serper key → API 后端优先，免费引擎不再被请求
+  requestedUrls.length = 0;
+  process.env.SERPER_API_KEY = 'test-serper-key';
+  const r5 = await runSearch('normal query');
+  const t5 = r5.result || '';
+  assert.ok(t5.includes('Serper Result One'), '应返回 Serper 结果');
+  assert.ok(requestedUrls.some((u) => u.startsWith('https://google.serper.dev/')), '应请求 Serper');
+  assert.ok(!requestedUrls.some((u) => u.startsWith('https://html.duckduckgo.com/')), 'API 成功时不应回退免费引擎');
+  delete process.env.SERPER_API_KEY;
+  console.log('  ✓ Serper 配置后 API 后端优先');
+
+  // 6) Serper 失效（401）→ 自动回退 Tavily → 再回退免费引擎链
+  requestedUrls.length = 0;
+  process.env.SERPER_API_KEY = 'test-serper-key';
+  process.env.TAVILY_API_KEY = 'test-tavily-key';
+  const r6 = await runSearch('serperfail query');
+  const t6 = r6.result || '';
+  assert.ok(t6.includes('Tavily Result One'), 'Serper 失效应回退 Tavily');
+  assert.ok(requestedUrls.some((u) => u.startsWith('https://api.tavily.com/')), '应请求 Tavily');
+  delete process.env.SERPER_API_KEY;
+  delete process.env.TAVILY_API_KEY;
+  console.log('  ✓ Serper 401 → 回退 Tavily 成功');
+
+  // 7) 无任何 key 配置 → 只走免费引擎，不请求 API 后端
+  requestedUrls.length = 0;
+  await runSearch('AI in 2026');
+  assert.ok(!requestedUrls.some((u) => u.startsWith('https://google.serper.dev/')), '无 key 不应请求 Serper');
+  assert.ok(!requestedUrls.some((u) => u.startsWith('https://api.tavily.com/')), '无 key 不应请求 Tavily');
+  console.log('  ✓ 无配置时仅走免费引擎链');
 
   console.log('web_search 测试全部通过');
 })().catch((err) => {

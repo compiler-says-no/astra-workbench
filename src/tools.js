@@ -1545,17 +1545,75 @@ async function searchBing(q, want) {
   return { status: r.status, results: r.status === 200 ? parseBingResults(r.html, want) : [] };
 }
 
+// 可选 API 型搜索后端（优先于免费引擎）：Serper / Tavily。
+// 配置来源：环境变量 SERPER_API_KEY / TAVILY_API_KEY，或 data/search.json { serperKey, tavilyKey }（热读）。
+function readSearchApiConfig() {
+  const cfg = { serperKey: String(process.env.SERPER_API_KEY || '').trim(), tavilyKey: String(process.env.TAVILY_API_KEY || '').trim() };
+  try {
+    const f = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'search.json'), 'utf8')) || {};
+    if (f.serperKey) cfg.serperKey = String(f.serperKey).trim();
+    if (f.tavilyKey) cfg.tavilyKey = String(f.tavilyKey).trim();
+  } catch (_) { /* 无配置文件 */ }
+  return cfg;
+}
+
+async function searchSerper(q, want, key) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch('https://google.serper.dev/search', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ q, num: want }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const results = (Array.isArray(data.organic) ? data.organic : []).slice(0, want)
+      .map((x) => ({ title: String(x.title || ''), link: String(x.link || ''), snippet: String(x.snippet || '') }))
+      .filter((x) => x.title || x.link);
+    return { status: res.status, results };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchTavily(q, want, key) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch('https://api.tavily.com/search', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: key, query: q, max_results: want }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const results = (Array.isArray(data.results) ? data.results : []).slice(0, want)
+      .map((x) => ({ title: String(x.title || ''), link: String(x.url || ''), snippet: String(x.content || '').slice(0, 300) }))
+      .filter((x) => x.title || x.link);
+    return { status: res.status, results };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function webSearchTool(query, count) {
   const q = String(query || '').trim();
   if (!q) return '错误：query 不能为空';
   const want = Math.min(Math.max(Number(count) || 6, 1), 10);
-  const backends = [
+  // 1) API 型后端优先（配置了 key 才启用；配置 key 失效也继续回退免费引擎）
+  const cfg = readSearchApiConfig();
+  const apiBackends = [];
+  if (cfg.serperKey) apiBackends.push(['serper', (qq, ww) => searchSerper(qq, ww, cfg.serperKey)]);
+  if (cfg.tavilyKey) apiBackends.push(['tavily', (qq, ww) => searchTavily(qq, ww, cfg.tavilyKey)]);
+  // 2) 免费引擎回退链
+  const freeBackends = [
     ['duckduckgo', searchDuckHtml],
     ['duckduckgo-lite', searchDuckLite],
     ['bing', searchBing],
   ];
   const tried = [];
-  for (const [name, fn] of backends) {
+  for (const [name, fn] of [...apiBackends, ...freeBackends]) {
     try {
       const r = await fn(q, want);
       tried.push(`${name} HTTP ${r.status} 0 条`);
