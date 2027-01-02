@@ -6,6 +6,24 @@
   const LS_KEY_CFG = 'astra_workbench_v1_cfg';
   const LS_KEY_CONVS = 'astra_workbench_v1_convs';
   const KEEP_MSGS = 30; // 空间仍不足时，每个对话至少保留的最近消息数
+  const SECRET_SENTINEL = '__astra_secret__'; // API Key 已迁入 safeStorage 的哨兵值
+
+  /**
+   * 密钥拆分（纯函数）：把 profiles 里的明文 apiKey 挑出来待加密存储，原位替换为哨兵。
+   * 返回 { writes: [{ key, value }], changed }；useSecrets 为 false 时不做任何事。
+   * 调用方负责把 writes 经安全通道（Electron safeStorage）落盘，成功后重存配置。
+   */
+  function splitSecrets(profiles, useSecrets) {
+    const writes = [];
+    if (!useSecrets || !Array.isArray(profiles)) return { writes, changed: false };
+    for (const p of profiles) {
+      if (!p || typeof p.apiKey !== 'string' || !p.apiKey) continue;
+      if (p.apiKey === SECRET_SENTINEL) continue;
+      writes.push({ key: `${p.id}:apiKey`, value: p.apiKey });
+      p.apiKey = SECRET_SENTINEL;
+    }
+    return { writes, changed: writes.length > 0 };
+  }
 
   function isQuotaError(err) {
     if (!err) return false;
@@ -83,7 +101,7 @@
     return { LS_KEY_CFG, LS_KEY_CONVS, KEEP_MSGS, saveCfg, saveConvs, notify, isQuotaError };
   }
 
-  const api = { createStorage, LS_KEY_CFG, LS_KEY_CONVS };
+  const api = { createStorage, splitSecrets, SECRET_SENTINEL, LS_KEY_CFG, LS_KEY_CONVS };
   root.AstraStorage = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

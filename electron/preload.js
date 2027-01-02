@@ -6,6 +6,13 @@ contextBridge.exposeInMainWorld('astraDesktop', {
   isDesktop: true,
   platform: process.platform,
   pickDirectory: () => ipcRenderer.invoke('app:pick-directory'),
+  // 密钥加密存储：API Key 经主进程 safeStorage 加密落盘，localStorage 不再存明文
+  secrets: {
+    available: () => ipcRenderer.invoke('secrets:available'),
+    set: (key, value) => ipcRenderer.invoke('secrets:set', String(key), String(value || '')),
+    get: (key) => ipcRenderer.invoke('secrets:get', String(key)),
+    delete: (key) => ipcRenderer.invoke('secrets:delete', String(key)),
+  },
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   onUpdateAvailable: (cb) => {

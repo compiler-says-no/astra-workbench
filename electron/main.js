@@ -2268,6 +2268,39 @@ function setupSkydiveIpc() {
     return { ok: true };
   });
   // 原生文件夹选择：返回用户选中的工作目录路径，取消则返回 null
+  // ---- 密钥加密存储：safeStorage 加密 API Key 落盘 secrets.json，localStorage 只留哨兵 ----
+  const secretsPath = () => path.join(app.getPath('userData'), 'secrets.json');
+  const readSecrets = () => {
+    try { return JSON.parse(fs.readFileSync(secretsPath(), 'utf8')) || {}; } catch (_) { return {}; }
+  };
+  ipcMain.handle('secrets:available', () => {
+    try { return safeStorage.isEncryptionAvailable(); } catch (_) { return false; }
+  });
+  ipcMain.handle('secrets:set', (_e, key, value) => {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return false;
+      const all = readSecrets();
+      all[String(key)] = safeStorage.encryptString(String(value || '')).toString('base64');
+      fs.writeFileSync(secretsPath(), JSON.stringify(all), { mode: 0o600 });
+      return true;
+    } catch (_) { return false; }
+  });
+  ipcMain.handle('secrets:get', (_e, key) => {
+    try {
+      const blob = readSecrets()[String(key)];
+      if (!blob) return null;
+      return safeStorage.decryptString(Buffer.from(String(blob), 'base64'));
+    } catch (_) { return null; }
+  });
+  ipcMain.handle('secrets:delete', (_e, key) => {
+    try {
+      const all = readSecrets();
+      delete all[String(key)];
+      fs.writeFileSync(secretsPath(), JSON.stringify(all), { mode: 0o600 });
+      return true;
+    } catch (_) { return false; }
+  });
+
   ipcMain.handle('app:pick-directory', async () => {    try {
       const opts = { title: '选择工作目录', properties: ['openDirectory'] };
       const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;

@@ -1078,10 +1078,58 @@ function loadState() {
 }
 
 function save() {
+  persistProfileSecrets(); // 先把明文 apiKey 迁入 safeStorage，成功后原位换哨兵并重存
   ASTRA_STORAGE.saveCfg(state);
   const r = ASTRA_STORAGE.saveConvs(state);
   ASTRA_STORAGE.notify(r);
   if (r.prunedConvos > 0 && typeof renderConvList === 'function') renderConvList();
+}
+
+/* ------------------------------ 桌面端 safeStorage 密钥加密 ------------------------------ */
+// Electron 下 API Key 经主进程 safeStorage 加密落盘 secrets.json，localStorage 只存哨兵；
+// 浏览器 / safeStorage 不可用时保持原有明文存储行为。
+const DESKTOP_SECRETS = (typeof window !== 'undefined' && window.astraDesktop && window.astraDesktop.secrets) || null;
+const SECRET_SENTINEL = ASTRA_STORAGE.SECRET_SENTINEL;
+let SECRETS_READY = false;
+
+(async function initSecrets() {
+  if (!DESKTOP_SECRETS) return;
+  try {
+    SECRETS_READY = (await DESKTOP_SECRETS.available()) === true;
+  } catch (_) {
+    SECRETS_READY = false;
+  }
+  if (!SECRETS_READY) return;
+  // 哨兵回填：localStorage 里只有哨兵的档案，从加密存储取回真实密钥（仅内存，不回写 localStorage）
+  for (const p of state.profiles || []) {
+    if (p && p.apiKey === SECRET_SENTINEL) {
+      DESKTOP_SECRETS.get(`${p.id}:apiKey`)
+        .then((v) => { if (v) p.apiKey = v; })
+        .catch(() => {});
+    }
+  }
+})();
+
+function persistProfileSecrets() {
+  if (!DESKTOP_SECRETS || !SECRETS_READY) return;
+  // splitSecrets 原位把明文换成哨兵；随后的 saveCfg 写入的是哨兵。
+  // 加密写入失败时回填明文并重存，保证密钥不丢。
+  const { writes } = ASTRA_STORAGE.splitSecrets(state.profiles, true);
+  for (const w of writes) {
+    DESKTOP_SECRETS.set(w.key, w.value)
+      .then((okR) => {
+        if (!okR) restoreSecret(w);
+      })
+      .catch(() => restoreSecret(w));
+  }
+}
+
+function restoreSecret(w) {
+  const p = state.profiles.find((x) => `${x.id}:apiKey` === w.key);
+  if (p && p.apiKey === SECRET_SENTINEL) {
+    p.apiKey = w.value;
+    ASTRA_STORAGE.saveCfg(state);
+  }
 }
 
 // 存储层（配置/对话拆分 + 配额清理），实现见 public/storage.js
@@ -6786,6 +6834,7 @@ function bindEvents() {
     if (!p) return;
     if (!window.confirm(T('confirmDeleteModel', { name: presetDisplayName(p) }))) return;
     state.profiles = state.profiles.filter((x) => x.id !== p.id);
+    if (DESKTOP_SECRETS) DESKTOP_SECRETS.delete(`${p.id}:apiKey`).catch(() => {}); // 清理加密存储中的密钥
     if (state.activeProfileId === p.id) state.activeProfileId = state.profiles[0].id;
     EDITING_PROFILE_ID = state.profiles[0].id;
     save();
