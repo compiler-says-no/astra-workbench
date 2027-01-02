@@ -3025,25 +3025,18 @@ function appendPhaseSummary(conv, stats, reason) {
 }
 
 // 工具失败分类：权限/参数/超时/未知，按错误文案线索归类，给模型对应兜底指引（不改变中断行为）
+// 纯函数实现在 agent-core.js（可 DOM 外单测），此处委托
 function classifyToolError(msg) {
-  const m = String(msg || '').toLowerCase();
-  if (/权限|只读|拒绝|denied|forbidden|eacces|permission|not allowed|unauthorized|403/.test(m)) return 'permission';
-  if (/缺少|不能为空|参数|不存在|未找到|enoent|enotdir|not found|missing|invalid argument|old_text|400/.test(m)) return 'args';
-  if (/忙|busy|占用|locked|eagain|429|rate|限流|too many|retry later/.test(m)) return 'busy';
-  if (/超时|timeout|abort|timed out|econn|etimedout|504/.test(m)) return 'timeout';
-  return 'unknown';
+  return AgentCore.classifyToolError(msg);
 }
 
 // 可确定性自动重试的错误类型：临时忙 / 限流 / 超时，不是权限或参数问题
 function isTransientError(kind) {
-  return kind === 'timeout' || kind === 'busy';
+  return AgentCore.isTransientError(kind);
 }
 
 // 只读 / 查询类工具允许瞬时失败自动重试一次；写操作、屏幕控制、命令执行不盲目重试
-const RETRYABLE_TOOLS = new Set([
-  'web_fetch', 'web_search', 'read_file', 'list_dir', 'search_files', 'grep_content',
-  'project_analyze', 'agent_context', 'working_context', 'read_document',
-]);
+const RETRYABLE_TOOLS = AgentCore.RETRYABLE_TOOLS;
 
 function toolErrorHint(kind) {
   const key = { permission: 'toolErrPermHint', args: 'toolErrArgsHint', timeout: 'toolErrTimeoutHint', busy: 'toolErrBusyHint' }[kind] || 'toolErrUnknownHint';
@@ -3051,42 +3044,24 @@ function toolErrorHint(kind) {
 }
 
 // 是否已成功落盘一份文档：既看本轮工具执行结果，也认已记录的产物路径，避免重复兜底。
-// 注意：占位/兜底生成的低质量文档不计入"已落盘"，以免同会话后续轮次被误挡。
+// 注意：占位/兜底生成的低质量文档不计入"已落盘"，以免同会话后续轮次被误挡。（实现在 agent-core.js）
 function documentArtifactSaved(conv, runStats) {
-  const realOk = (runStats.tools || []).some((t) => t.name === 'create_document' && t.ok && !t.fallback);
-  if (realOk) return true;
-  return (conv._artifactPaths || []).some((p) => {
-    if (typeof p === 'string') return true; // 兼容历史字符串路径
-    return p && p.fallback !== true;
-  });
+  return AgentCore.documentArtifactSaved(conv, runStats);
 }
 
-// 拒答 / 免责 / 能力不足话术：兜底落盘不能把这类回复当成正文写进文档
-const REFUSAL_RE = /(超出了?我的?能力范围|暂时无法|无法(为您|帮您|生成|提供|完成|回答)|抱歉(，|,|给您)?|对不起|建议您?尝试其他|不能(为您|帮您|生成|提供)|无法满足您的|感谢您的理解|抱歉给您带来|I can'?t|I cannot|unable to|I'?m sorry|cannot assist|out of my capability|not able to|sorry,? I)/i;
+// 拒答 / 免责 / 能力不足话术：兜底落盘不能把这类回复当成正文写进文档（实现在 agent-core.js）
 function isRefusalText(text) {
-  const t = String(text || '').trim();
-  if (!t) return true;
-  const structured = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t);
-  return REFUSAL_RE.test(t) && t.length < 160 && !structured;
+  return AgentCore.isRefusalText(text);
 }
 
-// 规划性空话：只描述“我将先用 A 再用 B 最后写文档”，并反问确认，没有实质产出内容。
-// 这类回复不能当作可落盘的正文，也不该在执行类任务里被当成已完成。
-// 征求确认 / 方案选择：模型在正文里问用户要不要动手、选哪个方案、体裁或素材是否合适
-const ASK_CONFIRM_RE = /(请确认|确认一下|最后确认|待您确认|待确认|请您同意|是否同意|是否符合您的预期|是否符合预期|您看是否|如果确认|确认后|可以开始吗|可以执行吗|是否可以|是否开始|是否执行|是否落盘|是否保存|是否生成|是否覆盖|是否删除|是否发送|是否提交|是否需要我|要不要我|是否需要先|是否先让我|请问您|您希望|您想|参考哪些|哪些文件|改哪个|面向谁|什么格式|哪种格式|哪种体裁|详细还是|还是|哪个|哪种|哪一种|文件名|标题用什么|是否需要使用|是否需要生成|是否需要我先)/;
+// 征求确认 / 方案选择（实现在 agent-core.js）
 function isAskConfirm(text) {
-  return ASK_CONFIRM_RE.test(String(text || ''));
+  return AgentCore.isAskConfirm(text);
 }
 
+// 规划性空话判定（实现在 agent-core.js）
 function isPlanText(text) {
-  const t = String(text || '').trim();
-  if (!t) return false;
-  const askConfirm = isAskConfirm(t);
-  const planNarration = /(我将首先|我会首先|接下来我将|首先我将|然后我将|最后我将|我计划|我的计划|计划如下|第一步|第二步|接下来我会|我准备先|我准备使用)/.test(t);
-  const hasDeliverable = /^#{1,6}\s|^\s*[-*]\s|^\s*\d+\.\s/m.test(t) && t.length >= 120;
-  // 征求确认是否动手/是否落盘：即便前面带了已做步骤的编号列表，也不算实质交付，不能被长文抵消
-  if (askConfirm) return true;
-  return planNarration && !hasDeliverable;
+  return AgentCore.isPlanText(text);
 }
 
 // 复述能力清单：把工具/技能说明（markdown 表格里 `| 中文名 | tool_name | 说明 |`）整段照抄进回复，
@@ -3763,11 +3738,8 @@ async function runAgent(conv) {
           if (!conv._loadedDetail.includes(grp)) conv._loadedDetail.push(grp);
         }
         if (sharedTask) window.AstraTaskContext.action(sharedTask.id, statEntry);
-        const resultSig = toolMsg.status + '|' + String(toolMsg.content || '').length + '|' + String(toolMsg.content || '').slice(0, 700);
-        if (toolMsg.status === 'done' && resultSig === runStats.lastResultSig) runStats.noInfoStreak += 1;
-        else runStats.noInfoStreak = 0;
-        runStats.lastResultSig = resultSig;
-        if (runStats.noInfoStreak >= 3) {
+        const noInfo = AgentCore.noInfoStreak(runStats, toolMsg, 3);
+        if (noInfo.pause) {
           runStats.stopReason = T('reasonNoInfo');
           conv.paused = true; loopStopped = true;
         }
