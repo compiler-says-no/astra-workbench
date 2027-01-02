@@ -1960,7 +1960,7 @@ function toolCardHtml(t) {
   }
   if (Array.isArray(t.images) && t.images.length) {
     for (const img of t.images) {
-      html += `<div class="tool-shot"><img src="${esc(imgSrc(img))}" alt="${T('toolShotAlt')}" title="${T('toolShotTitle')}" onclick="window.open(this.src, '_blank')" /></div>`;
+      html += `<div class="tool-shot"><img src="${esc(imgSrc(img))}" alt="${T('toolShotAlt')}" title="${T('toolShotTitle')}" data-shot-open="1" /></div>`;
     }
   }
   if (t.content) {
@@ -6094,6 +6094,13 @@ function bindEvents() {
   }
 
   el.chat.addEventListener('click', async (e) => {
+    // 截图放大查看（替代内联 onclick，配合 CSP）
+    const shot = e.target.closest('[data-shot-open]');
+    if (shot) {
+      e.preventDefault();
+      window.open(shot.getAttribute('src'), '_blank');
+      return;
+    }
     const msgBtn = e.target.closest('[data-msg-action]');
     if (msgBtn) {
       e.preventDefault();

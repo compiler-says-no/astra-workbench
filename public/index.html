@@ -10,6 +10,12 @@
   <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="theme-color" content="#0b0e17" />
+  <!-- CSP：脚本只允许本站文件（无内联脚本）；style 属性无法执行脚本故保留 unsafe-inline；
+       img 允许 data:/blob:（历史 base64 兜底与本地预览）；不加载任何第三方资源 -->
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'"
+  />
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
