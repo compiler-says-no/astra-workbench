@@ -2009,6 +2009,7 @@ function goalPanelHtml(goal) {
 
 let CHAT_PIN_BOTTOM = true;
 let LAST_CHAT_CONV_ID = null;
+let LAST_CHAT_PANEL_SIG = '';
 
 function isChatNearBottom() {
   return el.chat.scrollHeight - el.chat.scrollTop - el.chat.clientHeight < 120;
@@ -2026,6 +2027,118 @@ function updateScrollBottomBtn() {
   if (span) span.textContent = conv && conv.running && offBottom ? T('hasNewLatest') : T('backToLatest');
 }
 
+// 单条消息的 HTML（增量渲染与全量渲染共用）；返回 null 表示该消息当前不渲染
+function chatMessageHtml(m) {
+  if (m.role === 'user') {
+    let inner = '';
+    if (Array.isArray(m.images) && m.images.length) {
+      inner += '<div class="user-imgs">' + m.images.map((img) => `<img src="${esc(imgSrc(img))}" alt="${T('attachImage')}" />`).join('') + '</div>';
+    }
+    if (m.id === EDITING_MSG_ID) {
+      return `<div class="msg user" data-mid="${m.id}"><div class="body msg-body"><textarea class="msg-edit-input" data-edit-msg="${m.id}">${esc(m.content)}</textarea><div class="msg-edit-actions"><button type="button" class="msg-action" data-msg-action="cancel-edit" data-msg="${m.id}">${ico('close')}<span>${T('cancel')}</span></button><button type="button" class="msg-action primary" data-msg-action="resend" data-msg="${m.id}">${ico('send')}<span>${T('resend')}</span></button></div></div></div>`;
+    }
+    return `<div class="msg user" data-mid="${m.id}"><div class="body msg-body"><div class="bubble">${inner}${esc(m.content)}</div><div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button><button type="button" class="msg-action" data-msg-action="edit" data-msg="${m.id}" title="${T('edit')}">${ico('edit')}<span>${T('edit')}</span></button></div></div></div>`;
+  }
+  if (m.role === 'assistant') {
+    if (!m.content && m.streaming) return null;
+    const verify = m.kind === 'verify';
+    const cls = `${m.error ? ' error' : ''}${m.streaming ? ' streaming' : ''}${verify ? ' verify' : ''}`;
+    const speaking = TTS_ACTIVE_ID === m.id;
+    const msgActions = (!m.streaming && !m.error) ? `<div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button>${verify ? '' : `<button type="button" class="msg-action${speaking ? ' speaking' : ''}" data-msg-action="speak" data-msg="${m.id}" title="${T(speaking ? 'speakStop' : 'speak')}">${ico(speaking ? 'stop' : 'voice')}<span class="cp-label">${T(speaking ? 'speakStop' : 'speak')}</span></button>`}</div>` : '';
+    return `<div class="msg assistant${cls}" data-mid="${m.id}"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="bubble${
+      m.streaming ? ' streaming' : ''
+    }${verify ? ' verify' : ''}">${m.error ? esc(m.content) : mdToHtml(m.content)}</div>${msgActions}</div></div>`;
+  }
+  if (m.role === 'tool') {
+    return `<div class="msg" data-mid="${m.id}"><div style="width:30px;flex-shrink:0"></div><div class="body" style="width:100%">${toolCardHtml(m)}</div></div>`;
+  }
+  return null;
+}
+
+// 消息渲染签名：内容长度/状态/流式/错误/工具调用与图片数量/编辑与朗读状态任一变化即需更新
+function msgSignature(m) {
+  return [
+    m.content ? m.content.length : 0,
+    m.status || '',
+    m.streaming ? 1 : 0,
+    m.error ? 1 : 0,
+    Array.isArray(m.toolCalls) ? m.toolCalls.length : 0,
+    Array.isArray(m.images) ? m.images.length : 0,
+    EDITING_MSG_ID === m.id ? 1 : 0,
+    TTS_ACTIVE_ID === m.id ? 1 : 0,
+    m.kind || '',
+  ].join('|');
+}
+
+function typingHtml(phase) {
+  return `<div class="msg assistant" data-role="typing"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="typing"><span class="dots"><i></i><i></i><i></i></span>${esc(phase || T('thinking'))}</div></div></div>`;
+}
+
+// 增量同步：前缀对齐时只 append 新消息、更新签名变化的消息；任何结构错位返回 false 触发全量重建
+function syncChatIncremental(conv) {
+  const inner = el.chat.querySelector('.chat-inner');
+  if (!inner) return false;
+  const renderables = [];
+  for (const m of conv.messages) {
+    if (m.role !== 'user' && m.role !== 'assistant' && m.role !== 'tool') continue;
+    if (m.role === 'assistant' && !m.content && m.streaming) continue;
+    renderables.push(m);
+  }
+  const existing = Array.from(inner.querySelectorAll('[data-mid]'));
+  if (existing.length > renderables.length) return false; // 有消息被移除 → 全量重建
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getAttribute('data-mid') !== renderables[i].id) return false; // 顺序错位 → 全量重建
+  }
+  // 追加新消息（插到 typing 指示器之前）
+  for (let i = existing.length; i < renderables.length; i++) {
+    const html = chatMessageHtml(renderables[i]);
+    if (!html) continue;
+    const typingEl = inner.querySelector('[data-role="typing"]');
+    if (typingEl) typingEl.insertAdjacentHTML('beforebegin', html);
+    else inner.insertAdjacentHTML('beforeend', html);
+  }
+  // 更新签名变化的消息
+  for (let i = 0; i < renderables.length; i++) {
+    const m = renderables[i];
+    const node = existing[i];
+    const sig = msgSignature(m);
+    if (node.__astraSig === sig) continue;
+    // 流式中的助手消息：只更新气泡内容，避免整卡重绘造成选中/滚动抖动
+    if (m.role === 'assistant' && m.streaming && !m.error) {
+      const bubble = node.querySelector('.bubble');
+      if (bubble) {
+        bubble.innerHTML = mdToHtml(m.content);
+        node.__astraSig = sig;
+        continue;
+      }
+    }
+    const holder = document.createElement('div');
+    holder.innerHTML = chatMessageHtml(m) || '';
+    const fresh = holder.firstElementChild;
+    if (!fresh) return false;
+    fresh.__astraSig = sig;
+    node.replaceWith(fresh);
+  }
+  // typing 指示器
+  const awaiting = conv.messages.some((m) => m.role === 'tool' && m.status === 'awaiting');
+  const lastMsg = conv.messages[conv.messages.length - 1];
+  const liveStreaming = Boolean(lastMsg && lastMsg.role === 'assistant' && lastMsg.streaming && lastMsg.content);
+  const showTyping = Boolean(conv.running) && !awaiting && !liveStreaming;
+  const typingEl = inner.querySelector('[data-role="typing"]');
+  const phase = conv.phase || T('thinking');
+  if (showTyping) {
+    if (!typingEl) inner.insertAdjacentHTML('beforeend', typingHtml(phase));
+    else if (typingEl.__astraPhase !== phase) {
+      const holder = document.createElement('div');
+      holder.innerHTML = typingHtml(phase);
+      const fresh = holder.firstElementChild;
+      fresh.__astraPhase = phase;
+      typingEl.replaceWith(fresh);
+    }
+  } else if (typingEl) typingEl.remove();
+  return true;
+}
+
 function renderChat() {
   const conv = activeConv();
   if (!conv) {
@@ -2035,54 +2148,42 @@ function renderChat() {
     updateScrollBottomBtn();
     return;
   }
-  CODE_CACHE = {};
-  CODE_SEQ = 0;
   const convId = conv.id;
   const convSwitched = LAST_CHAT_CONV_ID !== convId;
   const shouldPin = convSwitched || CHAT_PIN_BOTTOM;
   const prevTop = el.chat.scrollTop;
-  let html = '<div class="chat-inner">';
-  if (conv.goal && conv.goal.text) html += goalPanelHtml(conv.goal);
-  if (Array.isArray(conv.todos) && conv.todos.length) html += todoPanelHtml(conv.todos);
-  if (!conv.messages.length) {
-    html += welcomeHtml();
-  } else {
-    for (const m of conv.messages) {
-      if (m.role === 'user') {
-        let inner = '';
-        if (Array.isArray(m.images) && m.images.length) {
-          inner += '<div class="user-imgs">' + m.images.map((img) => `<img src="${esc(imgSrc(img))}" alt="${T('attachImage')}" />`).join('') + '</div>';
-        }
-        if (m.id === EDITING_MSG_ID) {
-          html += `<div class="msg user"><div class="body msg-body"><textarea class="msg-edit-input" data-edit-msg="${m.id}">${esc(m.content)}</textarea><div class="msg-edit-actions"><button type="button" class="msg-action" data-msg-action="cancel-edit" data-msg="${m.id}">${ico('close')}<span>${T('cancel')}</span></button><button type="button" class="msg-action primary" data-msg-action="resend" data-msg="${m.id}">${ico('send')}<span>${T('resend')}</span></button></div></div></div>`;
-        } else {
-          html += `<div class="msg user"><div class="body msg-body"><div class="bubble">${inner}${esc(m.content)}</div><div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button><button type="button" class="msg-action" data-msg-action="edit" data-msg="${m.id}" title="${T('edit')}">${ico('edit')}<span>${T('edit')}</span></button></div></div></div>`;
-        }
-      } else if (m.role === 'assistant') {
-        if (!m.content && m.streaming) continue;
-        const verify = m.kind === 'verify';
-        const cls = `${m.error ? ' error' : ''}${m.streaming ? ' streaming' : ''}${verify ? ' verify' : ''}`;
-        const speaking = TTS_ACTIVE_ID === m.id;
-        const msgActions = (!m.streaming && !m.error) ? `<div class="msg-actions"><button type="button" class="msg-action" data-msg-action="copy" data-msg="${m.id}" title="${T('copy')}">${ico('copy')}<span class="cp-label">${T('copy')}</span></button>${verify ? '' : `<button type="button" class="msg-action${speaking ? ' speaking' : ''}" data-msg-action="speak" data-msg="${m.id}" title="${T(speaking ? 'speakStop' : 'speak')}">${ico(speaking ? 'stop' : 'voice')}<span class="cp-label">${T(speaking ? 'speakStop' : 'speak')}</span></button>`}</div>` : '';
-        html += `<div class="msg assistant${cls}"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="bubble${
-          m.streaming ? ' streaming' : ''
-        }${verify ? ' verify' : ''}">${m.error ? esc(m.content) : mdToHtml(m.content)}</div>${msgActions}</div></div>`;
-      } else if (m.role === 'tool') {
-        html += `<div class="msg"><div style="width:30px;flex-shrink:0"></div><div class="body" style="width:100%">${toolCardHtml(m)}</div></div>`;
-      }
-    }
-    if (conv.running) {
+  // 面板级签名：goal/todos/欢迎页变化时全量重建
+  const panelSig = `${conv.goal && conv.goal.text ? conv.goal.text.length : 0}|${Array.isArray(conv.todos) ? conv.todos.length : 0}|${conv.messages.length === 0 ? 1 : 0}`;
+  const panelChanged = LAST_CHAT_PANEL_SIG !== panelSig;
+  const incremental = !convSwitched && !panelChanged && conv.messages.length > 0 && syncChatIncremental(conv);
+
+  if (!incremental) {
+    CODE_CACHE = {};
+    CODE_SEQ = 0;
+    let html = '<div class="chat-inner">';
+    if (conv.goal && conv.goal.text) html += goalPanelHtml(conv.goal);
+    if (Array.isArray(conv.todos) && conv.todos.length) html += todoPanelHtml(conv.todos);
+    if (!conv.messages.length) {
+      html += welcomeHtml();
+    } else {
+      for (const m of conv.messages) html += chatMessageHtml(m) || '';
       const awaiting = conv.messages.some((m) => m.role === 'tool' && m.status === 'awaiting');
       const lastMsg = conv.messages[conv.messages.length - 1];
       const liveStreaming = Boolean(lastMsg && lastMsg.role === 'assistant' && lastMsg.streaming && lastMsg.content);
-      if (!awaiting && !liveStreaming) {
-        html += `<div class="msg assistant"><div class="avatar"><img src="/icon-192.png?v=0.8.2" alt="" /></div><div class="body"><div class="typing"><span class="dots"><i></i><i></i><i></i></span>${esc(conv.phase || T('thinking'))}</div></div></div>`;
-      }
+      if (conv.running && !awaiting && !liveStreaming) html += typingHtml(conv.phase);
     }
+    html += '</div>';
+    el.chat.innerHTML = html;
+    // 全量重建后登记消息签名，供后续增量比对
+    for (const node of el.chat.querySelectorAll('[data-mid]')) {
+      const m = conv.messages.find((x) => x.id === node.getAttribute('data-mid'));
+      if (m) node.__astraSig = msgSignature(m);
+    }
+    const typingEl = el.chat.querySelector('[data-role="typing"]');
+    if (typingEl) typingEl.__astraPhase = conv.phase || T('thinking');
   }
-  html += '</div>';
-  el.chat.innerHTML = html;
   LAST_CHAT_CONV_ID = convId;
+  LAST_CHAT_PANEL_SIG = panelSig;
   if (shouldPin) {
     el.chat.scrollTop = el.chat.scrollHeight;
     CHAT_PIN_BOTTOM = true;
