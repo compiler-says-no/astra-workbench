@@ -2837,7 +2837,9 @@ function transcriptForSummary(messages) {
 
 /** 上下文过长时，把较早的对话压缩成摘要，避免超出模型窗口 */
 async function maybeCompressContext(conv, profile, force) {
-  const threshold = Math.max(8000, Number(state.settings.compressChars) || 60000);
+  // 阈值按模型上下文窗口自适应（agent-core.compressThreshold）；用户显式改过设置则尊重用户值
+  const isAuto = !state.settings.compressChars || Number(state.settings.compressChars) === 60000;
+  const threshold = AgentCore.compressThreshold(state.settings.compressChars, profile && profile.model, isAuto);
   const start = conv.summary ? conv.summaryUpTo || 0 : 0;
   const all = conv.messages || [];
   if (all.length - start < 10) return false;

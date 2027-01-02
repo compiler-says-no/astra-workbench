@@ -96,5 +96,15 @@ ok(AgentCore.documentArtifactSaved({ _artifactPaths: [{ path: '/tmp/a.md' }] }, 
 ok(AgentCore.documentArtifactSaved({ _artifactPaths: [{ path: '/tmp/a.md', fallback: true }] }, { tools: [] }) === false, 'documentArtifactSaved：兜底对象路径不计入');
 ok(AgentCore.documentArtifactSaved(null, null) === false, 'documentArtifactSaved：空入参不崩溃');
 
+/* ---------------- 上下文压缩阈值自适应 ---------------- */
+ok(AgentCore.compressThreshold(undefined, 'gemini-2.5-pro', true) === 250000, 'compressThreshold：gemini 大窗口自适应 25 万字符');
+ok(AgentCore.compressThreshold(60000, 'gpt-5.3-codex', true) === 60000, 'compressThreshold：gpt-5/codex 窗口减半被 60000 下限钳制');
+ok(AgentCore.compressThreshold(60000, 'claude-sonnet-4', true) === 60000, 'compressThreshold：claude 同上');
+ok(AgentCore.compressThreshold(60000, 'deepseek-chat', true) === 60000, 'compressThreshold：deepseek 保守下限 60000');
+ok(AgentCore.compressThreshold(60000, 'unknown-model-x', true) === 60000, 'compressThreshold：未知模型保守 60000');
+ok(AgentCore.compressThreshold(120000, 'deepseek-chat', false) === 120000, 'compressThreshold：用户显式设置优先');
+ok(AgentCore.compressThreshold(8000, 'gpt-5', false) === 8000, 'compressThreshold：显式小值尊重（下限 8000）');
+ok(AgentCore.compressThreshold(999999, 'gpt-5', false) === 500000, 'compressThreshold：显式大值钳制 50 万');
+
 console.log(`\nagent-core: ${passed} 项通过, ${failed} 项失败`);
 process.exit(failed ? 1 : 0);

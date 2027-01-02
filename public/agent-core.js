@@ -107,6 +107,26 @@
     });
   }
 
+  /* ------------------------------ 上下文压缩阈值 ------------------------------ */
+
+  // 按模型家族推断上下文窗口（以字符计；中文约 1 字/令牌，英文约 4 字符/令牌，取保守值）。
+  // 阈值取窗口的一半，钳制在 [60000, 400000]：太小会在长任务里频繁摘要，太大有溢出风险。
+  const MODEL_CTX_HINTS = [
+    { re: /gemini/i, ctxChars: 500000 },
+    { re: /gpt-5|gpt-4\.1|codex|o3|o4/i, ctxChars: 100000 },
+    { re: /claude/i, ctxChars: 100000 },
+    { re: /deepseek|qwen|glm|kimi|moonshot|doubao|ernie|hunyuan|spark|minimax|abab/i, ctxChars: 64000 },
+  ];
+  function compressThreshold(settingsValue, model, isAuto) {
+    // 用户显式改过设置（≠ 默认 60000）→ 尊重用户值；等于默认值视为「自动」按模型窗口自适应
+    const n = Number(settingsValue) || 0;
+    if (!isAuto && n > 0 && n !== 60000) return Math.max(8000, Math.min(500000, n));
+    const m = String(model || '').toLowerCase();
+    const hint = MODEL_CTX_HINTS.find((h) => h.re.test(m));
+    const ctxChars = hint ? hint.ctxChars : 64000; // 未知模型按 128k 窗口保守处理
+    return Math.max(60000, Math.min(400000, Math.round(ctxChars * 0.5)));
+  }
+
   return {
     classifyToolError,
     isTransientError,
@@ -120,5 +140,7 @@
     isAskConfirm,
     isPlanText,
     documentArtifactSaved,
+    compressThreshold,
+    MODEL_CTX_HINTS,
   };
 });
